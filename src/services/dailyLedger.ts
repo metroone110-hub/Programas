@@ -209,8 +209,75 @@ async function syncStatsToFirestore(stats: DailyLedgerStats): Promise<void> {
 }
 
 /**
- * Enregistrer une vente de tickets de manière ATOMIQUE dans Firestore (runTransaction)
- * Garantit qu'aucune vente simultanée sur deux appareils ne s'écrase mutuellement.
+ * Calcule les indicateurs du jour en réconciliant le registre Admin (`daily_ledgers`)
+ * et l'ensemble réel des tickets émis aujourd'hui dans la collection `students`.
+ */
+export function reconcileDailyLedgerWithStudents(
+  ledger: DailyLedgerStats,
+  students: Array<{ savedTickets?: MealTicket[] }>
+): DailyLedgerStats {
+  const todayStr = getTodayDateString();
+  const todayFr = new Date().toLocaleDateString('fr-FR');
+  const seen = new Map<string, MealTicket>();
+
+  for (const stu of students || []) {
+    for (const t of stu.savedTickets || []) {
+      if (!t || (!t.ticketNumber && !t.id)) continue;
+      const key = (t.ticketNumber || t.id).trim();
+      const prev = seen.get(key);
+      if (!prev) {
+        seen.set(key, t);
+      } else if (t.status === 'used' && prev.status !== 'used') {
+        seen.set(key, t);
+      }
+    }
+  }
+
+  let todaySold = 0;
+  let todayValid = 0;
+  let todayRevenue = 0;
+  let allValidCirculation = 0;
+
+  seen.forEach((t) => {
+    if (t.status === 'valid') {
+      allValidCirculation += 1;
+    }
+    if (t.date === todayFr) {
+      todaySold += 1;
+      todayRevenue += t.price || 200;
+      if (t.status === 'valid') {
+        todayValid += 1;
+      }
+    }
+  });
+
+  if (ledger.date !== todayStr) return ledger;
+
+  const totalTicketsSold = Math.max(ledger.totalTicketsSold, todaySold);
+  const mealsValidated = Math.max(ledger.mealsValidated, ledger.servedTickets.length);
+  const ticketsInCirculation = Math.max(ledger.ticketsInCirculation, allValidCirculation, todayValid);
+  const revenueCollected = Math.max(ledger.revenueCollected, todayRevenue, totalTicketsSold * 200);
+
+  if (
+    totalTicketsSold === ledger.totalTicketsSold &&
+    mealsValidated === ledger.mealsValidated &&
+    ticketsInCirculation === ledger.ticketsInCirculation &&
+    revenueCollected === ledger.revenueCollected
+  ) {
+    return ledger;
+  }
+
+  return {
+    ...ledger,
+    totalTicketsSold,
+    mealsValidated,
+    ticketsInCirculation,
+    revenueCollected
+  };
+}
+
+/**
+ * Enregistrer une vente de tickets dans Firestore (Admin uniquement — échoue silencieusement côté étudiant sans bloquer l'achat).
  */
 export async function recordTicketsSaleInLedger(ticketCount: number, pricePerTicket: number = 200): Promise<DailyLedgerStats> {
   const todayStr = getTodayDateString();
@@ -241,19 +308,8 @@ export async function recordTicketsSaleInLedger(ticketCount: number, pricePerTic
     saveDailyLedgerLocally(txStats);
     saveDailyLedgerRest(txStats).catch(() => {});
     return txStats;
-  } catch (txErr) {
-    console.warn('Transaction sale fallback REST:', txErr);
-    const current = await getActiveDailyLedger();
-    const updated: DailyLedgerStats = {
-      ...current,
-      totalTicketsSold: current.totalTicketsSold + ticketCount,
-      ticketsInCirculation: current.ticketsInCirculation + ticketCount,
-      revenueCollected: current.revenueCollected + addedRevenue,
-      updatedAt: new Date().toISOString()
-    };
-    saveDailyLedgerLocally(updated);
-    await syncStatsToFirestore(updated);
-    return updated;
+  } catch {
+    return createFreshDayStats(todayStr);
   }
 }
 

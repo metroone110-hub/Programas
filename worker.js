@@ -115,7 +115,7 @@ export default {
         status: 204,
         headers: {
           'Access-Control-Allow-Origin': '*',
-          'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+          'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
           'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-API-KEY, X-API-KEY-ID'
         }
       });
@@ -477,7 +477,25 @@ export default {
         });
       }
 
+      if (request.method === 'OPTIONS') {
+        return new Response(null, {
+          status: 204,
+          headers: {
+            'Access-Control-Allow-Origin': '*',
+            'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
+            'Access-Control-Allow-Headers': 'Content-Type, Authorization'
+          }
+        });
+      }
+
       if (request.method === 'POST') {
+        const authHeader = request.headers.get('Authorization') || '';
+        if (!authHeader.startsWith('Bearer ')) {
+          return new Response(JSON.stringify({ error: 'Authentification Firebase Admin requise.' }), {
+            status: 401,
+            headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }
+          });
+        }
         try {
           const dish = await request.json();
           if (!dish || !dish.id) {
@@ -493,7 +511,10 @@ export default {
           const patchUrl = `${FIRESTORE_BASE}/crou_dishes/${encodeURIComponent(docId)}?key=${FIRESTORE_API_KEY}`;
           const fsRes = await fetch(patchUrl, {
             method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': authHeader
+            },
             body: JSON.stringify({
               fields: {
                 id: { stringValue: docId },
@@ -527,14 +548,22 @@ export default {
       }
 
       if (request.method === 'DELETE') {
+        const authHeader = request.headers.get('Authorization') || '';
+        if (!authHeader.startsWith('Bearer ')) {
+          return new Response(JSON.stringify({ error: 'Authentification Firebase Admin requise.' }), {
+            status: 401,
+            headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }
+          });
+        }
         const dishId = url.pathname.replace('/api/dishes/', '').trim();
         if (dishId) {
           try {
-            await fetch(`${FIRESTORE_BASE}/crou_dishes/${encodeURIComponent(dishId)}?key=${FIRESTORE_API_KEY}`, {
-              method: 'DELETE'
+            const fsRes = await fetch(`${FIRESTORE_BASE}/crou_dishes/${encodeURIComponent(dishId)}?key=${FIRESTORE_API_KEY}`, {
+              method: 'DELETE',
+              headers: { 'Authorization': authHeader }
             });
-            return new Response(JSON.stringify({ success: true }), {
-              status: 200,
+            return new Response(JSON.stringify({ success: fsRes.ok }), {
+              status: fsRes.ok ? 200 : fsRes.status,
               headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }
             });
           } catch (e) {}

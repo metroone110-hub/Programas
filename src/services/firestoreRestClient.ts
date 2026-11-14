@@ -1,9 +1,24 @@
 import firebaseConfig from '../../firebase-applet-config.json';
 import { UserProfile, MealTicket, Dish } from '../types';
+import { getFirebaseIdToken } from './firebaseAuthClient';
 
 const config = firebaseConfig as any;
 const BASE_URL = `https://firestore.googleapis.com/v1/projects/${config.projectId}/databases/${config.firestoreDatabaseId || '(default)'}/documents`;
 const API_KEY = config.apiKey;
+
+async function buildRestHeaders(includeJsonContentType: boolean = true): Promise<Record<string, string>> {
+  const headers: Record<string, string> = {};
+  if (includeJsonContentType) {
+    headers['Content-Type'] = 'application/json';
+  }
+  try {
+    const idToken = await getFirebaseIdToken();
+    if (idToken) {
+      headers['Authorization'] = `Bearer ${idToken}`;
+    }
+  } catch {}
+  return headers;
+}
 
 /**
  * Convertit un champ typé Firestore REST ({ stringValue: 'x' }) en valeur JavaScript pure
@@ -95,7 +110,7 @@ export async function fetchStudentRest(matricule: string): Promise<(UserProfile 
   for (const cand of candidates) {
     try {
       const url = `${BASE_URL}/students/${encodeURIComponent(cand)}?key=${API_KEY}`;
-      const res = await fetch(url, { method: 'GET', cache: 'no-store' });
+      const res = await fetch(url, { method: 'GET', cache: 'no-store', headers: await buildRestHeaders(false) });
       if (res.ok) {
         const docJson = await res.json();
         const data = fromFirestoreRestDoc(docJson);
@@ -118,8 +133,10 @@ export async function fetchStudentRest(matricule: string): Promise<(UserProfile 
             pinSalt: data.pinSalt || undefined,
             pinHash: data.pinHash || undefined,
             pinFails: typeof data.pinFails === 'number' ? data.pinFails : 0,
-            createdAt: data.createdAt || new Date().toISOString()
-          };
+            createdAt: data.createdAt || new Date().toISOString(),
+            ...(data.firebaseUid ? { firebaseUid: data.firebaseUid } : {}),
+            ...(data.authProvider ? { authProvider: data.authProvider } : {})
+          } as any;
         }
       }
     } catch (err) {
@@ -155,7 +172,7 @@ export async function patchStudentFieldsRest(matricule: string, fieldsToPatch: R
   try {
     const res = await fetch(url, {
       method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
+      headers: await buildRestHeaders(true),
       body: JSON.stringify({ fields: toFirestoreRestFields(dataToSave) })
     });
     return res.ok;
@@ -180,6 +197,10 @@ export async function saveStudentRest(student: Partial<UserProfile>, passwordHas
   };
 
   if (student.uid !== undefined) dataToSave.uid = student.uid || cleanMat;
+  if ((student as any).firebaseUid !== undefined) dataToSave.firebaseUid = (student as any).firebaseUid;
+  if ((student as any).authProvider !== undefined) dataToSave.authProvider = (student as any).authProvider;
+  if ((student as any).lastClaimId !== undefined) dataToSave.lastClaimId = (student as any).lastClaimId;
+  if (student.photoURL !== undefined) dataToSave.photoURL = student.photoURL;
   if (student.displayName !== undefined) dataToSave.displayName = student.displayName || `Étudiant (${cleanMat})`;
   if (student.email !== undefined) dataToSave.email = student.email || `${cleanMat.toLowerCase()}@upgc.ci`;
   if (student.role !== undefined) dataToSave.role = student.role || 'student';
@@ -211,7 +232,7 @@ export async function saveStudentRest(student: Partial<UserProfile>, passwordHas
   try {
     const res = await fetch(url, {
       method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
+      headers: await buildRestHeaders(true),
       body: JSON.stringify(payload)
     });
     return res.ok;
@@ -233,6 +254,8 @@ export async function fetchStudentTicketsRest(matricule: string, uid?: string): 
   const allTickets: MealTicket[] = [];
   const url = `https://firestore.googleapis.com/v1/projects/${config.projectId}/databases/${config.firestoreDatabaseId || '(default)'}/documents:runQuery?key=${API_KEY}`;
 
+  const headers = await buildRestHeaders(true);
+
   for (const matVal of variants) {
     try {
       const queryPayload = {
@@ -250,7 +273,7 @@ export async function fetchStudentTicketsRest(matricule: string, uid?: string): 
 
       const res = await fetch(url, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify(queryPayload)
       });
 
@@ -272,42 +295,44 @@ export async function fetchStudentTicketsRest(matricule: string, uid?: string): 
     }
   }
 
-  // Also query by studentId if uid is present
+  // Also query by firebaseUid / studentId if uid is present
   if (uid) {
-    try {
-      const queryPayload = {
-        structuredQuery: {
-          from: [{ collectionId: 'tickets' }],
-          where: {
-            fieldFilter: {
-              field: { fieldPath: 'studentId' },
-              op: 'EQUAL',
-              value: { stringValue: uid }
-            }
-          }
-        }
-      };
-
-      const res = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(queryPayload)
-      });
-
-      if (res.ok) {
-        const rows = await res.json();
-        if (Array.isArray(rows)) {
-          rows.forEach(r => {
-            if (r.document) {
-              const ticket = fromFirestoreRestDoc(r.document) as MealTicket;
-              if (ticket && (ticket.ticketNumber || ticket.id)) {
-                allTickets.push(ticket);
+    for (const fieldPath of ['firebaseUid', 'studentId']) {
+      try {
+        const queryPayload = {
+          structuredQuery: {
+            from: [{ collectionId: 'tickets' }],
+            where: {
+              fieldFilter: {
+                field: { fieldPath },
+                op: 'EQUAL',
+                value: { stringValue: uid }
               }
             }
-          });
+          }
+        };
+
+        const res = await fetch(url, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(queryPayload)
+        });
+
+        if (res.ok) {
+          const rows = await res.json();
+          if (Array.isArray(rows)) {
+            rows.forEach(r => {
+              if (r.document) {
+                const ticket = fromFirestoreRestDoc(r.document) as MealTicket;
+                if (ticket && (ticket.ticketNumber || ticket.id)) {
+                  allTickets.push(ticket);
+                }
+              }
+            });
+          }
         }
-      }
-    } catch {}
+      } catch {}
+    }
   }
 
   // Deduplicate by ticketNumber first (preserving 'used' status & latest transfer ownership!)
@@ -343,7 +368,7 @@ export async function fetchTicketRest(ticketIdOrNumber: string): Promise<MealTic
   if (!clean) return null;
   const url = `${BASE_URL}/tickets/${encodeURIComponent(clean)}?key=${API_KEY}`;
   try {
-    const res = await fetch(url, { method: 'GET', cache: 'no-store' });
+    const res = await fetch(url, { method: 'GET', cache: 'no-store', headers: await buildRestHeaders(false) });
     if (res.ok) {
       const docJson = await res.json();
       const data = fromFirestoreRestDoc(docJson);
@@ -365,7 +390,7 @@ export async function fetchTicketScanLockRest(ticketNumber: string): Promise<any
   if (!clean) return null;
   const url = `${BASE_URL}/ticket_scans/${encodeURIComponent(clean)}?key=${API_KEY}`;
   try {
-    const res = await fetch(url, { method: 'GET', cache: 'no-store' });
+    const res = await fetch(url, { method: 'GET', cache: 'no-store', headers: await buildRestHeaders(false) });
     if (res.ok) {
       const docJson = await res.json();
       return fromFirestoreRestDoc(docJson);
@@ -382,7 +407,7 @@ export async function fetchPaymentClaimRest(paymentId: string): Promise<any | nu
   if (!clean) return null;
   const url = `${BASE_URL}/payment_claims/${encodeURIComponent(clean)}?key=${API_KEY}`;
   try {
-    const res = await fetch(url, { method: 'GET', cache: 'no-store' });
+    const res = await fetch(url, { method: 'GET', cache: 'no-store', headers: await buildRestHeaders(false) });
     if (res.ok) {
       const docJson = await res.json();
       return fromFirestoreRestDoc(docJson);
@@ -436,7 +461,7 @@ export async function atomicCommitRest(writes: AtomicRestWriteSpec[]): Promise<{
   try {
     const res = await fetch(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: await buildRestHeaders(true),
       body: JSON.stringify({ writes: formattedWrites }),
       cache: 'no-store'
     });
@@ -464,12 +489,13 @@ export async function saveTicketRest(ticket: MealTicket): Promise<boolean> {
   };
 
   let anyOk = false;
+  const headers = await buildRestHeaders(true);
   for (const docId of keys) {
     const url = `${BASE_URL}/tickets/${encodeURIComponent(docId)}?key=${API_KEY}`;
     try {
       const res = await fetch(url, {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify(payload)
       });
       if (res.ok) anyOk = true;
@@ -560,11 +586,13 @@ export async function saveDishRest(dish: Dish): Promise<boolean> {
   if (!dish || !dish.id) return false;
   const docId = dish.id.trim();
 
-  // 1. Try /api/dishes endpoint if available
+  const headers = await buildRestHeaders(true);
+
+  // 1. Try /api/dishes endpoint if available (requires verified Firebase Admin Bearer token)
   try {
     const apiRes = await fetch('/api/dishes', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify(dish)
     });
     if (apiRes.ok) {
@@ -600,7 +628,7 @@ export async function saveDishRest(dish: Dish): Promise<boolean> {
   try {
     const res = await fetch(url, {
       method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify(payload)
     });
     return res.ok;
@@ -615,16 +643,21 @@ export async function saveDishRest(dish: Dish): Promise<boolean> {
  */
 export async function deleteDishRest(dishId: string): Promise<boolean> {
   if (!dishId) return false;
+  const headers = await buildRestHeaders(false);
+
   // 1. Try /api/dishes/:id
   try {
-    await fetch(`/api/dishes/${encodeURIComponent(dishId.trim())}`, { method: 'DELETE' });
+    await fetch(`/api/dishes/${encodeURIComponent(dishId.trim())}`, {
+      method: 'DELETE',
+      headers
+    });
   } catch {}
 
   // 2. Direct Firestore REST
   const url = `${BASE_URL}/crou_dishes/${encodeURIComponent(dishId.trim())}?key=${API_KEY}`;
 
   try {
-    const res = await fetch(url, { method: 'DELETE' });
+    const res = await fetch(url, { method: 'DELETE', headers });
     return res.ok;
   } catch (err) {
     console.warn('REST delete dish error:', err);
@@ -639,7 +672,7 @@ export async function fetchDailyLedgerRest(dateStr: string): Promise<any | null>
   if (!dateStr) return null;
   const url = `${BASE_URL}/daily_ledgers/${encodeURIComponent(dateStr)}?key=${API_KEY}`;
   try {
-    const res = await fetch(url, { method: 'GET', cache: 'no-store' });
+    const res = await fetch(url, { method: 'GET', cache: 'no-store', headers: await buildRestHeaders(false) });
     if (res.ok) {
       const docJson = await res.json();
       const data = fromFirestoreRestDoc(docJson);
@@ -669,7 +702,7 @@ export async function saveDailyLedgerRest(stats: any): Promise<boolean> {
   try {
     const res = await fetch(url, {
       method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
+      headers: await buildRestHeaders(true),
       body: JSON.stringify({ fields: toFirestoreRestFields(stats) })
     });
     return res.ok;
@@ -687,7 +720,7 @@ export async function fetchDailyArchivesRest(): Promise<any[]> {
   try {
     const res = await fetch(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: await buildRestHeaders(true),
       body: JSON.stringify({
         structuredQuery: {
           from: [{ collectionId: 'daily_archives' }]
@@ -731,7 +764,7 @@ export async function saveDailyArchiveRest(pastDayStats: any): Promise<boolean> 
   try {
     const res = await fetch(url, {
       method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
+      headers: await buildRestHeaders(true),
       body: JSON.stringify({ fields: toFirestoreRestFields(pastDayStats) })
     });
     return res.ok;
@@ -750,7 +783,7 @@ export async function saveFraudLogRest(log: any): Promise<boolean> {
   try {
     const res = await fetch(url, {
       method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
+      headers: await buildRestHeaders(true),
       body: JSON.stringify({ fields: toFirestoreRestFields(log) })
     });
     return res.ok;
@@ -768,7 +801,7 @@ export async function fetchFraudLogsRest(): Promise<any[]> {
   try {
     const res = await fetch(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: await buildRestHeaders(true),
       body: JSON.stringify({
         structuredQuery: {
           from: [{ collectionId: 'fraud_logs' }]
@@ -792,6 +825,67 @@ export async function fetchFraudLogsRest(): Promise<any[]> {
     console.warn('REST fetch fraud logs failed:', err);
   }
   return [];
+}
+
+/**
+ * Annuaire public non-PII (student_directory/{matricule}) pour vérifier les destinataires de transferts
+ */
+export async function fetchStudentDirectoryRest(matricule: string): Promise<{
+  matricule: string;
+  displayName: string;
+  campus?: string;
+  firebaseUid: string;
+} | null> {
+  const clean = (matricule || '').trim().toUpperCase();
+  if (!clean) return null;
+  const unpadded = clean.replace(/^0+/, '');
+  const zeroPadded = '0' + unpadded;
+  const candidates = Array.from(new Set([clean, unpadded, zeroPadded]));
+  const headers = await buildRestHeaders(false);
+
+  for (const cand of candidates) {
+    try {
+      const url = `${BASE_URL}/student_directory/${encodeURIComponent(cand)}?key=${API_KEY}`;
+      const res = await fetch(url, { method: 'GET', cache: 'no-store', headers });
+      if (res.ok) {
+        const docJson = await res.json();
+        const data = fromFirestoreRestDoc(docJson);
+        if (data && data.matricule && data.firebaseUid) {
+          return data;
+        }
+      }
+    } catch {}
+  }
+  return null;
+}
+
+export async function saveStudentDirectoryRest(entry: {
+  matricule: string;
+  displayName: string;
+  campus?: string;
+  firebaseUid: string;
+}): Promise<boolean> {
+  const clean = (entry.matricule || '').trim().toUpperCase().replace(/[\/\s.#$\[\]]/g, '_');
+  if (!clean || !entry.firebaseUid) return false;
+  const url = `${BASE_URL}/student_directory/${encodeURIComponent(clean)}?key=${API_KEY}`;
+  try {
+    const res = await fetch(url, {
+      method: 'PATCH',
+      headers: await buildRestHeaders(true),
+      body: JSON.stringify({
+        fields: toFirestoreRestFields({
+          matricule: entry.matricule.trim().toUpperCase(),
+          displayName: entry.displayName || `Étudiant ${clean}`,
+          campus: entry.campus || 'Campus UPGC Korhogo',
+          firebaseUid: entry.firebaseUid,
+          updatedAt: new Date().toISOString()
+        })
+      })
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
 }
 
 

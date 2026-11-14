@@ -50,12 +50,16 @@ import {
   unblockStudentAccount,
   resetStudentPinByAdmin,
   grantTicketsToMatricule,
-  deduplicateTickets
+  deduplicateTickets,
+  loginWithGoogleFirebase
 } from '../services/studentAuth';
+import { auth } from '../services/firebase';
+import { subscribeToFirebaseAuthState } from '../services/firebaseAuthClient';
 import { 
   DailyLedgerStats,
   getActiveDailyLedger,
   subscribeToActiveDailyLedger,
+  reconcileDailyLedgerWithStudents,
   getAllDailyArchives,
   archivePastDay,
   getTodayDateString,
@@ -154,6 +158,10 @@ export const AdminDashboard: React.FC<Props> = ({
     onConfirm: () => void;
   } | null>(null);
 
+  // Firebase Auth Admin session check
+  const [fbAuthUser, setFbAuthUser] = useState<any>(() => auth.currentUser);
+  const [isConnectingAdminGoogle, setIsConnectingAdminGoogle] = useState(false);
+
   // Manual Turnstile check simulation fallback
   const [scanTicketNumber, setScanTicketNumber] = useState('');
   const [scanMatricule, setScanMatricule] = useState('');
@@ -162,6 +170,14 @@ export const AdminDashboard: React.FC<Props> = ({
 
   // Subscribe to real-time student registry, daily ledger, and fraud logs from Firestore (100% synced across phone/PC)
   useEffect(() => {
+    const unsubscribeFbAuth = subscribeToFirebaseAuthState((u) => {
+      setFbAuthUser(u);
+      if (u && u.emailVerified) {
+        getAllRegisteredStudents().then(setStudents).catch(() => {});
+        getActiveDailyLedger().then(setDailyLedger).catch(() => {});
+      }
+    });
+
     const unsubscribeStudents = subscribeToStudentsRegistry((liveStudents) => {
       setStudents(liveStudents);
     });
@@ -184,12 +200,33 @@ export const AdminDashboard: React.FC<Props> = ({
     });
 
     return () => {
+      unsubscribeFbAuth();
       unsubscribeStudents();
       unsubscribeLedger();
       unsubscribeFraud();
       unsubscribeDrive();
     };
   }, []);
+
+  const handleConnectAdminGoogle = async () => {
+    setIsConnectingAdminGoogle(true);
+    try {
+      const res = await loginWithGoogleFirebase({ requireAdmin: true });
+      if (res.success && res.user) {
+        setActionSuccessNotice(`Session Firebase Admin vérifiée (${res.user.email}). Accès Cloud complet activé.`);
+        loadRegistryData();
+        loadLedgerData();
+      } else {
+        setActionSuccessNotice(res.error || 'Connexion Google Admin annulée ou non autorisée.');
+      }
+      setTimeout(() => setActionSuccessNotice(null), 4500);
+    } catch (err: any) {
+      setActionSuccessNotice(err?.message || 'Erreur lors de la connexion Google Admin.');
+      setTimeout(() => setActionSuccessNotice(null), 4500);
+    } finally {
+      setIsConnectingAdminGoogle(false);
+    }
+  };
 
   const loadRegistryData = async () => {
     const list = await getAllRegisteredStudents();
@@ -223,8 +260,10 @@ export const AdminDashboard: React.FC<Props> = ({
     setShowArchivesModal(true);
   };
 
+  const effectiveLedger = reconcileDailyLedgerWithStudents(dailyLedger, students);
+
   const handleManualArchiveDay = async () => {
-    await archivePastDay(dailyLedger);
+    await archivePastDay(effectiveLedger);
     const updatedArchives = await getAllDailyArchives();
     setArchivesList(updatedArchives);
     setActionSuccessNotice('La journée a été archivée avec succès dans l\'historique permanent.');
@@ -290,13 +329,13 @@ export const AdminDashboard: React.FC<Props> = ({
     setConfirmModal({
       isOpen: true,
       title: 'Exporter le Bilan Comptable Journalier sur Google Drive',
-      description: `Vous êtes sur le point de créer un rapport comptable CSV du ${dailyLedger.formattedDate} (${dailyLedger.revenueCollected.toLocaleString('fr-FR')} FCFA de recettes, ${dailyLedger.mealsValidated} repas servis) directement sur votre compte Google Drive. Souhaitez-vous continuer ?`,
+      description: `Vous êtes sur le point de créer un rapport comptable CSV du ${effectiveLedger.formattedDate} (${effectiveLedger.revenueCollected.toLocaleString('fr-FR')} FCFA de recettes, ${effectiveLedger.mealsValidated} repas servis) directement sur votre compte Google Drive. Souhaitez-vous continuer ?`,
       confirmText: 'Sauvegarder sur Google Drive',
       onConfirm: async () => {
         setConfirmModal(null);
         setIsExportingDrive(true);
         try {
-          const res = await exportLedgerToDrive(dailyLedger);
+          const res = await exportLedgerToDrive(effectiveLedger);
           setDriveExportSuccess(res);
           const updatedFiles = await listAppFilesFromDrive();
           setDriveFiles(updatedFiles);
@@ -321,7 +360,7 @@ export const AdminDashboard: React.FC<Props> = ({
   };
 
   const handleDownloadLedgerCsvDirect = () => {
-    const { fileName, content } = generateLedgerCsvData(dailyLedger);
+    const { fileName, content } = generateLedgerCsvData(effectiveLedger);
     downloadFileLocally(fileName, 'text/csv', content);
     setActionSuccessNotice(`Bilan « ${fileName} » téléchargé directement sur votre appareil !`);
     setTimeout(() => setActionSuccessNotice(null), 4000);
@@ -637,6 +676,28 @@ export const AdminDashboard: React.FC<Props> = ({
         </div>
       )}
 
+      {/* Firebase Auth Admin Verification Prompt (when logged in locally without Google Firebase Auth) */}
+      {(!fbAuthUser || !fbAuthUser.emailVerified) && (
+        <div className="bg-amber-50 border-b border-amber-200 px-4 py-3">
+          <div className="max-w-6xl mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start sm:items-center gap-2.5 text-xs text-amber-950">
+              <AlertTriangle className="w-4 h-4 text-amber-600 flex-shrink-0 mt-0.5 sm:mt-0" />
+              <span>
+                <strong>Mode local sans jeton Firebase Admin :</strong> connectez votre compte Google Administrateur pour modifier le menu, consulter tout le registre et valider les scans en ligne sur Firestore.
+              </span>
+            </div>
+            <button
+              type="button"
+              disabled={isConnectingAdminGoogle}
+              onClick={handleConnectAdminGoogle}
+              className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold rounded-xl transition-all flex-shrink-0 cursor-pointer disabled:opacity-50"
+            >
+              {isConnectingAdminGoogle ? 'Connexion...' : 'Connecter Google Admin (Firebase Auth)'}
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Main Content Area */}
       <main className="flex-1 max-w-6xl w-full mx-auto px-4 py-6 space-y-6">
 
@@ -685,7 +746,7 @@ export const AdminDashboard: React.FC<Props> = ({
                 </div>
               </div>
 
-              {/* 4 CARDS: Identical to IMG_1077_6105293f.png */}
+              {/* 4 CARDS */}
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
                 
                 {/* Card 1 */}
@@ -695,7 +756,7 @@ export const AdminDashboard: React.FC<Props> = ({
                   </span>
                   <div className="my-2">
                     <span className="text-3xl sm:text-4xl font-black font-cabinet text-slate-900">
-                      {dailyLedger.totalTicketsSold}
+                      {effectiveLedger.totalTicketsSold}
                     </span>
                   </div>
                   <span className="text-[11px] font-bold text-amber-600">
@@ -710,7 +771,7 @@ export const AdminDashboard: React.FC<Props> = ({
                   </span>
                   <div className="my-2">
                     <span className="text-3xl sm:text-4xl font-black font-cabinet text-emerald-600">
-                      {dailyLedger.mealsValidated}
+                      {effectiveLedger.mealsValidated}
                     </span>
                   </div>
                   <span className="text-[11px] font-semibold text-slate-400">
@@ -725,7 +786,7 @@ export const AdminDashboard: React.FC<Props> = ({
                   </span>
                   <div className="my-2">
                     <span className="text-3xl sm:text-4xl font-black font-cabinet text-blue-600">
-                      {dailyLedger.ticketsInCirculation}
+                      {effectiveLedger.ticketsInCirculation}
                     </span>
                   </div>
                   <span className="text-[11px] font-semibold text-slate-400">
@@ -740,7 +801,7 @@ export const AdminDashboard: React.FC<Props> = ({
                   </span>
                   <div className="my-2 flex items-baseline space-x-1">
                     <span className="text-3xl sm:text-4xl font-black font-cabinet text-slate-900">
-                      {dailyLedger.revenueCollected.toLocaleString('fr-FR')}
+                      {effectiveLedger.revenueCollected.toLocaleString('fr-FR')}
                     </span>
                     <span className="text-xs font-black text-slate-500">FCFA</span>
                   </div>

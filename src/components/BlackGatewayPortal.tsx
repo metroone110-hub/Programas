@@ -21,12 +21,16 @@ import {
   loginStudentWithMatricule,
   registerStudentWithEmail,
   loginStudentWithEmail,
+  loginWithGoogleFirebase,
+  hydrateOrCreateProfileForFirebaseUser,
+  syncStudentTicketsWithFirestore,
   loginAdminDirect
 } from '../services/studentAuth';
 import {
-  resendSupabaseConfirmationEmail,
-  sendSupabasePasswordReset
-} from '../services/supabaseClient';
+  resendFirebaseVerificationEmail,
+  checkEmailVerificationAndGetUser,
+  sendFirebasePasswordReset
+} from '../services/firebaseAuthClient';
 import { UserProfile } from '../types';
 import { triggerHaptic } from '../utils/haptics';
 
@@ -36,13 +40,34 @@ interface Props {
   onGuestAccess?: () => void;
 }
 
+const GoogleBadgeIcon: React.FC = () => (
+  <svg viewBox="0 0 24 24" className="w-5 h-5 flex-shrink-0" aria-hidden="true">
+    <path
+      fill="#4285F4"
+      d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+    />
+    <path
+      fill="#34A853"
+      d="M12 24c3.3 0 6.08-1.09 8.105-2.96l-3.88-3.05c-1.08.72-2.47 1.16-4.225 1.16-3.25 0-6.01-2.19-6.995-5.14H1.01v3.14C3.05 21.2 7.21 24 12 24Z"
+    />
+    <path
+      fill="#FBBC05"
+      d="M5.005 14.01c-.25-.72-.39-1.49-.39-2.29s.14-1.57.39-2.29V6.29H1.01C.37 7.56 0 9.01 0 11.72s.37 4.16 1.01 5.43l3.995-3.14Z"
+    />
+    <path
+      fill="#EA4335"
+      d="M12 4.75c1.8 0 3.41.62 4.68 1.83l3.51-3.51C18.075 1.19 15.3 0 12 0 7.21 0 3.05 2.8 1.01 6.86l3.995 3.14c.985-2.95 3.745-5.25 6.995-5.25Z"
+    />
+  </svg>
+);
+
 export const BlackGatewayPortal: React.FC<Props> = ({
   isOpen,
   onSuccess,
   onGuestAccess
 }) => {
   const [activeTab, setActiveTab] = useState<'login' | 'register' | 'admin'>('login');
-  const [authMethod, setAuthMethod] = useState<'matricule' | 'email'>('email');
+  const [authMethod, setAuthMethod] = useState<'email' | 'matricule'>('email');
 
   const [loginMatricule, setLoginMatricule] = useState(() => {
     try {
@@ -98,10 +123,34 @@ export const BlackGatewayPortal: React.FC<Props> = ({
 
   const [showPass, setShowPass] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
+  const [isGoogleLoading, setIsGoogleLoading] = useState(false);
   const [isResending, setIsResending] = useState(false);
+  const [isCheckingVerif, setIsCheckingVerif] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successNotice, setSuccessNotice] = useState<string | null>(null);
   const [pendingConfirmationEmail, setPendingConfirmationEmail] = useState<string | null>(null);
+
+  const handleGoogleLogin = async (requireAdmin: boolean = false) => {
+    setErrorMsg(null);
+    setSuccessNotice(null);
+    setPendingConfirmationEmail(null);
+    setIsGoogleLoading(true);
+    try {
+      const res = await loginWithGoogleFirebase({ requireAdmin });
+      if (res.success && res.user) {
+        triggerHaptic('success');
+        onSuccess(res.user);
+      } else {
+        triggerHaptic('error');
+        setErrorMsg(res.error || 'Échec de la connexion avec Google (Firebase Auth).');
+      }
+    } catch (err: any) {
+      triggerHaptic('error');
+      setErrorMsg(err?.message || 'Erreur lors de la connexion Google.');
+    } finally {
+      setIsGoogleLoading(false);
+    }
+  };
 
   const handleStudentLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -109,6 +158,7 @@ export const BlackGatewayPortal: React.FC<Props> = ({
     setSuccessNotice(null);
     setPendingConfirmationEmail(null);
     setIsLoading(true);
+
     try {
       if (authMethod === 'email') {
         const res = await loginStudentWithEmail(loginEmail, loginPassword);
@@ -167,6 +217,7 @@ export const BlackGatewayPortal: React.FC<Props> = ({
     setSuccessNotice(null);
     setPendingConfirmationEmail(null);
     setIsLoading(true);
+
     try {
       if (authMethod === 'email') {
         const res = await registerStudentWithEmail({
@@ -187,10 +238,10 @@ export const BlackGatewayPortal: React.FC<Props> = ({
             const targetEmail = res.email || regEmail.trim().toLowerCase();
             setPendingConfirmationEmail(targetEmail);
             setSuccessNotice(
-              `Un e-mail de confirmation vient d'être envoyé à ${targetEmail}. Cliquez sur le lien reçu pour activer votre compte.`
+              `Un e-mail de vérification Firebase vient d'être envoyé à ${targetEmail}. Cliquez sur le lien reçu puis appuyez sur « J'ai vérifié · Me connecter ».`
             );
           } else {
-            setSuccessNotice('Compte créé avec Supabase Auth ! Votre pass repas est activé.');
+            setSuccessNotice('Compte créé avec Firebase Auth ! Votre pass repas est activé.');
             setTimeout(() => {
               onSuccess(res.user!);
             }, 700);
@@ -208,13 +259,14 @@ export const BlackGatewayPortal: React.FC<Props> = ({
         name: regName,
         ufr: regUfr
       });
+
       if (res.success && res.user) {
         try {
           localStorage.setItem('crou_remembered_matricule', regMatricule.trim().toUpperCase());
           localStorage.setItem('crou_remembered_password', regPassword);
         } catch {}
         triggerHaptic('success');
-        setSuccessNotice('Compte étudiant créé ! Votre pass repas est activé.');
+        setSuccessNotice('Compte étudiant créé ! Utilisez Google ou E-mail pour sécuriser vos achats sur le Cloud.');
         setTimeout(() => {
           onSuccess(res.user!);
         }, 700);
@@ -235,10 +287,12 @@ export const BlackGatewayPortal: React.FC<Props> = ({
     setIsResending(true);
     setErrorMsg(null);
     try {
-      const res = await resendSupabaseConfirmationEmail(pendingConfirmationEmail);
-      if (res.success) {
+      const res = await resendFirebaseVerificationEmail();
+      if (res.alreadyVerified) {
+        await handleVerifyNowAndLogin();
+      } else if (res.success) {
         triggerHaptic('success');
-        setSuccessNotice(`E-mail de confirmation renvoyé à ${pendingConfirmationEmail}.`);
+        setSuccessNotice(`E-mail de vérification renvoyé à ${pendingConfirmationEmail}.`);
       } else {
         triggerHaptic('error');
         setErrorMsg(res.error || "Impossible de renvoyer l'e-mail.");
@@ -250,23 +304,51 @@ export const BlackGatewayPortal: React.FC<Props> = ({
     }
   };
 
+  const handleVerifyNowAndLogin = async () => {
+    if (isCheckingVerif) return;
+    setIsCheckingVerif(true);
+    setErrorMsg(null);
+    try {
+      const check = await checkEmailVerificationAndGetUser();
+      if (check.success && check.user) {
+        const hydrated = await hydrateOrCreateProfileForFirebaseUser(check.user, {
+          authProvider: 'firebase_email'
+        });
+        if (hydrated.success && hydrated.user) {
+          const synced = await syncStudentTicketsWithFirestore(hydrated.user).catch(() => hydrated.user!);
+          triggerHaptic('success');
+          onSuccess(synced);
+          return;
+        }
+        setErrorMsg(hydrated.error || 'Impossible de charger votre profil.');
+      } else {
+        triggerHaptic('error');
+        setErrorMsg(check.error || 'E-mail non encore vérifié.');
+      }
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Erreur lors de la vérification.');
+    } finally {
+      setIsCheckingVerif(false);
+    }
+  };
+
   const handleForgotPassword = async () => {
     const targetEmail = loginEmail.trim().toLowerCase();
     if (!targetEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(targetEmail)) {
-      setErrorMsg('Saisissez d’abord votre adresse e-mail ci-dessus pour recevoir le lien de réinitialisation.');
+      setErrorMsg("Saisissez d'abord votre adresse e-mail ci-dessus pour recevoir le lien de réinitialisation.");
       return;
     }
     setErrorMsg(null);
     setSuccessNotice(null);
     setIsLoading(true);
     try {
-      const res = await sendSupabasePasswordReset(targetEmail);
+      const res = await sendFirebasePasswordReset(targetEmail);
       if (res.success) {
         triggerHaptic('success');
-        setSuccessNotice(`Un lien de réinitialisation de mot de passe a été envoyé à ${targetEmail}.`);
+        setSuccessNotice(`Un lien de réinitialisation de mot de passe Firebase a été envoyé à ${targetEmail}.`);
       } else {
         triggerHaptic('error');
-        setErrorMsg(res.error || 'Impossible d’envoyer le lien de réinitialisation.');
+        setErrorMsg(res.error || "Impossible d'envoyer le lien de réinitialisation.");
       }
     } catch (err: any) {
       setErrorMsg(err.message || 'Erreur réseau.');
@@ -280,6 +362,7 @@ export const BlackGatewayPortal: React.FC<Props> = ({
     setErrorMsg(null);
     setSuccessNotice(null);
     setIsLoading(true);
+
     try {
       const res = await loginAdminDirect(adminUser, adminPass);
       if (res.success && res.user) {
@@ -323,6 +406,7 @@ export const BlackGatewayPortal: React.FC<Props> = ({
                 </span>
               </div>
             </div>
+
             {onGuestAccess && (
               <button
                 type="button"
@@ -353,7 +437,7 @@ export const BlackGatewayPortal: React.FC<Props> = ({
                   {activeTab === 'admin' && 'Administration'}
                 </h1>
                 <p className="text-[15px] text-[var(--ios-fg-secondary)] mt-1">
-                  {activeTab === 'login' && 'Accédez à votre pass repas UPGC'}
+                  {activeTab === 'login' && 'Accédez à votre pass repas sécurisé Firebase'}
                   {activeTab === 'register' && 'Créez votre compte étudiant CROU'}
                   {activeTab === 'admin' && 'Espace direction et contrôleurs'}
                 </p>
@@ -392,41 +476,65 @@ export const BlackGatewayPortal: React.FC<Props> = ({
                 })}
               </div>
 
-              {/* Auth Method Sub-Switch (E-mail Supabase vs Matricule UPGC) */}
+              {/* 1-Tap Firebase Auth Google Button for Students */}
               {(activeTab === 'login' || activeTab === 'register') && (
-                <div className="grid grid-cols-2 gap-1.5 p-1 bg-[var(--ios-bg)] rounded-[14px] border border-[var(--ios-border)]">
+                <div className="space-y-3">
                   <button
                     type="button"
+                    disabled={isGoogleLoading || isLoading}
                     onClick={() => {
                       triggerHaptic('light');
-                      setAuthMethod('email');
-                      setErrorMsg(null);
+                      handleGoogleLogin(false);
                     }}
-                    className={`ios-btn-spring min-h-[38px] px-3 rounded-[10px] text-[13px] font-semibold flex items-center justify-center gap-1.5 ${
-                      authMethod === 'email'
-                        ? 'bg-[#ea580c] text-white shadow-sm'
-                        : 'text-[var(--ios-fg-secondary)]'
-                    }`}
+                    className="ios-btn-spring w-full min-h-[56px] px-4 rounded-[20px] bg-white dark:bg-[#1c1c1e] text-[#1d1d1f] dark:text-white border border-[var(--ios-border)] shadow-sm font-bold text-[16px] flex items-center justify-center gap-3 disabled:opacity-50"
                   >
-                    <Mail className="w-3.5 h-3.5 flex-shrink-0" />
-                    <span>Par E-mail</span>
+                    <GoogleBadgeIcon />
+                    <span>
+                      {isGoogleLoading ? 'Connexion Google en cours...' : 'Continuer avec Google'}
+                    </span>
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      triggerHaptic('light');
-                      setAuthMethod('matricule');
-                      setErrorMsg(null);
-                    }}
-                    className={`ios-btn-spring min-h-[38px] px-3 rounded-[10px] text-[13px] font-semibold flex items-center justify-center gap-1.5 ${
-                      authMethod === 'matricule'
-                        ? 'bg-[#ea580c] text-white shadow-sm'
-                        : 'text-[var(--ios-fg-secondary)]'
-                    }`}
-                  >
-                    <GraduationCap className="w-3.5 h-3.5 flex-shrink-0" />
-                    <span>Par Matricule</span>
-                  </button>
+
+                  <div className="flex items-center gap-3 text-[12px] text-[var(--ios-fg-secondary)]">
+                    <span className="h-px flex-1 bg-[var(--ios-border)]" />
+                    <span>ou par identifiants</span>
+                    <span className="h-px flex-1 bg-[var(--ios-border)]" />
+                  </div>
+
+                  {/* Auth Method Sub-Switch (E-mail Firebase vs Matricule UPGC) */}
+                  <div className="grid grid-cols-2 gap-1.5 p-1 bg-[var(--ios-bg)] rounded-[14px] border border-[var(--ios-border)]">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic('light');
+                        setAuthMethod('email');
+                        setErrorMsg(null);
+                      }}
+                      className={`ios-btn-spring min-h-[38px] px-3 rounded-[10px] text-[13px] font-semibold flex items-center justify-center gap-1.5 ${
+                        authMethod === 'email'
+                          ? 'bg-[#ea580c] text-white shadow-sm'
+                          : 'text-[var(--ios-fg-secondary)]'
+                      }`}
+                    >
+                      <Mail className="w-3.5 h-3.5 flex-shrink-0" />
+                      <span>Par E-mail</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic('light');
+                        setAuthMethod('matricule');
+                        setErrorMsg(null);
+                      }}
+                      className={`ios-btn-spring min-h-[38px] px-3 rounded-[10px] text-[13px] font-semibold flex items-center justify-center gap-1.5 ${
+                        authMethod === 'matricule'
+                          ? 'bg-[#ea580c] text-white shadow-sm'
+                          : 'text-[var(--ios-fg-secondary)]'
+                      }`}
+                    >
+                      <GraduationCap className="w-3.5 h-3.5 flex-shrink-0" />
+                      <span>Par Matricule</span>
+                    </button>
+                  </div>
                 </div>
               )}
 
@@ -437,15 +545,26 @@ export const BlackGatewayPortal: React.FC<Props> = ({
                     <span>{errorMsg}</span>
                   </div>
                   {pendingConfirmationEmail && (
-                    <button
-                      type="button"
-                      onClick={handleResendConfirmation}
-                      disabled={isResending}
-                      className="inline-flex items-center gap-1.5 text-[13px] font-bold underline underline-offset-2 disabled:opacity-50"
-                    >
-                      <RefreshCw className={`w-3.5 h-3.5 ${isResending ? 'animate-spin' : ''}`} />
-                      <span>{isResending ? 'Envoi...' : "Renvoyer l'e-mail de confirmation"}</span>
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={handleVerifyNowAndLogin}
+                        disabled={isCheckingVerif}
+                        className="px-3 py-1.5 rounded-[10px] bg-[#ea580c] text-white text-[12px] font-bold flex items-center gap-1.5 disabled:opacity-50"
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        <span>{isCheckingVerif ? 'Vérification...' : "J'ai cliqué · Me connecter"}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleResendConfirmation}
+                        disabled={isResending}
+                        className="inline-flex items-center gap-1.5 text-[13px] font-bold underline underline-offset-2 disabled:opacity-50"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${isResending ? 'animate-spin' : ''}`} />
+                        <span>{isResending ? 'Envoi...' : "Renvoyer l'e-mail"}</span>
+                      </button>
+                    </div>
                   )}
                 </div>
               )}
@@ -460,24 +579,21 @@ export const BlackGatewayPortal: React.FC<Props> = ({
                     <div className="flex flex-wrap items-center gap-2 pt-1">
                       <button
                         type="button"
-                        onClick={handleResendConfirmation}
-                        disabled={isResending}
+                        onClick={handleVerifyNowAndLogin}
+                        disabled={isCheckingVerif}
                         className="px-3 py-1.5 rounded-[10px] bg-emerald-600 text-white text-[12px] font-bold flex items-center gap-1.5 disabled:opacity-50"
                       >
-                        <RefreshCw className={`w-3.5 h-3.5 ${isResending ? 'animate-spin' : ''}`} />
-                        <span>{isResending ? 'Envoi...' : "Renvoyer l'e-mail"}</span>
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        <span>{isCheckingVerif ? 'Vérification...' : "J'ai vérifié · Me connecter"}</span>
                       </button>
                       <button
                         type="button"
-                        onClick={() => {
-                          setActiveTab('login');
-                          setAuthMethod('email');
-                          setSuccessNotice(null);
-                          setErrorMsg(null);
-                        }}
-                        className="px-3 py-1.5 rounded-[10px] border border-emerald-600/30 text-[12px] font-bold"
+                        onClick={handleResendConfirmation}
+                        disabled={isResending}
+                        className="px-3 py-1.5 rounded-[10px] border border-emerald-600/30 text-[12px] font-bold flex items-center gap-1.5 disabled:opacity-50"
                       >
-                        J'ai confirmé · Se connecter
+                        <RefreshCw className={`w-3.5 h-3.5 ${isResending ? 'animate-spin' : ''}`} />
+                        <span>{isResending ? 'Envoi...' : "Renvoyer l'e-mail"}</span>
                       </button>
                     </div>
                   )}
@@ -552,6 +668,7 @@ export const BlackGatewayPortal: React.FC<Props> = ({
                         {showPass ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
                       </button>
                     </div>
+
                     <div className="flex items-center justify-between pt-3 gap-2">
                       <label className="flex items-center gap-2 text-[14px] text-[var(--ios-fg)] cursor-pointer">
                         <input
@@ -580,7 +697,7 @@ export const BlackGatewayPortal: React.FC<Props> = ({
 
                   <button
                     type="submit"
-                    disabled={isLoading}
+                    disabled={isLoading || isGoogleLoading}
                     data-loading={isLoading ? 'true' : undefined}
                     className="ios-btn-spring w-full min-h-[56px] bg-[#ea580c] hover:bg-[#d94d07] text-white font-bold text-[17px] rounded-[20px] shadow-md flex items-center justify-center gap-2 disabled:opacity-50"
                   >
@@ -653,6 +770,7 @@ export const BlackGatewayPortal: React.FC<Props> = ({
                           required
                         />
                       </div>
+
                       <div>
                         <label className="block text-[14px] font-semibold mb-1.5">
                           Nom et prénom(s) *
@@ -713,7 +831,7 @@ export const BlackGatewayPortal: React.FC<Props> = ({
 
                   <button
                     type="submit"
-                    disabled={isLoading}
+                    disabled={isLoading || isGoogleLoading}
                     data-loading={isLoading ? 'true' : undefined}
                     className="ios-btn-spring w-full min-h-[56px] bg-[#ea580c] hover:bg-[#d94d07] text-white font-bold text-[17px] rounded-[20px] shadow-md flex items-center justify-center gap-2 disabled:opacity-50"
                   >
@@ -721,7 +839,7 @@ export const BlackGatewayPortal: React.FC<Props> = ({
                       {isLoading
                         ? 'Création...'
                         : authMethod === 'email'
-                        ? "S'inscrire avec mon e-mail"
+                        ? "S'inscrire avec Firebase"
                         : 'Créer mon compte'}
                     </span>
                     <ArrowRight className="w-5 h-5" />
@@ -731,59 +849,82 @@ export const BlackGatewayPortal: React.FC<Props> = ({
 
               {/* TAB 3: ADMIN */}
               {activeTab === 'admin' && (
-                <form onSubmit={handleAdminLogin} className="space-y-4">
-                  <div>
-                    <label className="block text-[14px] font-semibold mb-1.5">
-                      Identifiant administrateur
-                    </label>
-                    <div className="relative">
-                      <User className="w-5 h-5 text-[#ea580c] absolute left-4 top-4" />
-                      <input
-                        type="text"
-                        value={adminUser}
-                        onChange={(e) => setAdminUser(e.target.value)}
-                        placeholder="Identifiant"
-                        className="w-full min-h-[54px] pl-11 pr-4 bg-[var(--ios-bg)] border border-[var(--ios-border)] rounded-[18px] text-[16px] font-mono focus:outline-none focus:ring-2 focus:ring-[#ea580c]"
-                        required
-                      />
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="block text-[14px] font-semibold mb-1.5">
-                      Mot de passe administrateur
-                    </label>
-                    <div className="relative">
-                      <KeyRound className="w-5 h-5 text-[#ea580c] absolute left-4 top-4" />
-                      <input
-                        type={showPass ? 'text' : 'password'}
-                        value={adminPass}
-                        onChange={(e) => setAdminPass(e.target.value)}
-                        placeholder="••••••••"
-                        className="w-full min-h-[54px] pl-11 pr-12 bg-[var(--ios-bg)] border border-[var(--ios-border)] rounded-[18px] text-[16px] font-mono focus:outline-none focus:ring-2 focus:ring-[#ea580c]"
-                        required
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowPass(!showPass)}
-                        aria-label={showPass ? 'Masquer' : 'Afficher'}
-                        className="absolute right-3 top-2.5 w-10 h-10 flex items-center justify-center text-[var(--ios-fg-secondary)]"
-                      >
-                        {showPass ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
-                      </button>
-                    </div>
-                  </div>
-
+                <div className="space-y-4">
                   <button
-                    type="submit"
-                    disabled={isLoading}
-                    data-loading={isLoading ? 'true' : undefined}
-                    className="ios-btn-spring w-full min-h-[56px] bg-[#1d1d1f] dark:bg-white text-white dark:text-[#1d1d1f] font-bold text-[17px] rounded-[20px] shadow-md flex items-center justify-center gap-2 disabled:opacity-50"
+                    type="button"
+                    disabled={isGoogleLoading || isLoading}
+                    onClick={() => {
+                      triggerHaptic('light');
+                      handleGoogleLogin(true);
+                    }}
+                    className="ios-btn-spring w-full min-h-[56px] px-4 rounded-[20px] bg-white dark:bg-[#1c1c1e] text-[#1d1d1f] dark:text-white border border-[var(--ios-border)] shadow-sm font-bold text-[16px] flex items-center justify-center gap-3 disabled:opacity-50"
                   >
-                    <span>{isLoading ? 'Connexion...' : 'Connexion administration'}</span>
-                    <ShieldCheck className="w-5 h-5" />
+                    <GoogleBadgeIcon />
+                    <span>
+                      {isGoogleLoading ? 'Connexion...' : 'Connexion Admin Google (Firebase Auth)'}
+                    </span>
                   </button>
-                </form>
+
+                  <div className="flex items-center gap-3 text-[12px] text-[var(--ios-fg-secondary)]">
+                    <span className="h-px flex-1 bg-[var(--ios-border)]" />
+                    <span>ou accès guichet local</span>
+                    <span className="h-px flex-1 bg-[var(--ios-border)]" />
+                  </div>
+
+                  <form onSubmit={handleAdminLogin} className="space-y-4">
+                    <div>
+                      <label className="block text-[14px] font-semibold mb-1.5">
+                        Identifiant administrateur
+                      </label>
+                      <div className="relative">
+                        <User className="w-5 h-5 text-[#ea580c] absolute left-4 top-4" />
+                        <input
+                          type="text"
+                          value={adminUser}
+                          onChange={(e) => setAdminUser(e.target.value)}
+                          placeholder="Identifiant"
+                          className="w-full min-h-[54px] pl-11 pr-4 bg-[var(--ios-bg)] border border-[var(--ios-border)] rounded-[18px] text-[16px] font-mono focus:outline-none focus:ring-2 focus:ring-[#ea580c]"
+                          required
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-[14px] font-semibold mb-1.5">
+                        Mot de passe administrateur
+                      </label>
+                      <div className="relative">
+                        <KeyRound className="w-5 h-5 text-[#ea580c] absolute left-4 top-4" />
+                        <input
+                          type={showPass ? 'text' : 'password'}
+                          value={adminPass}
+                          onChange={(e) => setAdminPass(e.target.value)}
+                          placeholder="••••••••"
+                          className="w-full min-h-[54px] pl-11 pr-12 bg-[var(--ios-bg)] border border-[var(--ios-border)] rounded-[18px] text-[16px] font-mono focus:outline-none focus:ring-2 focus:ring-[#ea580c]"
+                          required
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowPass(!showPass)}
+                          aria-label={showPass ? 'Masquer' : 'Afficher'}
+                          className="absolute right-3 top-2.5 w-10 h-10 flex items-center justify-center text-[var(--ios-fg-secondary)]"
+                        >
+                          {showPass ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
+                        </button>
+                      </div>
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={isLoading || isGoogleLoading}
+                      data-loading={isLoading ? 'true' : undefined}
+                      className="ios-btn-spring w-full min-h-[56px] bg-[#1d1d1f] dark:bg-white text-white dark:text-[#1d1d1f] font-bold text-[17px] rounded-[20px] shadow-md flex items-center justify-center gap-2 disabled:opacity-50"
+                    >
+                      <span>{isLoading ? 'Connexion...' : 'Connexion administration'}</span>
+                      <ShieldCheck className="w-5 h-5" />
+                    </button>
+                  </form>
+                </div>
               )}
 
               {onGuestAccess && (

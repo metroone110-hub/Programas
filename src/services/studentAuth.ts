@@ -1,15 +1,16 @@
-import { doc, getDoc, getDocFromServer, setDoc, updateDoc, collection, getDocs, query, where, orderBy, limit, onSnapshot, runTransaction } from 'firebase/firestore';
-import { db } from './firebase';
+import { doc, getDoc, getDocFromServer, setDoc, updateDoc, deleteDoc, collection, getDocs, query, where, limit, onSnapshot, runTransaction } from 'firebase/firestore';
+import type { User as FirebaseUser } from 'firebase/auth';
+import { auth, db, OperationType, handleFirestoreError } from './firebase';
 import { UserProfile, MealTicket } from '../types';
 import { checkPaymentStatus } from './jekoPayment';
-import type { User as SupabaseUser } from '@supabase/supabase-js';
 import {
-  syncSupabaseSignUp,
-  syncSupabaseSignIn,
-  signOutSupabase,
-  signUpWithSupabaseEmail,
-  signInWithSupabaseEmail
-} from './supabaseClient';
+  signInWithGoogleFirebase,
+  signUpWithFirebaseEmail,
+  signInWithFirebaseEmail,
+  savePendingFirebaseMeta,
+  consumePendingFirebaseMeta,
+  signOutFirebase
+} from './firebaseAuthClient';
 import { 
   fetchStudentRest, 
   saveStudentRest, 
@@ -21,7 +22,9 @@ import {
   fetchPaymentClaimRest,
   atomicCommitRest,
   saveFraudLogRest,
-  fetchFraudLogsRest
+  fetchFraudLogsRest,
+  fetchStudentDirectoryRest,
+  saveStudentDirectoryRest
 } from './firestoreRestClient';
 
 const STORAGE_KEY = 'crou_user_profile';
@@ -91,7 +94,8 @@ function updateStudentInLocalRegistry(profile: UserProfile, password?: string): 
 }
 
 export function sanitizeMatriculeId(matricule: string): string {
-  return (matricule || '').trim().toUpperCase().replace(/[\/\s.#$\[\]]/g, '_');
+  const cleaned = (matricule || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '_');
+  return cleaned.slice(0, 120) || 'UNKNOWN';
 }
 
 /**
@@ -267,10 +271,14 @@ export async function registerStudentWithMatricule(data: {
     console.warn('Firestore matricule check note:', checkErr);
   }
 
-  const newProfile: UserProfile = {
-    uid: cleanMatricule,
+  const activeFbUid = auth.currentUser?.uid || cleanMatricule;
+  const isVerifiedSession = Boolean(auth.currentUser?.emailVerified);
+
+  const newProfile: UserProfile & { firebaseUid?: string; authProvider?: string } = {
+    uid: activeFbUid,
+    firebaseUid: auth.currentUser?.uid,
     matricule: cleanMatricule,
-    email: `${cleanMatricule.toLowerCase()}@upgc.ci`,
+    email: auth.currentUser?.email || `${cleanMatricule.toLowerCase()}@upgc.ci`,
     displayName: cleanName,
     role: 'student',
     balance: 0, // Solde standard
@@ -280,6 +288,7 @@ export async function registerStudentWithMatricule(data: {
     phone: data.phone || undefined,
     isBlocked: false,
     pinFails: 0,
+    authProvider: isVerifiedSession ? 'firebase_email' : 'matricule_local',
     createdAt: new Date().toISOString()
   };
 
@@ -287,32 +296,30 @@ export async function registerStudentWithMatricule(data: {
   updateStudentInLocalRegistry(newProfile, cleanPass);
   saveLocalUserProfile(newProfile);
 
-  // 2. Store in Firestore database via direct HTTPS REST (guaranteed across all devices)
-  try {
-    await saveStudentRest(newProfile, cleanPass);
-  } catch {}
+  // 2. Persist in Firestore only if authenticated & verified with Firebase Auth
+  if (isVerifiedSession && auth.currentUser) {
+    try {
+      await saveStudentRest(newProfile, cleanPass);
+      await saveStudentDirectoryRest({
+        matricule: cleanMatricule,
+        displayName: cleanName,
+        campus: newProfile.campus,
+        firebaseUid: auth.currentUser.uid
+      });
+    } catch {}
 
-  // 3. Also store via Firestore SDK
-  try {
-    const studentRef = doc(db, 'students', safeId);
-    await setDoc(studentRef, {
-      ...newProfile,
-      matricule: cleanMatricule,
-      passwordHash: cleanPass,
-      lastLogin: new Date().toISOString()
-    }, { merge: true });
-  } catch (err) {
-    console.warn('Firestore backup note (working with local storage guarantee):', err);
+    try {
+      const studentRef = doc(db, 'students', safeId);
+      await setDoc(studentRef, {
+        ...newProfile,
+        firebaseUid: auth.currentUser.uid,
+        matricule: cleanMatricule,
+        lastLogin: new Date().toISOString()
+      }, { merge: true });
+    } catch (err) {
+      console.warn('Firestore backup note:', err);
+    }
   }
-
-  // 4. Sync with Supabase Auth (non-blocking)
-  syncSupabaseSignUp({
-    matricule: cleanMatricule,
-    password: cleanPass,
-    displayName: cleanName,
-    campus: newProfile.campus,
-    phone: data.phone
-  }).catch(() => {});
 
   return { success: true, user: newProfile };
 }
@@ -836,19 +843,12 @@ export async function loginStudentWithMatricule(
     localStorage.setItem(`crou_student_vault_${canonicalMatricule}`, JSON.stringify(mergedTickets));
   } catch {}
 
-  // Sync back to Firestore uniquement pour la date de dernière connexion (sans écraser les écritures concurrentes)
-  try {
-    patchStudentFieldsRest(canonicalMatricule, { lastLogin: new Date().toISOString() }).catch(() => {});
-  } catch {}
-
-  // Sync with Supabase Auth (non-blocking)
-  syncSupabaseSignIn({
-    matricule: canonicalMatricule,
-    password: finalPassword,
-    displayName: studentProfile.displayName,
-    campus: studentProfile.campus,
-    phone: studentProfile.phone
-  }).catch(() => {});
+  // Sync back to Firestore uniquement si session Firebase Auth vérifiée
+  if (auth.currentUser?.emailVerified) {
+    try {
+      patchStudentFieldsRest(canonicalMatricule, { lastLogin: new Date().toISOString() }).catch(() => {});
+    } catch {}
+  }
 
   return { success: true, user: studentProfile };
 }
@@ -893,20 +893,23 @@ export async function loginAdminDirect(username: string, password: string): Prom
 function buildGeneratedMealTickets(
   student: UserProfile,
   canonicalMatricule: string,
-  items: Array<{ dishId: string; dishName: string; quantity: number; mealType: 'dejeuner' | 'diner'; canteenId: string; canteenName: string }>
+  items: Array<{ dishId: string; dishName: string; quantity: number; mealType: 'dejeuner' | 'diner'; canteenId: string; canteenName: string }>,
+  paymentClaimId?: string
 ): MealTicket[] {
   const generatedTickets: MealTicket[] = [];
   const now = new Date();
   const dateStr = now.toLocaleDateString('fr-FR');
   const timeStr = now.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+  const activeFbUid = auth.currentUser?.uid || (student as any).firebaseUid || student.uid || canonicalMatricule;
 
   items.forEach(item => {
     for (let i = 0; i < item.quantity; i++) {
       const serial = `CROUK-2026-${Math.floor(100000 + Math.random() * 900000)}`;
-      const newTicket: MealTicket = {
+      const newTicket: any = {
         id: 'tkt_' + Math.random().toString(36).substring(2, 10),
         ticketNumber: serial,
-        studentId: student.uid || canonicalMatricule,
+        firebaseUid: activeFbUid,
+        studentId: activeFbUid,
         studentName: student.displayName || `Étudiant ${canonicalMatricule}`,
         studentMatricule: canonicalMatricule,
         canteenId: item.canteenId,
@@ -919,7 +922,10 @@ function buildGeneratedMealTickets(
         qrCodeData: `https://crou.ci/verify?tkt=${serial}&mat=${canonicalMatricule}`,
         purchaseTime: timeStr
       };
-      generatedTickets.push(newTicket);
+      if (paymentClaimId) {
+        newTicket.paymentClaimId = paymentClaimId;
+      }
+      generatedTickets.push(newTicket as MealTicket);
     }
   });
 
@@ -935,6 +941,7 @@ export async function purchaseTicketsBatch(
   items: Array<{ dishId: string; dishName: string; quantity: number; mealType: 'dejeuner' | 'diner'; canteenId: string; canteenName: string }>
 ): Promise<{ success: boolean; updatedUser: UserProfile; generatedTickets: MealTicket[] }> {
   const rawMat = (student.matricule || student.uid || 'UPGC-2026').trim().toUpperCase();
+  const activeFbUid = auth.currentUser?.uid || (student as any).firebaseUid || student.uid || rawMat;
   let freshStudent: (UserProfile & { passwordHash?: string }) | null = null;
   try {
     freshStudent = await fetchStudentRest(rawMat);
@@ -965,13 +972,15 @@ export async function purchaseTicketsBatch(
       collection: 'students',
       docId: safeId,
       data: {
-        uid: updatedUser.uid || canonicalMat,
+        uid: updatedUser.uid || activeFbUid,
+        firebaseUid: activeFbUid,
         matricule: canonicalMat,
         displayName: updatedUser.displayName || `Étudiant ${canonicalMat}`,
+        role: updatedUser.role || 'student',
         savedTickets: allTickets,
         lastOrder: new Date().toISOString()
       },
-      updateMask: ['uid', 'matricule', 'displayName', 'savedTickets', 'lastOrder']
+      updateMask: ['uid', 'firebaseUid', 'matricule', 'displayName', 'role', 'savedTickets', 'lastOrder']
     }
   ];
 
@@ -994,9 +1003,11 @@ export async function purchaseTicketsBatch(
           tx.set(doc(db, 'tickets', t.ticketNumber), t, { merge: true });
         }
         tx.set(sRef, {
-          uid: updatedUser.uid || canonicalMat,
+          uid: updatedUser.uid || activeFbUid,
+          firebaseUid: activeFbUid,
           matricule: canonicalMat,
           displayName: updatedUser.displayName || `Étudiant ${canonicalMat}`,
+          role: updatedUser.role || 'student',
           savedTickets: txAll,
           lastOrder: new Date().toISOString()
         }, { merge: true });
@@ -1091,9 +1102,17 @@ export async function claimPaymentAndIssueTickets(params: {
     };
   }
 
+  if (!auth.currentUser || !auth.currentUser.emailVerified) {
+    return {
+      success: false,
+      error: 'Connectez-vous avec Google ou votre adresse e-mail vérifiée (Firebase Auth) pour sécuriser la délivrance de vos tickets.'
+    };
+  }
+  const activeFbUid = auth.currentUser.uid;
+
   const hasItems = Boolean(params.items && params.items.length > 0);
   const generatedTickets = hasItems
-    ? buildGeneratedMealTickets(params.student, canonicalMat, params.items!)
+    ? buildGeneratedMealTickets(params.student, canonicalMat, params.items!, claimId)
     : [];
 
   const existingCloudTickets = Array.isArray(freshStudent?.savedTickets)
@@ -1124,23 +1143,51 @@ export async function claimPaymentAndIssueTickets(params: {
   const claimPayload: Record<string, any> = {
     paymentId: verificationKey,
     reference: params.reference || verificationKey,
+    firebaseUid: activeFbUid,
     studentMatricule: canonicalMat,
     amount: Math.max(200, params.expectedAmount || 200),
     claimedAt: nowIso,
     issuedTicketNumbers: generatedTickets.map(t => t.ticketNumber)
   };
 
-  const updatedUser: UserProfile = {
+  const updatedUser: UserProfile & { firebaseUid?: string } = {
     ...(freshStudent || params.student),
-    uid: freshStudent?.uid || params.student.uid || canonicalMat,
+    uid: freshStudent?.uid || params.student.uid || activeFbUid,
+    firebaseUid: activeFbUid,
     matricule: canonicalMat,
     displayName: params.student.displayName || freshStudent?.displayName || `Étudiant ${canonicalMat}`,
+    role: (freshStudent?.role || params.student.role || 'student') as any,
     balance: nextBalance,
     savedTickets: allTickets
   };
 
   // 3. COMMIT ATOMIQUE UNIQUE INDIVISIBLE (payment_claims + tickets/* + students/*)
   let committedOnServer = false;
+
+  const studentWriteData = hasItems
+    ? {
+        uid: updatedUser.uid,
+        firebaseUid: activeFbUid,
+        matricule: canonicalMat,
+        displayName: updatedUser.displayName,
+        email: updatedUser.email || auth.currentUser.email || `${canonicalMat.toLowerCase()}@upgc.ci`,
+        role: updatedUser.role || 'student',
+        balance: typeof freshStudent?.balance === 'number' ? freshStudent.balance : 0,
+        savedTickets: allTickets,
+        lastClaimId: claimId,
+        lastOrder: nowIso,
+        lastSync: nowIso
+      }
+    : {
+        uid: updatedUser.uid,
+        firebaseUid: activeFbUid,
+        matricule: canonicalMat,
+        displayName: updatedUser.displayName,
+        role: updatedUser.role || 'student',
+        balance: nextBalance,
+        lastClaimId: claimId,
+        lastSync: nowIso
+      };
 
   const restWrites: any[] = [
     {
@@ -1158,26 +1205,8 @@ export async function claimPaymentAndIssueTickets(params: {
     {
       collection: 'students',
       docId: safeId,
-      data: hasItems
-        ? {
-            uid: updatedUser.uid,
-            matricule: canonicalMat,
-            displayName: updatedUser.displayName,
-            email: updatedUser.email || `${canonicalMat.toLowerCase()}@upgc.ci`,
-            role: updatedUser.role || 'student',
-            savedTickets: allTickets,
-            lastOrder: nowIso,
-            lastSync: nowIso
-          }
-        : {
-            uid: updatedUser.uid,
-            matricule: canonicalMat,
-            balance: nextBalance,
-            lastSync: nowIso
-          },
-      updateMask: hasItems
-        ? ['uid', 'matricule', 'displayName', 'email', 'role', 'savedTickets', 'lastOrder', 'lastSync']
-        : ['uid', 'matricule', 'balance', 'lastSync']
+      data: studentWriteData,
+      updateMask: Object.keys(studentWriteData)
     }
   ];
 
@@ -1216,7 +1245,7 @@ export async function claimPaymentAndIssueTickets(params: {
           ? deduplicateTickets([...generatedTickets, ...txBaseTickets])
           : deduplicateTickets(txBaseTickets);
         const txBalance = hasItems
-          ? (typeof sData?.balance === 'number' ? sData.balance : nextBalance)
+          ? (typeof sData?.balance === 'number' ? sData.balance : 0)
           : ((typeof sData?.balance === 'number' ? sData.balance : (params.student.balance || 0)) + (params.expectedAmount || 0));
 
         updatedUser.savedTickets = txAllTickets;
@@ -1231,18 +1260,25 @@ export async function claimPaymentAndIssueTickets(params: {
           hasItems
             ? {
                 uid: updatedUser.uid,
+                firebaseUid: activeFbUid,
                 matricule: canonicalMat,
                 displayName: updatedUser.displayName,
-                email: updatedUser.email || `${canonicalMat.toLowerCase()}@upgc.ci`,
+                email: updatedUser.email || auth.currentUser?.email || `${canonicalMat.toLowerCase()}@upgc.ci`,
                 role: updatedUser.role || 'student',
+                balance: txBalance,
                 savedTickets: txAllTickets,
+                lastClaimId: claimId,
                 lastOrder: nowIso,
                 lastSync: nowIso
               }
             : {
                 uid: updatedUser.uid,
+                firebaseUid: activeFbUid,
                 matricule: canonicalMat,
+                displayName: updatedUser.displayName,
+                role: updatedUser.role || 'student',
                 balance: txBalance,
+                lastClaimId: claimId,
                 lastSync: nowIso
               },
           { merge: true }
@@ -1257,6 +1293,7 @@ export async function claimPaymentAndIssueTickets(params: {
           error: 'Ce paiement a déjà validé et délivré ses tickets.'
         };
       }
+      console.warn('Claim transaction error:', txErr);
     }
   }
 
@@ -1264,9 +1301,17 @@ export async function claimPaymentAndIssueTickets(params: {
     return {
       success: false,
       error:
-        "Connexion instable : vos tickets n'ont pas encore pu être enregistrés sur le serveur. Ils seront récupérés automatiquement dès le retour du réseau."
+        "Connexion instable ou session expirée : vos tickets n'ont pas encore pu être enregistrés sur le serveur. Ils seront récupérés automatiquement dès que la connexion sera rétablie."
     };
   }
+
+  // S'assurer que l'annuaire non-PII contient bien le matricule & firebaseUid pour futurs transferts
+  saveStudentDirectoryRest({
+    matricule: canonicalMat,
+    displayName: updatedUser.displayName,
+    campus: updatedUser.campus,
+    firebaseUid: activeFbUid
+  }).catch(() => {});
 
   // 4. Commit serveur 100% confirmé : persister dans le cache local immédiatement
   saveLocalUserProfile(updatedUser);
@@ -1417,15 +1462,25 @@ export async function syncStudentTicketsWithFirestore(user: UserProfile): Promis
         : []
     );
 
+    const activeFbUid = auth.currentUser?.uid || (user as any).firebaseUid || user.uid;
     const firestoreTickets: MealTicket[] = [];
     try {
-      const matVariants = Array.from(new Set([cleanMatricule, unpaddedMatricule, zeroPaddedMatricule]));
-      for (const mv of matVariants) {
-        const tq = query(collection(db, 'tickets'), where('studentMatricule', '==', mv));
-        const snap = await getDocs(tq);
-        snap.forEach(d => firestoreTickets.push(d.data() as MealTicket));
+      if (activeFbUid && auth.currentUser) {
+        const uidQuery = query(collection(db, 'tickets'), where('firebaseUid', '==', activeFbUid));
+        const uidSnap = await getDocs(uidQuery);
+        uidSnap.forEach(d => firestoreTickets.push(d.data() as MealTicket));
       }
     } catch {}
+    if (user.role === 'admin') {
+      try {
+        const matVariants = Array.from(new Set([cleanMatricule, unpaddedMatricule, zeroPaddedMatricule]));
+        for (const mv of matVariants) {
+          const tq = query(collection(db, 'tickets'), where('studentMatricule', '==', mv));
+          const snap = await getDocs(tq);
+          snap.forEach(d => firestoreTickets.push(d.data() as MealTicket));
+        }
+      } catch {}
+    }
 
     const belongsToMe = (t: MealTicket) => {
       if (!t) return false;
@@ -2141,7 +2196,7 @@ export function subscribeToFraudAuditLogs(onUpdate: (logs: FraudAuditLog[]) => v
 
 export async function logoutUser(): Promise<void> {
   saveLocalUserProfile(null);
-  await signOutSupabase();
+  await signOutFirebase();
 }
 
 export interface AuthErrorDetails {
@@ -2471,22 +2526,51 @@ export async function resetStudentPinByAdmin(matricule: string): Promise<{ succe
 }
 
 /**
- * Recherche un étudiant par son numéro de matricule pour prévisualiser le destinataire
+ * Recherche un étudiant par son numéro de matricule (via l'annuaire non-PII student_directory)
+ * pour prévisualiser le destinataire sans exposer ses données personnelles (email, solde, téléphone).
  */
 export async function lookupStudentByMatricule(matricule: string): Promise<UserProfile | null> {
   const clean = (matricule || '').trim().toUpperCase();
   if (!clean || clean.length < 3) return null;
 
+  // 1. Requête annuaire non-PII (autorisée pour tous les utilisateurs authentifiés)
   try {
-    const restStudent = await fetchStudentRest(clean);
-    if (restStudent) return restStudent;
+    const dirRest = await fetchStudentDirectoryRest(clean);
+    if (dirRest) {
+      return {
+        uid: dirRest.firebaseUid,
+        matricule: dirRest.matricule,
+        displayName: dirRest.displayName,
+        campus: dirRest.campus || 'Campus UPGC Korhogo',
+        email: '',
+        role: 'student',
+        balance: 0,
+        savedTickets: []
+      } as UserProfile;
+    }
   } catch {}
 
   try {
-    const snap = await getDoc(doc(db, 'students', sanitizeMatriculeId(clean)));
-    if (snap.exists()) {
-      return snap.data() as UserProfile;
+    const dirSnap = await getDoc(doc(db, 'student_directory', sanitizeMatriculeId(clean)));
+    if (dirSnap.exists()) {
+      const d = dirSnap.data() as any;
+      return {
+        uid: d.firebaseUid || clean,
+        matricule: d.matricule || clean,
+        displayName: d.displayName || `Étudiant (${clean})`,
+        campus: d.campus || 'Campus UPGC Korhogo',
+        email: '',
+        role: 'student',
+        balance: 0,
+        savedTickets: []
+      } as UserProfile;
     }
+  } catch {}
+
+  // 2. Fallback students (admin uniquement ou proprio)
+  try {
+    const restStudent = await fetchStudentRest(clean);
+    if (restStudent) return restStudent;
   } catch {}
 
   const localRegistry = getLocalStudentsRegistry();
@@ -2558,11 +2642,11 @@ export async function transferMealTicketToStudent(
   activeTicketTransferLocks.add(serialKey);
   if (ticketIdKey) activeTicketTransferLocks.add(ticketIdKey);
 
-  // Résoudre le vrai ID de document de l'expéditeur et du destinataire (ex: avec/sans 0 initial)
+  // Résoudre l'identité du destinataire via l'annuaire non-PII (respecte l'isolation PII des règles Firestore)
+  const senderDir = senderMat ? await fetchStudentDirectoryRest(senderMat).catch(() => null) : null;
+  const recipientDir = await fetchStudentDirectoryRest(cleanRecipientMat).catch(() => null);
   const resolvedSenderDoc = senderMat ? await fetchStudentRest(senderMat).catch(() => null) : null;
-  const resolvedRecipientDoc = await fetchStudentRest(cleanRecipientMat).catch(() => null);
-  const safeSenderId = sanitizeMatriculeId(resolvedSenderDoc?.matricule || senderMat);
-  const safeRecipientId = sanitizeMatriculeId(resolvedRecipientDoc?.matricule || cleanRecipientMat);
+  const safeSenderId = sanitizeMatriculeId(resolvedSenderDoc?.matricule || senderDir?.matricule || senderMat);
 
   try {
     // 0. Contrôle immédiat côté serveur que le ticket n'a pas déjà été scanné
@@ -2576,24 +2660,24 @@ export async function transferMealTicketToStudent(
 
     let txResult: {
       updatedSender: UserProfile;
-      updatedRecipient: UserProfile;
       transferredTicket: MealTicket;
       recipientName: string;
     } | null = null;
 
     const normMat = (m: string) => m.replace(/^0+/, '').toUpperCase();
+    const resolvedRecipientMat = (recipientDir?.matricule || cleanRecipientMat).toUpperCase();
+    const resolvedRecipientName = recipientDir?.displayName || `Étudiant (${resolvedRecipientMat})`;
+    const resolvedRecipientUid = recipientDir?.firebaseUid || resolvedRecipientMat;
 
     try {
       txResult = await runTransaction(db, async (tx) => {
         const senderRef = doc(db, 'students', safeSenderId);
-        const recipientRef = doc(db, 'students', safeRecipientId);
         const tktSerialRef = doc(db, 'tickets', serialKey);
         const tktIdRef = (ticketIdKey && ticketIdKey !== serialKey) ? doc(db, 'tickets', ticketIdKey) : null;
         const scanLockRef = doc(db, 'ticket_scans', serialKey);
 
-        const [senderSnap, recipientSnap, tktSerialSnap, tktIdSnap, scanLockSnap] = await Promise.all([
+        const [senderSnap, tktSerialSnap, tktIdSnap, scanLockSnap] = await Promise.all([
           tx.get(senderRef),
-          tx.get(recipientRef),
           tx.get(tktSerialRef),
           tktIdRef ? tx.get(tktIdRef) : Promise.resolve(null),
           tx.get(scanLockRef)
@@ -2608,7 +2692,7 @@ export async function transferMealTicketToStudent(
           tktSerialSnap.exists()
             ? tktSerialSnap.data()
             : (tktIdSnap && tktIdSnap.exists() ? tktIdSnap.data() : null)
-        ) as MealTicket | null;
+        ) as (MealTicket & { firebaseUid?: string }) | null;
 
         if (cloudTicketDoc) {
           if (cloudTicketDoc.status === 'used') {
@@ -2651,14 +2735,10 @@ export async function transferMealTicketToStudent(
           : [];
         const nextTransferredOut = Array.from(new Set([serialKey, ...prevTransferredOut])).slice(0, 150);
 
-        const recipientData = recipientSnap.exists() ? (recipientSnap.data() as any) : null;
-        const recipientName = recipientData?.displayName || `Étudiant (${cleanRecipientMat})`;
-        const recipientUid = recipientData?.uid || cleanRecipientMat;
-
         const newQrData = JSON.stringify({
           app: 'CROUK_RESTO_U',
           tkt: chosenTicket.ticketNumber,
-          mat: cleanRecipientMat,
+          mat: resolvedRecipientMat,
           cnt: chosenTicket.canteenId,
           dish: chosenTicket.dishName,
           date: chosenTicket.date,
@@ -2666,25 +2746,18 @@ export async function transferMealTicketToStudent(
           ts: Date.now()
         });
 
-        const transferredTicket: MealTicket = {
+        const nowTxIso = new Date().toISOString();
+        const transferredTicket: MealTicket & { firebaseUid?: string } = {
           ...chosenTicket,
-          studentId: recipientUid,
-          studentName: recipientName,
-          studentMatricule: cleanRecipientMat,
+          firebaseUid: resolvedRecipientUid,
+          studentId: resolvedRecipientUid,
+          studentName: resolvedRecipientName,
+          studentMatricule: resolvedRecipientMat,
           qrCodeData: newQrData,
           transferredFrom: senderProfile.displayName || senderMat || 'Un camarade',
-          transferredTo: cleanRecipientMat,
-          transferredAt: new Date().toISOString()
+          transferredTo: resolvedRecipientMat,
+          transferredAt: nowTxIso
         };
-
-        const existingRecipientTickets = deduplicateTickets(
-          Array.isArray(recipientData?.savedTickets) ? recipientData.savedTickets : []
-        );
-
-        const nextRecipientTickets = deduplicateTickets([transferredTicket, ...existingRecipientTickets]);
-        const nextRecipientTransferredOut: string[] = Array.isArray(recipientData?.transferredOutSerials)
-          ? recipientData.transferredOutSerials.filter((s: string) => s.toUpperCase() !== serialKey)
-          : [];
 
         const nextSenderProfile: UserProfile = {
           ...senderProfile,
@@ -2693,40 +2766,12 @@ export async function transferMealTicketToStudent(
           savedTickets: nextSenderTickets
         };
 
-        const nextRecipientProfile: UserProfile = {
-          ...(recipientData || {
-            uid: recipientUid,
-            email: `${cleanRecipientMat.toLowerCase()}@upgc.ci`,
-            role: 'student',
-            balance: 0,
-            university: 'Université Peleforo Gbon Coulibaly (UPGC)',
-            campus: 'Campus UPGC Korhogo',
-            createdAt: new Date().toISOString()
-          }),
-          matricule: cleanRecipientMat,
-          displayName: recipientName,
-          savedTickets: nextRecipientTickets
-        };
-
-        tx.set(senderRef, {
+        // L'expéditeur met à jour UNIQUEMENT son propre profil et le ticket (zéro accès au document PII du destinataire)
+        tx.update(senderRef, {
           savedTickets: nextSenderTickets,
           transferredOutSerials: nextTransferredOut,
-          lastTransferAt: transferredTicket.transferredAt
-        }, { merge: true });
-
-        tx.set(recipientRef, {
-          uid: nextRecipientProfile.uid,
-          matricule: cleanRecipientMat,
-          displayName: recipientName,
-          email: nextRecipientProfile.email,
-          role: nextRecipientProfile.role || 'student',
-          balance: typeof nextRecipientProfile.balance === 'number' ? nextRecipientProfile.balance : 0,
-          university: nextRecipientProfile.university || 'Université Peleforo Gbon Coulibaly (UPGC)',
-          campus: nextRecipientProfile.campus || 'Campus UPGC Korhogo',
-          savedTickets: nextRecipientTickets,
-          transferredOutSerials: nextRecipientTransferredOut,
-          lastReceivedAt: transferredTicket.transferredAt
-        }, { merge: true });
+          lastTransferAt: nowTxIso
+        });
 
         tx.set(tktSerialRef, transferredTicket, { merge: true });
         if (tktIdRef) {
@@ -2735,9 +2780,8 @@ export async function transferMealTicketToStudent(
 
         return {
           updatedSender: nextSenderProfile,
-          updatedRecipient: nextRecipientProfile,
           transferredTicket,
-          recipientName
+          recipientName: resolvedRecipientName
         };
       });
     } catch (txErr: any) {
@@ -2756,13 +2800,12 @@ export async function transferMealTicketToStudent(
         };
       }
 
-      // Fallback ATOMIQUE via Firestore REST :commit (ne tolère AUCUNE écriture partielle!)
+      // Fallback ATOMIQUE via Firestore REST :commit (uniquement expéditeur + ticket)
       console.warn('Firestore runTransaction transfer fallback atomic REST:', txErr);
 
-      const [cloudTicket, restSender, restRecipient, scanCheck] = await Promise.all([
+      const [cloudTicket, restSender, scanCheck] = await Promise.all([
         fetchTicketRest(serialKey).catch(() => null),
         senderMat ? fetchStudentRest(senderMat).catch(() => null) : Promise.resolve(null),
-        fetchStudentRest(cleanRecipientMat).catch(() => null),
         fetchTicketScanLockRest(serialKey).catch(() => null)
       ]);
 
@@ -2793,13 +2836,10 @@ export async function transferMealTicketToStudent(
         };
       }
 
-      const recipientName = restRecipient?.displayName || `Étudiant (${cleanRecipientMat})`;
-      const recipientUid = restRecipient?.uid || cleanRecipientMat;
-
       const newQrData = JSON.stringify({
         app: 'CROUK_RESTO_U',
         tkt: chosen.ticketNumber,
-        mat: cleanRecipientMat,
+        mat: resolvedRecipientMat,
         cnt: chosen.canteenId,
         dish: chosen.dishName,
         date: chosen.date,
@@ -2807,44 +2847,26 @@ export async function transferMealTicketToStudent(
         ts: Date.now()
       });
 
-      const transferredTicket: MealTicket = {
+      const nowTxIso = new Date().toISOString();
+      const transferredTicket: MealTicket & { firebaseUid?: string } = {
         ...chosen,
-        studentId: recipientUid,
-        studentName: recipientName,
-        studentMatricule: cleanRecipientMat,
+        firebaseUid: resolvedRecipientUid,
+        studentId: resolvedRecipientUid,
+        studentName: resolvedRecipientName,
+        studentMatricule: resolvedRecipientMat,
         qrCodeData: newQrData,
         transferredFrom: senderProfile.displayName || senderMat || 'Un camarade',
-        transferredTo: cleanRecipientMat,
-        transferredAt: new Date().toISOString()
+        transferredTo: resolvedRecipientMat,
+        transferredAt: nowTxIso
       };
 
       const nextSenderTickets = baseSenderTickets.filter(
         t => t.ticketNumber !== chosen.ticketNumber && (!chosen.id || t.id !== chosen.id)
       );
 
-      const existingRecipientTickets = deduplicateTickets(
-        Array.isArray(restRecipient?.savedTickets) ? restRecipient.savedTickets : []
-      );
-      const nextRecipientTickets = deduplicateTickets([transferredTicket, ...existingRecipientTickets]);
-
       const nextSenderProfile: UserProfile = {
         ...senderProfile,
         savedTickets: nextSenderTickets
-      };
-
-      const nextRecipientProfile: UserProfile = {
-        ...(restRecipient || {
-          uid: recipientUid,
-          email: `${cleanRecipientMat.toLowerCase()}@upgc.ci`,
-          role: 'student',
-          balance: 0,
-          university: 'Université Peleforo Gbon Coulibaly (UPGC)',
-          campus: 'Campus UPGC Korhogo',
-          createdAt: new Date().toISOString()
-        }),
-        matricule: cleanRecipientMat,
-        displayName: recipientName,
-        savedTickets: nextRecipientTickets
       };
 
       const prevOut = Array.isArray((restSender as any)?.transferredOutSerials)
@@ -2859,31 +2881,27 @@ export async function transferMealTicketToStudent(
           data: {
             savedTickets: nextSenderTickets,
             transferredOutSerials: nextOut,
-            lastTransferAt: transferredTicket.transferredAt
+            lastTransferAt: nowTxIso
           },
           updateMask: ['savedTickets', 'transferredOutSerials', 'lastTransferAt']
         },
         {
-          collection: 'students',
-          docId: safeRecipientId,
-          data: {
-            uid: nextRecipientProfile.uid,
-            matricule: cleanRecipientMat,
-            displayName: recipientName,
-            email: nextRecipientProfile.email,
-            role: nextRecipientProfile.role || 'student',
-            balance: typeof nextRecipientProfile.balance === 'number' ? nextRecipientProfile.balance : 0,
-            university: nextRecipientProfile.university || 'Université Peleforo Gbon Coulibaly (UPGC)',
-            campus: nextRecipientProfile.campus || 'Campus UPGC Korhogo',
-            savedTickets: nextRecipientTickets,
-            lastReceivedAt: transferredTicket.transferredAt
-          },
-          updateMask: ['uid', 'matricule', 'displayName', 'email', 'role', 'balance', 'university', 'campus', 'savedTickets', 'lastReceivedAt']
-        },
-        {
           collection: 'tickets',
           docId: serialKey,
-          data: transferredTicket as Record<string, any>
+          data: {
+            firebaseUid: resolvedRecipientUid,
+            studentId: resolvedRecipientUid,
+            studentName: resolvedRecipientName,
+            studentMatricule: resolvedRecipientMat,
+            qrCodeData: newQrData,
+            transferredFrom: transferredTicket.transferredFrom,
+            transferredTo: resolvedRecipientMat,
+            transferredAt: nowTxIso
+          },
+          updateMask: [
+            'firebaseUid', 'studentId', 'studentName', 'studentMatricule',
+            'qrCodeData', 'transferredFrom', 'transferredTo', 'transferredAt'
+          ]
         }
       ];
 
@@ -2899,23 +2917,22 @@ export async function transferMealTicketToStudent(
       if (!restCommit.ok) {
         return {
           success: false,
-          error: 'Connexion serveur requise pour effectuer ce transfert en toute sécurité. Aucun ticket n\'a été envoyé.'
+          error: 'Connexion Firebase Auth requise pour effectuer ce transfert en toute sécurité. Aucun ticket n\'a été envoyé.'
         };
       }
 
       txResult = {
         updatedSender: nextSenderProfile,
-        updatedRecipient: nextRecipientProfile,
         transferredTicket,
-        recipientName
+        recipientName: resolvedRecipientName
       };
     }
 
     // Mémoriser de façon PERSISTANTE que ce ticket est sorti de ce compte
     markTicketTransferredOut(txResult.transferredTicket, senderMat);
-    clearTicketTransferredOut(txResult.transferredTicket, cleanRecipientMat);
+    clearTicketTransferredOut(txResult.transferredTicket, resolvedRecipientMat);
 
-    // Mise à jour locale immédiate de l'expéditeur et du destinataire (uniquement APRÈS succès serveur)
+    // Mise à jour locale immédiate de l'expéditeur (uniquement APRÈS succès serveur)
     saveLocalUserProfile(txResult.updatedSender);
     if (senderMat) {
       try {
@@ -2924,17 +2941,12 @@ export async function transferMealTicketToStudent(
       updateStudentInLocalRegistry(txResult.updatedSender);
     }
 
-    try {
-      localStorage.setItem(`crou_student_vault_${cleanRecipientMat}`, JSON.stringify(txResult.updatedRecipient.savedTickets));
-    } catch {}
-    updateStudentInLocalRegistry(txResult.updatedRecipient);
-
     return {
       success: true,
       updatedSender: txResult.updatedSender,
       transferredTicket: txResult.transferredTicket,
       recipientName: txResult.recipientName,
-      recipientMatricule: cleanRecipientMat
+      recipientMatricule: resolvedRecipientMat
     };
   } finally {
     activeTicketTransferLocks.delete(serialKey);
@@ -3068,86 +3080,144 @@ export function subscribeToStudentProfile(
 }
 
 /**
- * Hydrate ou crée un UserProfile CROU coordonné avec un utilisateur Supabase Auth.
- * Sécurisé contre l'usurpation de matricule (refuse de lier un compte e-mail à un matricule déjà détenu par un tiers).
+ * Écoute en temps réel des tickets reçus / détenus dans la collection `tickets` par `firebaseUid`
+ * (Pillar 8 : respecte allow list: resource.data.firebaseUid == request.auth.uid).
  */
-export async function hydrateOrCreateProfileForSupabaseUser(
-  sbUser: SupabaseUser,
-  fallbackPass?: string
+export function subscribeToStudentTickets(
+  firebaseUid: string,
+  matricule: string,
+  onTicketsUpdate: (tickets: MealTicket[]) => void
+): () => void {
+  if (!firebaseUid || !matricule) return () => {};
+  const cleanMat = matricule.trim().toUpperCase();
+  try {
+    const q = query(collection(db, 'tickets'), where('firebaseUid', '==', firebaseUid));
+    return onSnapshot(
+      q,
+      (snap) => {
+        const list: MealTicket[] = [];
+        snap.forEach(d => {
+          const t = d.data() as MealTicket;
+          if (t && (t.ticketNumber || t.id) && !isTicketTransferredOutFor(t, cleanMat)) {
+            list.push(t);
+          }
+        });
+        onTicketsUpdate(deduplicateTickets(list));
+      },
+      (err) => {
+        console.warn('subscribeToStudentTickets note:', err);
+      }
+    );
+  } catch {
+    return () => {};
+  }
+}
+
+/**
+ * Hydrate ou crée un UserProfile CROU coordonné avec un utilisateur Firebase Auth (Google ou E-mail vérifié).
+ * Vérifie les droits Admin (`metroone110@gmail.com` ou collection `admins`), protège contre l'usurpation
+ * de matricule et enregistre l'annuaire public non-PII `student_directory/{matricule}`.
+ */
+export async function hydrateOrCreateProfileForFirebaseUser(
+  fbUser: FirebaseUser,
+  overrideMeta?: {
+    displayName?: string;
+    matricule?: string;
+    campus?: string;
+    phone?: string;
+    authProvider?: string;
+  }
 ): Promise<{ success: boolean; user?: UserProfile; error?: string }> {
-  const meta = (sbUser.user_metadata || {}) as Record<string, any>;
-  const cleanEmail = (sbUser.email || meta.email || '').trim().toLowerCase();
-  const rawMetaMat = typeof meta.matricule === 'string' ? meta.matricule.trim().toUpperCase() : '';
-  const fallbackMat = `SUPA-${sbUser.id.replace(/-/g, '').slice(0, 8).toUpperCase()}`;
+  const pendingMeta = consumePendingFirebaseMeta(fbUser.uid) || {};
+  const cleanEmail = (fbUser.email || '').trim().toLowerCase();
+  const rawMetaMat = (
+    overrideMeta?.matricule ||
+    pendingMeta.matricule ||
+    ''
+  ).trim().toUpperCase();
+  const fallbackMat = `FB-${fbUser.uid.replace(/[^A-Za-z0-9]/g, '').slice(0, 8).toUpperCase()}`;
   let cleanMatricule = rawMetaMat || fallbackMat;
 
-  // 1. Chercher d'abord si un profil appartient déjà à cet e-mail ou à cet UID Supabase
-  let cloudProfile: (UserProfile & { passwordHash?: string; supabaseUid?: string; authProvider?: string }) | null = null;
-  if (cleanEmail) {
+  // 0. Vérifier si cet utilisateur Firebase Auth est Administrateur CROU
+  let isAdminAccount = cleanEmail === 'metroone110@gmail.com';
+  if (!isAdminAccount && fbUser.uid) {
+    try {
+      const adminSnap = await getDoc(doc(db, 'admins', fbUser.uid));
+      if (adminSnap.exists()) {
+        isAdminAccount = true;
+      }
+    } catch {}
+  }
+
+  // 1. Chercher d'abord si un profil `students` existe déjà pour cet UID Firebase
+  let cloudProfile: (UserProfile & { firebaseUid?: string; authProvider?: string }) | null = null;
+  let existingDocId: string | null = null;
+
+  try {
+    const uidQ = query(collection(db, 'students'), where('firebaseUid', '==', fbUser.uid), limit(1));
+    const uidSnap = await getDocs(uidQ);
+    if (!uidSnap.empty) {
+      existingDocId = uidSnap.docs[0].id;
+      cloudProfile = uidSnap.docs[0].data() as any;
+      if (cloudProfile?.matricule) {
+        cleanMatricule = cloudProfile.matricule.trim().toUpperCase();
+      }
+    }
+  } catch (err) {
+    console.warn('Firebase UID student lookup note:', err);
+  }
+
+  // 2. Sinon chercher par email vérifié (migration d'un ancien compte e-mail)
+  if (!cloudProfile && cleanEmail) {
     try {
       const emailQ = query(collection(db, 'students'), where('email', '==', cleanEmail), limit(1));
       const emailSnap = await getDocs(emailQ);
       if (!emailSnap.empty) {
+        existingDocId = emailSnap.docs[0].id;
         cloudProfile = emailSnap.docs[0].data() as any;
         if (cloudProfile?.matricule) {
           cleanMatricule = cloudProfile.matricule.trim().toUpperCase();
         }
       }
-    } catch {}
+    } catch (err) {
+      console.warn('Email student lookup note:', err);
+    }
   }
 
-  // 2. Sinon vérifier le matricule fourni dans les métadonnées (protection anti-usurpation)
+  // 3. Sinon vérifier via l'annuaire non-PII si un matricule saisi appartient déjà à un tiers
   if (!cloudProfile && rawMetaMat) {
-    let candidateProfile: any = null;
+    let dirEntry: { matricule: string; displayName: string; firebaseUid: string } | null = null;
     try {
-      candidateProfile = await fetchStudentRest(rawMetaMat);
+      dirEntry = await fetchStudentDirectoryRest(rawMetaMat);
     } catch {}
-    if (!candidateProfile) {
+    if (!dirEntry) {
       try {
-        const snap = await getDocFromServer(doc(db, 'students', sanitizeMatriculeId(rawMetaMat)));
-        if (snap.exists()) {
-          candidateProfile = snap.data() as any;
+        const dSnap = await getDoc(doc(db, 'student_directory', sanitizeMatriculeId(rawMetaMat)));
+        if (dSnap.exists()) dirEntry = dSnap.data() as any;
+      } catch {}
+    }
+
+    if (dirEntry && dirEntry.firebaseUid && dirEntry.firebaseUid !== fbUser.uid) {
+      return {
+        success: false,
+        error: `Le matricule ${rawMetaMat} appartient déjà à un autre compte étudiant. Laissez le champ matricule vide ou connectez-vous avec le compte lié.`
+      };
+    }
+
+    if (isAdminAccount) {
+      try {
+        const cand = await fetchStudentRest(rawMetaMat);
+        if (cand) {
+          cloudProfile = cand as any;
+          existingDocId = sanitizeMatriculeId(cand.matricule || rawMetaMat);
         }
       } catch {}
     }
-
-    if (candidateProfile) {
-      if (candidateProfile.isBlocked) {
-        return {
-          success: false,
-          error: candidateProfile.blockedReason || '⚠️ Ce compte est bloqué pour sécurité. Veuillez vous adresser à l’administration CROU.'
-        };
-      }
-      const existingSupabaseUid = candidateProfile.supabaseUid;
-      const existingEmail = (candidateProfile.email || '').trim().toLowerCase();
-      const ownsByUid = Boolean(existingSupabaseUid && existingSupabaseUid === sbUser.id);
-      const ownsByEmail = Boolean(cleanEmail && existingEmail === cleanEmail);
-
-      if (!ownsByUid && !ownsByEmail) {
-        return {
-          success: false,
-          error: `Le matricule ${rawMetaMat} appartient déjà à un autre compte étudiant. Connectez-vous avec ce matricule ou inscrivez-vous sans réutiliser ce matricule.`
-        };
-      }
-      cloudProfile = candidateProfile;
-    }
-  } else if (!cloudProfile) {
-    const safeFallbackId = sanitizeMatriculeId(cleanMatricule);
-    try {
-      const restFallback = await fetchStudentRest(cleanMatricule);
-      if (restFallback) cloudProfile = restFallback as any;
-    } catch {}
-    if (!cloudProfile) {
-      try {
-        const snap = await getDocFromServer(doc(db, 'students', safeFallbackId));
-        if (snap.exists()) cloudProfile = snap.data() as any;
-      } catch {}
-    }
   }
 
-  const safeId = sanitizeMatriculeId(cleanMatricule);
+  const safeId = existingDocId || sanitizeMatriculeId(cleanMatricule);
 
-  if (cloudProfile?.isBlocked) {
+  if (cloudProfile?.isBlocked && !isAdminAccount) {
     return {
       success: false,
       error: cloudProfile.blockedReason || '⚠️ Ce compte est bloqué pour sécurité. Veuillez vous adresser à l’administration CROU.'
@@ -3156,50 +3226,152 @@ export async function hydrateOrCreateProfileForSupabaseUser(
 
   const localRegistry = getLocalStudentsRegistry();
   const localAccount = localRegistry[cleanMatricule];
-  if (!cloudProfile && localAccount?.isBlocked) {
+  if (!cloudProfile && localAccount?.isBlocked && !isAdminAccount) {
     return {
       success: false,
       error: localAccount.blockedReason || '⚠️ Ce compte est bloqué pour sécurité. Veuillez vous adresser à l’administration CROU.'
     };
   }
 
+  // Récupérer aussi les tickets liés au firebaseUid (y compris tickets reçus par transfert!)
+  let uidTickets: MealTicket[] = [];
+  try {
+    const tq = query(collection(db, 'tickets'), where('firebaseUid', '==', fbUser.uid));
+    const tSnap = await getDocs(tq);
+    tSnap.forEach(d => {
+      const t = d.data() as MealTicket;
+      if (t && !isTicketTransferredOutFor(t, cleanMatricule)) {
+        uidTickets.push(t);
+      }
+    });
+  } catch {}
+
   const base = cloudProfile || localAccount;
+  const providerId = overrideMeta?.authProvider ||
+    (fbUser.providerData?.[0]?.providerId === 'google.com' ? 'firebase_google' : 'firebase_email');
+
   const displayName =
-    (typeof meta.display_name === 'string' && meta.display_name.trim()) ||
+    (overrideMeta?.displayName && overrideMeta.displayName.trim()) ||
+    (pendingMeta.displayName && pendingMeta.displayName.trim()) ||
+    fbUser.displayName ||
     base?.displayName ||
     (cleanEmail ? cleanEmail.split('@')[0] : cleanMatricule);
 
-  const profile: UserProfile = {
-    uid: base?.uid || cleanMatricule,
+  const cloudOutSet = new Set<string>(
+    Array.isArray((cloudProfile as any)?.transferredOutSerials)
+      ? (cloudProfile as any).transferredOutSerials.map((s: any) => String(s).toUpperCase())
+      : []
+  );
+
+  const baseTickets = Array.isArray(base?.savedTickets) ? base!.savedTickets : [];
+  const combinedTickets = deduplicateTickets([...baseTickets, ...uidTickets]).filter(t => {
+    if (!t) return false;
+    if (isTicketTransferredOutFor(t, cleanMatricule)) return false;
+    const s = (t.ticketNumber || '').trim().toUpperCase();
+    return !(s && cloudOutSet.has(s) && t.transferredTo?.toUpperCase() !== cleanMatricule);
+  });
+
+  const resolvedRole: 'student' | 'admin' = isAdminAccount
+    ? 'admin'
+    : ((base?.role === 'admin' && cleanEmail === 'metroone110@gmail.com') ? 'admin' : 'student');
+
+  const profile: UserProfile & { firebaseUid?: string; authProvider?: string } = {
+    uid: base?.uid || fbUser.uid,
+    firebaseUid: fbUser.uid,
     matricule: cleanMatricule,
     email: cleanEmail || base?.email || `${cleanMatricule.toLowerCase()}@upgc.ci`,
     displayName,
-    role: 'student',
+    photoURL: fbUser.photoURL || base?.photoURL,
+    role: resolvedRole,
     balance: typeof base?.balance === 'number' ? base.balance : 0,
-    savedTickets: deduplicateTickets(Array.isArray(base?.savedTickets) ? base.savedTickets : []),
+    savedTickets: combinedTickets,
     university: base?.university || 'Université Peleforo Gbon Coulibaly (UPGC)',
-    campus: (typeof meta.campus === 'string' && meta.campus) || base?.campus || 'Campus UPGC Korhogo',
-    phone: (typeof meta.phone === 'string' && meta.phone) || base?.phone,
+    campus: overrideMeta?.campus || pendingMeta.campus || base?.campus || 'Campus UPGC Korhogo',
+    phone: overrideMeta?.phone || pendingMeta.phone || base?.phone,
     isBlocked: false,
     pinSalt: base?.pinSalt,
     pinHash: base?.pinHash,
     pinFails: base?.pinFails || 0,
-    createdAt: base?.createdAt || sbUser.created_at || new Date().toISOString()
+    authProvider: providerId,
+    createdAt: base?.createdAt || fbUser.metadata?.creationTime || new Date().toISOString()
   };
 
-  updateStudentInLocalRegistry(profile, fallbackPass || base?.passwordHash);
+  updateStudentInLocalRegistry(profile);
   saveLocalUserProfile(profile);
 
-  // Attendre réellement la persistance Firestore pour éviter toute perte si l'utilisateur quitte/balaye l'app juste après
+  const nowIso = new Date().toISOString();
+
+  // Persistance Firestore respectant strictement firestore.rules (création vs migration vs mise à jour)
+  try {
+    const studentRef = doc(db, 'students', safeId);
+    if (!cloudProfile) {
+      await setDoc(studentRef, {
+        uid: profile.uid,
+        firebaseUid: fbUser.uid,
+        matricule: cleanMatricule,
+        email: profile.email,
+        displayName: profile.displayName,
+        ...(profile.photoURL ? { photoURL: profile.photoURL } : {}),
+        role: resolvedRole,
+        balance: 0,
+        savedTickets: [],
+        university: profile.university,
+        campus: profile.campus,
+        ...(profile.phone ? { phone: profile.phone } : {}),
+        isBlocked: false,
+        pinFails: 0,
+        authProvider: providerId,
+        createdAt: profile.createdAt,
+        lastLogin: nowIso,
+        lastSync: nowIso
+      });
+    } else if (!cloudProfile.firebaseUid) {
+      await setDoc(
+        studentRef,
+        {
+          firebaseUid: fbUser.uid,
+          authProvider: providerId,
+          displayName: profile.displayName,
+          ...(profile.photoURL ? { photoURL: profile.photoURL } : {}),
+          lastLogin: nowIso,
+          lastSync: nowIso
+        },
+        { merge: true }
+      );
+    } else {
+      await setDoc(
+        studentRef,
+        {
+          displayName: profile.displayName,
+          ...(profile.photoURL ? { photoURL: profile.photoURL } : {}),
+          savedTickets: combinedTickets,
+          authProvider: providerId,
+          lastLogin: nowIso,
+          lastSync: nowIso
+        },
+        { merge: true }
+      );
+    }
+  } catch (fsErr) {
+    console.warn('Firestore student hydration write note:', fsErr);
+  }
+
+  // Enregistrer / mettre à jour l'annuaire public non-PII
   await Promise.allSettled([
-    saveStudentRest(profile, fallbackPass || base?.passwordHash || 'supabase-auth'),
+    saveStudentDirectoryRest({
+      matricule: cleanMatricule,
+      displayName: profile.displayName,
+      campus: profile.campus,
+      firebaseUid: fbUser.uid
+    }),
     setDoc(
-      doc(db, 'students', safeId),
+      doc(db, 'student_directory', safeId),
       {
-        ...profile,
-        supabaseUid: sbUser.id,
-        authProvider: 'supabase_email',
-        lastLogin: new Date().toISOString()
+        matricule: cleanMatricule,
+        displayName: profile.displayName,
+        campus: profile.campus || 'Campus UPGC Korhogo',
+        firebaseUid: fbUser.uid,
+        updatedAt: nowIso
       },
       { merge: true }
     )
@@ -3209,7 +3381,50 @@ export async function hydrateOrCreateProfileForSupabaseUser(
 }
 
 /**
- * Inscription étudiant par E-mail coordonnée par Supabase Auth
+ * Connexion instantanée en 1 clic via Google (Firebase Authentication)
+ */
+export async function loginWithGoogleFirebase(options?: { requireAdmin?: boolean }): Promise<{
+  success: boolean;
+  user?: UserProfile;
+  isDomainError?: boolean;
+  error?: string;
+}> {
+  const authRes = await signInWithGoogleFirebase();
+  if (!authRes.success || !authRes.user) {
+    return {
+      success: false,
+      isDomainError: authRes.isDomainError,
+      error: authRes.error || 'Échec de la connexion Google.'
+    };
+  }
+
+  const hydrated = await hydrateOrCreateProfileForFirebaseUser(authRes.user, {
+    authProvider: 'firebase_google'
+  });
+
+  if (!hydrated.success || !hydrated.user) {
+    return {
+      success: false,
+      error: hydrated.error || 'Impossible de charger votre profil étudiant.'
+    };
+  }
+
+  if (options?.requireAdmin && hydrated.user.role !== 'admin') {
+    return {
+      success: false,
+      error: `Le compte ${hydrated.user.email} n'est pas habilité Administrateur CROU. Connectez-vous avec le compte administrateur autorisé.`
+    };
+  }
+
+  const synced = await syncStudentTicketsWithFirestore(hydrated.user).catch(() => hydrated.user!);
+  return {
+    success: true,
+    user: synced
+  };
+}
+
+/**
+ * Inscription étudiant par E-mail coordonnée par Firebase Authentication
  */
 export async function registerStudentWithEmail(data: {
   email: string;
@@ -3222,6 +3437,7 @@ export async function registerStudentWithEmail(data: {
   success: boolean;
   user?: UserProfile;
   needsEmailConfirmation?: boolean;
+  isOperationNotAllowed?: boolean;
   email?: string;
   error?: string;
 }> {
@@ -3237,41 +3453,11 @@ export async function registerStudentWithEmail(data: {
     return { success: false, error: 'Veuillez renseigner votre nom complet.' };
   }
   if (!cleanPass || cleanPass.length < 6) {
-    return { success: false, error: 'Le mot de passe doit contenir au moins 6 caractères (exigence Supabase Auth).' };
-  }
-
-  // Protection anti-usurpation : refuser de rattacher un matricule existant à un nouveau compte e-mail
-  if (cleanMatricule) {
-    let existing: any = null;
-    try {
-      existing = await fetchStudentRest(cleanMatricule);
-    } catch {}
-    if (!existing) {
-      try {
-        const snap = await getDocFromServer(doc(db, 'students', sanitizeMatriculeId(cleanMatricule)));
-        if (snap.exists()) existing = snap.data();
-      } catch {}
-    }
-
-    if (existing) {
-      if (existing.isBlocked) {
-        return {
-          success: false,
-          error: `⚠️ Ce matricule (${cleanMatricule}) est bloqué pour sécurité. Adressez-vous à l’administration CROU.`
-        };
-      }
-      const existingEmail = (existing.email || '').trim().toLowerCase();
-      if (existingEmail !== cleanEmail) {
-        return {
-          success: false,
-          error: `Ce numéro de matricule (${cleanMatricule}) est déjà enregistré. Connectez-vous avec votre matricule ou laissez le champ matricule vide.`
-        };
-      }
-    }
+    return { success: false, error: 'Le mot de passe doit contenir au moins 6 caractères (exigence Firebase Auth).' };
   }
 
   const campus = data.ufr ? `UPGC Korhogo - ${data.ufr}` : 'Campus UPGC Korhogo';
-  const authRes = await signUpWithSupabaseEmail({
+  const authRes = await signUpWithFirebaseEmail({
     email: cleanEmail,
     password: cleanPass,
     displayName: cleanName,
@@ -3283,11 +3469,12 @@ export async function registerStudentWithEmail(data: {
   if (!authRes.success || !authRes.user) {
     return {
       success: false,
-      error: authRes.error || 'Impossible de créer le compte sur Supabase Auth.'
+      isOperationNotAllowed: authRes.isOperationNotAllowed,
+      error: authRes.error || 'Impossible de créer le compte sur Firebase Auth.'
     };
   }
 
-  if (authRes.needsEmailConfirmation || !authRes.session) {
+  if (authRes.needsEmailConfirmation || !authRes.user.emailVerified) {
     return {
       success: true,
       needsEmailConfirmation: true,
@@ -3295,7 +3482,13 @@ export async function registerStudentWithEmail(data: {
     };
   }
 
-  const hydrated = await hydrateOrCreateProfileForSupabaseUser(authRes.user, cleanPass);
+  const hydrated = await hydrateOrCreateProfileForFirebaseUser(authRes.user, {
+    displayName: cleanName,
+    matricule: cleanMatricule,
+    campus,
+    phone: data.phone,
+    authProvider: 'firebase_email'
+  });
   if (!hydrated.success || !hydrated.user) {
     return { success: false, error: hydrated.error };
   }
@@ -3309,7 +3502,7 @@ export async function registerStudentWithEmail(data: {
 }
 
 /**
- * Connexion étudiant par E-mail coordonnée par Supabase Auth
+ * Connexion étudiant par E-mail coordonnée par Firebase Authentication
  */
 export async function loginStudentWithEmail(
   email: string,
@@ -3318,6 +3511,7 @@ export async function loginStudentWithEmail(
   success: boolean;
   user?: UserProfile;
   needsEmailConfirmation?: boolean;
+  isOperationNotAllowed?: boolean;
   error?: string;
 }> {
   const cleanEmail = (email || '').trim().toLowerCase();
@@ -3330,7 +3524,7 @@ export async function loginStudentWithEmail(
     return { success: false, error: 'Veuillez saisir votre mot de passe.' };
   }
 
-  const authRes = await signInWithSupabaseEmail({
+  const authRes = await signInWithFirebaseEmail({
     email: cleanEmail,
     password: cleanPass
   });
@@ -3339,11 +3533,14 @@ export async function loginStudentWithEmail(
     return {
       success: false,
       needsEmailConfirmation: authRes.needsEmailConfirmation,
+      isOperationNotAllowed: authRes.isOperationNotAllowed,
       error: authRes.error || 'E-mail ou mot de passe incorrect.'
     };
   }
 
-  const hydrated = await hydrateOrCreateProfileForSupabaseUser(authRes.user, cleanPass);
+  const hydrated = await hydrateOrCreateProfileForFirebaseUser(authRes.user, {
+    authProvider: 'firebase_email'
+  });
   if (!hydrated.success || !hydrated.user) {
     return { success: false, error: hydrated.error };
   }
@@ -3354,5 +3551,8 @@ export async function loginStudentWithEmail(
     user: synced
   };
 }
+
+export { OperationType, handleFirestoreError };
+
 
 

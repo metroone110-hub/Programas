@@ -25,14 +25,12 @@ import {
   claimPaymentAndIssueTickets,
   syncStudentTicketsWithFirestore,
   subscribeToStudentProfile,
-  hydrateOrCreateProfileForSupabaseUser
+  subscribeToStudentTickets,
+  hydrateOrCreateProfileForFirebaseUser,
+  deduplicateTickets
 } from './services/studentAuth';
-import {
-  supabase,
-  updateSupabasePassword,
-  HAD_AUTH_REDIRECT_ON_LOAD,
-  HAD_RECOVERY_REDIRECT_ON_LOAD
-} from './services/supabaseClient';
+import { subscribeToFirebaseAuthState } from './services/firebaseAuthClient';
+import { patchStudentFieldsRest } from './services/firestoreRestClient';
 import { recordTicketsSaleInLedger } from './services/dailyLedger';
 import { Navbar } from './components/Navbar';
 import { DishCard } from './components/DishCard';
@@ -112,10 +110,7 @@ export const App: React.FC = () => {
   const [blockedAlertMessage, setBlockedAlertMessage] = useState<string | null>(null);
 
   const [toastMsg, setToastMsg] = useState<string | null>(null);
-  const [showSupabaseRecoveryModal, setShowSupabaseRecoveryModal] = useState<boolean>(false);
-  const [recoveryNewPassword, setRecoveryNewPassword] = useState<string>('');
-  const [recoverySaving, setRecoverySaving] = useState<boolean>(false);
-  const [recoveryError, setRecoveryError] = useState<string | null>(null);
+  const [firebaseUid, setFirebaseUid] = useState<string | null>(null);
   const [activeBottomTab, setActiveBottomTab] = useState<BottomTabId>('home');
   const recoveringPendingRef = useRef<boolean>(false);
 
@@ -216,50 +211,91 @@ export const App: React.FC = () => {
     return () => unsubscribe();
   }, [user?.matricule]);
 
-  // Supabase Auth session & email confirmation / password recovery listener
+  // Real-time tickets collection listener (delivers incoming peer transfers immediately!)
   useEffect(() => {
-    let handledRedirect = false;
+    const activeFbUid = firebaseUid || (user as any)?.firebaseUid;
+    if (!activeFbUid || !user?.matricule) return;
 
-    if (HAD_RECOVERY_REDIRECT_ON_LOAD) {
-      setShowSupabaseRecoveryModal(true);
-    }
+    const unsubTickets = subscribeToStudentTickets(activeFbUid, user.matricule, (collectionTickets) => {
+      if (!collectionTickets || collectionTickets.length === 0) return;
 
-    const syncFromSession = async (session: any, event?: string) => {
-      if (event === 'PASSWORD_RECOVERY') {
-        setShowSupabaseRecoveryModal(true);
+      setUser((prev) => {
+        if (!prev) return prev;
+        const existingMap = new Map<string, MealTicket>();
+        (prev.savedTickets || []).forEach((t) => {
+          const k = (t.ticketNumber || t.id || '').trim();
+          if (k) existingMap.set(k, t);
+        });
+
+        let hasNewOrUpdated = false;
+        const mergedCandidates = [...(prev.savedTickets || [])];
+
+        for (const ct of collectionTickets) {
+          const k = (ct.ticketNumber || ct.id || '').trim();
+          if (!k) continue;
+          const prevTicket = existingMap.get(k);
+          if (!prevTicket) {
+            hasNewOrUpdated = true;
+            mergedCandidates.unshift(ct);
+          } else if (
+            (ct.status === 'used' && prevTicket.status !== 'used') ||
+            (ct.transferredAt && ct.transferredAt !== prevTicket.transferredAt)
+          ) {
+            hasNewOrUpdated = true;
+            mergedCandidates.push(ct);
+          }
+        }
+
+        if (!hasNewOrUpdated) return prev;
+
+        const nextTickets = deduplicateTickets(mergedCandidates);
+        const nextUser: UserProfile = {
+          ...prev,
+          savedTickets: nextTickets
+        };
+        saveLocalUserProfile(nextUser);
+        if (nextUser.matricule) {
+          patchStudentFieldsRest(nextUser.matricule, { savedTickets: nextTickets }).catch(() => {});
+        }
+        return nextUser;
+      });
+    });
+
+    return () => unsubTickets();
+  }, [firebaseUid, user?.matricule]);
+
+  // Firebase Authentication real-time state listener (Google & verified Email/Password)
+  useEffect(() => {
+    const unsubscribeAuth = subscribeToFirebaseAuthState(async (fbUser) => {
+      if (!fbUser) {
+        setFirebaseUid(null);
         return;
       }
-      if (!session?.user) return;
 
-      const provider = session.user.user_metadata?.auth_provider;
+      setFirebaseUid(fbUser.uid);
+
+      if (!fbUser.emailVerified) {
+        return;
+      }
+
       const currentLocal = getLocalUserProfile();
-      if (HAD_AUTH_REDIRECT_ON_LOAD || (!currentLocal && provider === 'supabase_email')) {
-        const res = await hydrateOrCreateProfileForSupabaseUser(session.user);
+      const localFbUid = (currentLocal as any)?.firebaseUid;
+
+      if (!currentLocal || (localFbUid && localFbUid !== fbUser.uid)) {
+        const res = await hydrateOrCreateProfileForFirebaseUser(fbUser);
         if (res.success && res.user) {
           setUser(res.user);
           setShowBlackPortal(false);
-          if (HAD_AUTH_REDIRECT_ON_LOAD && !handledRedirect) {
-            handledRedirect = true;
-            showToast(`Adresse e-mail confirmée ! Bienvenue ${res.user.displayName}.`);
-            const cleanUrl = window.location.pathname || '/';
-            window.history.replaceState({}, document.title, cleanUrl);
+          if (res.user.role === 'admin') {
+            setIsAdminView(true);
           }
+          showToast(`Bienvenue ${res.user.displayName} !`);
         }
       }
-    };
-
-    supabase.auth.getSession().then(({ data }) => {
-      if (data?.session) {
-        syncFromSession(data.session, 'INITIAL_SESSION');
-      }
-    }).catch(() => {});
-
-    const { data: { subscription } } = supabase.auth.onAuthStateChange(async (event, session) => {
-      await syncFromSession(session, event);
     });
 
     return () => {
-      subscription.unsubscribe();
+      unsubscribeAuth();
     };
   }, []);
 
@@ -715,61 +751,6 @@ export const App: React.FC = () => {
             onSuccess={handleUserSuccess}
             onGuestAccess={() => setShowBlackPortal(false)}
           />
-
-          {/* Supabase Password Recovery Modal */}
-          {showSupabaseRecoveryModal && (
-            <div className="fixed inset-0 z-[60] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
-              <div className="ios-card w-full max-w-md p-6 space-y-4 shadow-2xl">
-                <h2 className="text-[20px] font-extrabold">Nouveau mot de passe (Supabase)</h2>
-                <p className="text-[14px] text-[var(--ios-fg-secondary)]">
-                  Choisissez un nouveau mot de passe d'au moins 6 caractères pour votre compte.
-                </p>
-                {recoveryError && (
-                  <p className="text-[13px] text-red-500 font-semibold">{recoveryError}</p>
-                )}
-                <input
-                  type="password"
-                  minLength={6}
-                  value={recoveryNewPassword}
-                  onChange={(e) => setRecoveryNewPassword(e.target.value)}
-                  placeholder="Nouveau mot de passe (min. 6 caractères)"
-                  className="w-full min-h-[50px] px-4 bg-[var(--ios-bg)] border border-[var(--ios-border)] rounded-[16px] text-[16px]"
-                />
-                <div className="flex gap-2 justify-end">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowSupabaseRecoveryModal(false);
-                      setRecoveryError(null);
-                    }}
-                    className="px-4 py-2.5 rounded-[14px] border border-[var(--ios-border)] text-[14px] font-semibold"
-                  >
-                    Annuler
-                  </button>
-                  <button
-                    type="button"
-                    disabled={recoverySaving || recoveryNewPassword.length < 6}
-                    onClick={async () => {
-                      setRecoverySaving(true);
-                      setRecoveryError(null);
-                      const res = await updateSupabasePassword(recoveryNewPassword);
-                      setRecoverySaving(false);
-                      if (res.success) {
-                        setShowSupabaseRecoveryModal(false);
-                        setRecoveryNewPassword('');
-                        showToast('Mot de passe mis à jour avec succès !');
-                      } else {
-                        setRecoveryError(res.error || 'Erreur lors de la mise à jour.');
-                      }
-                    }}
-                    className="px-4 py-2.5 rounded-[14px] bg-[#ea580c] text-white text-[14px] font-bold disabled:opacity-50"
-                  >
-                    {recoverySaving ? 'Enregistrement...' : 'Enregistrer'}
-                  </button>
-                </div>
-              </div>
-            </div>
-          )}
 
           {/* Floating Toast */}
           {toastMsg && (

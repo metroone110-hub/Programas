@@ -1,0 +1,213 @@
+{
+  "entities": {
+    "StudentProfile": {
+      "title": "StudentProfile",
+      "description": "Authenticated student or staff profile and meal ticket wallet",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "firebaseUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "matricule": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "email": { "type": "string", "format": "email", "maxLength": 256 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "role": { "type": "string", "enum": ["student", "admin", "staff"] },
+        "balance": { "type": "number" },
+        "savedTickets": { "type": "array" },
+        "transferredOutSerials": { "type": "array" },
+        "university": { "type": "string", "maxLength": 180 },
+        "campus": { "type": "string", "maxLength": 180 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "photoURL": { "type": "string", "maxLength": 1024 },
+        "isBlocked": { "type": "boolean" },
+        "blockedReason": { "type": "string", "maxLength": 500 },
+        "blockedAt": { "type": "string", "maxLength": 64 },
+        "pinSalt": { "type": "string", "maxLength": 128 },
+        "pinHash": { "type": "string", "maxLength": 256 },
+        "pinFails": { "type": "number" },
+        "authProvider": { "type": "string", "maxLength": 64 },
+        "lastClaimId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["uid", "matricule", "displayName", "role", "balance", "savedTickets"]
+    },
+    "StudentDirectoryEntry": {
+      "title": "StudentDirectoryEntry",
+      "description": "Public non-PII lookup record for ticket transfers by matricule",
+      "type": "object",
+      "properties": {
+        "matricule": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "campus": { "type": "string", "maxLength": 180 },
+        "firebaseUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["matricule", "displayName", "firebaseUid"]
+    },
+    "MealTicket": {
+      "title": "MealTicket",
+      "description": "Subsidized 200 FCFA CROU university restaurant meal ticket",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ticketNumber": { "type": "string", "minLength": 6, "maxLength": 64 },
+        "firebaseUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "studentName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "studentMatricule": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "paymentClaimId": { "type": "string", "maxLength": 128 },
+        "canteenId": { "type": "string", "maxLength": 128 },
+        "canteenName": { "type": "string", "maxLength": 180 },
+        "dishName": { "type": "string", "maxLength": 180 },
+        "mealType": { "type": "string", "enum": ["dejeuner", "diner"] },
+        "date": { "type": "string", "maxLength": 64 },
+        "price": { "type": "number" },
+        "status": { "type": "string", "enum": ["valid", "used", "cancelled"] },
+        "qrCodeData": { "type": "string", "maxLength": 1024 },
+        "purchaseTime": { "type": "string", "maxLength": 64 },
+        "usedTime": { "type": "string", "maxLength": 64 },
+        "transferredFrom": { "type": "string", "maxLength": 160 },
+        "transferredTo": { "type": "string", "maxLength": 64 },
+        "transferredAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "ticketNumber", "studentMatricule", "price", "status", "qrCodeData"]
+    },
+    "TicketScanLock": {
+      "title": "TicketScanLock",
+      "description": "Immutable turnstile scan lock preventing double-use of meal tickets",
+      "type": "object",
+      "properties": {
+        "ticketNumber": { "type": "string", "minLength": 6, "maxLength": 64 },
+        "ticketId": { "type": "string", "maxLength": 128 },
+        "studentMatricule": { "type": "string", "maxLength": 64 },
+        "studentName": { "type": "string", "maxLength": 160 },
+        "dishName": { "type": "string", "maxLength": 180 },
+        "scannedAt": { "type": "string", "maxLength": 64 },
+        "scannedTime": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["ticketNumber", "scannedAt", "studentMatricule"]
+    },
+    "PaymentClaimLock": {
+      "title": "PaymentClaimLock",
+      "description": "Immutable claim record ensuring each verified Jeko payment issues tickets once",
+      "type": "object",
+      "properties": {
+        "paymentId": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "reference": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "firebaseUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "studentMatricule": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "amount": { "type": "number" },
+        "claimedAt": { "type": "string", "maxLength": 64 },
+        "issuedTicketNumbers": { "type": "array" }
+      },
+      "required": ["paymentId", "reference", "studentMatricule", "amount", "claimedAt"]
+    },
+    "Dish": {
+      "title": "Dish",
+      "description": "University restaurant dish published by administration",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "category": { "type": "string", "enum": ["plat_principal", "entree", "dessert", "boisson"] },
+        "price": { "type": "number" },
+        "regularPrice": { "type": "number" },
+        "mealType": { "type": "string", "enum": ["dejeuner", "diner"] },
+        "imageUrl": { "type": "string", "maxLength": 200000 },
+        "isAvailable": { "type": "boolean" },
+        "canteenId": { "type": "string", "maxLength": 128 },
+        "tags": { "type": "array" },
+        "rating": { "type": "number" },
+        "ratingCount": { "type": "number" }
+      },
+      "required": ["id", "name", "category", "price", "mealType", "isAvailable"]
+    },
+    "DailyLedger": {
+      "title": "DailyLedger",
+      "description": "Daily sales and turnstile validation counter for administration",
+      "type": "object",
+      "properties": {
+        "date": { "type": "string", "minLength": 8, "maxLength": 32 },
+        "formattedDate": { "type": "string", "maxLength": 128 },
+        "totalTicketsSold": { "type": "number" },
+        "mealsValidated": { "type": "number" },
+        "ticketsInCirculation": { "type": "number" },
+        "revenueCollected": { "type": "number" },
+        "servedTickets": { "type": "array" },
+        "closedAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["date", "totalTicketsSold", "mealsValidated", "revenueCollected"]
+    },
+    "FraudLog": {
+      "title": "FraudLog",
+      "description": "Security and double-scan audit event log",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "matricule": { "type": "string", "maxLength": 64 },
+        "studentName": { "type": "string", "maxLength": 160 },
+        "ticketNumber": { "type": "string", "maxLength": 64 },
+        "reason": { "type": "string", "maxLength": 500 },
+        "timestamp": { "type": "string", "maxLength": 64 },
+        "severity": { "type": "string", "enum": ["low", "medium", "critical"] },
+        "resolved": { "type": "boolean" }
+      },
+      "required": ["id", "matricule", "ticketNumber", "reason", "timestamp", "severity"]
+    },
+    "AdminRole": {
+      "title": "AdminRole",
+      "description": "Authorized CROU administrator record keyed by Firebase Auth UID",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "email": { "type": "string", "format": "email", "maxLength": 256 },
+        "displayName": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["uid", "email"]
+    }
+  },
+  "firestore": {
+    "/students/{studentId}": {
+      "schema": { "$ref": "#/entities/StudentProfile" },
+      "description": "Authenticated student profiles keyed by sanitized matricule"
+    },
+    "/student_directory/{matricule}": {
+      "schema": { "$ref": "#/entities/StudentDirectoryEntry" },
+      "description": "Non-PII directory for resolving ticket transfer recipients"
+    },
+    "/tickets/{ticketId}": {
+      "schema": { "$ref": "#/entities/MealTicket" },
+      "description": "Issued meal tickets keyed by canonical serial number"
+    },
+    "/ticket_scans/{ticketId}": {
+      "schema": { "$ref": "#/entities/TicketScanLock" },
+      "description": "Immutable turnstile scan lock documents"
+    },
+    "/payment_claims/{claimId}": {
+      "schema": { "$ref": "#/entities/PaymentClaimLock" },
+      "description": "Immutable Jeko payment claim documents"
+    },
+    "/crou_dishes/{dishId}": {
+      "schema": { "$ref": "#/entities/Dish" },
+      "description": "Public restaurant daily menu items managed by admins"
+    },
+    "/daily_ledgers/{ledgerId}": {
+      "schema": { "$ref": "#/entities/DailyLedger" },
+      "description": "Daily ticket sales and meal validation ledgers (admin only)"
+    },
+    "/daily_archives/{archiveId}": {
+      "schema": { "$ref": "#/entities/DailyLedger" },
+      "description": "Archived historical daily ledgers (admin only)"
+    },
+    "/fraud_logs/{logId}": {
+      "schema": { "$ref": "#/entities/FraudLog" },
+      "description": "Turnstile fraud and PIN lockout audit logs"
+    },
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminRole" },
+      "description": "Role lookup documents for CROU administrators"
+    }
+  }
+}

@@ -1,51 +1,348 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
+    // =========================================================================
+    // Hardened Global Helpers
+    // =========================================================================
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'metroone110@gmail.com';
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'metroone110@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // =========================================================================
+    // Entity Validation Helpers (Types, Boundaries, Immutable Ownership)
+    // =========================================================================
+    function isValidAdminRole(data) {
+      return data.keys().hasAll(['uid', 'email'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'createdAt'])
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 256
+        && (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 160))
+        && (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 64));
+    }
+
+    function isValidStudentDirectory(data) {
+      return data.keys().hasAll(['matricule', 'displayName', 'firebaseUid'])
+        && data.keys().hasOnly(['matricule', 'displayName', 'campus', 'firebaseUid', 'updatedAt'])
+        && data.matricule is string && data.matricule.size() >= 2 && data.matricule.size() <= 64
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 160
+        && data.firebaseUid is string && data.firebaseUid.size() >= 1 && data.firebaseUid.size() <= 128
+        && (!('campus' in data) || (data.campus is string && data.campus.size() <= 180))
+        && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
+    }
+
+    function isValidStudent(data) {
+      return data.keys().hasAll(['uid', 'matricule', 'displayName', 'role'])
+        && data.keys().hasOnly([
+          'uid', 'firebaseUid', 'matricule', 'email', 'displayName', 'role',
+          'balance', 'savedTickets', 'transferredOutSerials', 'university', 'campus',
+          'phone', 'photoURL', 'isBlocked', 'blockedReason', 'blockedAt',
+          'pinSalt', 'pinHash', 'pinFails', 'authProvider', 'lastClaimId',
+          'createdAt', 'lastLogin', 'lastOrder', 'lastSync', 'lastTransferAt',
+          'lastReceivedAt', 'lastPasswordReset', 'passwordHash'
+        ])
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128
+        && data.matricule is string && data.matricule.size() >= 2 && data.matricule.size() <= 64
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 160
+        && data.role in ['student', 'admin', 'staff']
+        && (!('firebaseUid' in data) || (data.firebaseUid is string && data.firebaseUid.size() >= 1 && data.firebaseUid.size() <= 128))
+        && (!('email' in data) || (data.email is string && data.email.size() <= 256))
+        && (!('balance' in data) || (data.balance is number && data.balance >= 0 && data.balance <= 10000000))
+        && (!('savedTickets' in data) || (data.savedTickets is list && data.savedTickets.size() <= 250))
+        && (!('transferredOutSerials' in data) || (data.transferredOutSerials is list && data.transferredOutSerials.size() <= 200))
+        && (!('isBlocked' in data) || data.isBlocked is bool)
+        && (!('blockedReason' in data) || data.blockedReason == null || (data.blockedReason is string && data.blockedReason.size() <= 500))
+        && (!('blockedAt' in data) || data.blockedAt == null || (data.blockedAt is string && data.blockedAt.size() <= 64))
+        && (!('pinSalt' in data) || data.pinSalt == null || (data.pinSalt is string && data.pinSalt.size() <= 128))
+        && (!('pinHash' in data) || data.pinHash == null || (data.pinHash is string && data.pinHash.size() <= 256))
+        && (!('pinFails' in data) || (data.pinFails is number && data.pinFails >= 0 && data.pinFails <= 10))
+        && (!('lastClaimId' in data) || (data.lastClaimId is string && data.lastClaimId.size() <= 128));
+    }
+
+    function isValidMealTicket(data) {
+      return data.keys().hasAll(['id', 'ticketNumber', 'studentMatricule', 'price', 'status', 'qrCodeData'])
+        && data.keys().hasOnly([
+          'id', 'ticketNumber', 'firebaseUid', 'studentId', 'studentName', 'studentMatricule',
+          'studentDocId', 'paymentClaimId', 'canteenId', 'canteenName', 'dishName', 'mealType',
+          'date', 'price', 'status', 'qrCodeData', 'purchaseTime', 'usedTime',
+          'transferredFrom', 'transferredTo', 'transferredAt'
+        ])
+        && data.id is string && data.id.size() >= 1 && data.id.size() <= 128
+        && data.ticketNumber is string && data.ticketNumber.size() >= 6 && data.ticketNumber.size() <= 64
+        && data.studentMatricule is string && data.studentMatricule.size() >= 2 && data.studentMatricule.size() <= 64
+        && data.price is number && data.price == 200
+        && data.status in ['valid', 'used', 'cancelled']
+        && data.qrCodeData is string && data.qrCodeData.size() >= 6 && data.qrCodeData.size() <= 1024
+        && (!('firebaseUid' in data) || (data.firebaseUid is string && data.firebaseUid.size() <= 128))
+        && (!('paymentClaimId' in data) || (data.paymentClaimId is string && data.paymentClaimId.size() <= 128))
+        && (!('studentName' in data) || (data.studentName is string && data.studentName.size() <= 160));
+    }
+
+    function isValidTicketScan(data) {
+      return data.keys().hasAll(['ticketNumber', 'scannedAt', 'studentMatricule'])
+        && data.keys().hasOnly([
+          'ticketNumber', 'ticketId', 'studentMatricule', 'studentName',
+          'dishName', 'scannedAt', 'scannedTime'
+        ])
+        && data.ticketNumber is string && data.ticketNumber.size() >= 6 && data.ticketNumber.size() <= 128
+        && data.scannedAt is string && data.scannedAt.size() <= 64
+        && data.studentMatricule is string && data.studentMatricule.size() >= 1 && data.studentMatricule.size() <= 64
+        && (!('ticketId' in data) || (data.ticketId is string && data.ticketId.size() <= 128))
+        && (!('studentName' in data) || (data.studentName is string && data.studentName.size() <= 160))
+        && (!('dishName' in data) || (data.dishName is string && data.dishName.size() <= 180))
+        && (!('scannedTime' in data) || (data.scannedTime is string && data.scannedTime.size() <= 64));
+    }
+
+    function isValidPaymentClaim(data) {
+      return data.keys().hasAll(['paymentId', 'reference', 'firebaseUid', 'studentMatricule', 'amount', 'claimedAt'])
+        && data.keys().hasOnly([
+          'paymentId', 'reference', 'firebaseUid', 'studentMatricule',
+          'amount', 'claimedAt', 'issuedTicketNumbers'
+        ])
+        && data.paymentId is string && data.paymentId.size() >= 3 && data.paymentId.size() <= 128
+        && data.reference is string && data.reference.size() >= 3 && data.reference.size() <= 128
+        && data.firebaseUid is string && data.firebaseUid.size() >= 1 && data.firebaseUid.size() <= 128
+        && data.studentMatricule is string && data.studentMatricule.size() >= 2 && data.studentMatricule.size() <= 64
+        && data.amount is number && data.amount >= 200 && data.amount <= 5000000
+        && data.claimedAt is string && data.claimedAt.size() <= 64
+        && (!('issuedTicketNumbers' in data) || (data.issuedTicketNumbers is list && data.issuedTicketNumbers.size() <= 100));
+    }
+
+    function isValidDish(data) {
+      return data.keys().hasAll(['id', 'name', 'category', 'price', 'mealType', 'isAvailable'])
+        && data.keys().hasOnly([
+          'id', 'name', 'description', 'category', 'price', 'regularPrice',
+          'mealType', 'imageUrl', 'isAvailable', 'canteenId', 'calories',
+          'tags', 'allergens', 'rating', 'ratingCount', 'updatedAt'
+        ])
+        && data.id is string && data.id.size() >= 1 && data.id.size() <= 128
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 180
+        && data.category in ['plat_principal', 'entree', 'dessert', 'boisson']
+        && data.price is number && data.price >= 0 && data.price <= 50000
+        && data.mealType in ['dejeuner', 'diner']
+        && data.isAvailable is bool
+        && (!('description' in data) || (data.description is string && data.description.size() <= 1000))
+        && (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 500000))
+        && (!('tags' in data) || (data.tags is list && data.tags.size() <= 20));
+    }
+
+    function isValidFraudLog(data) {
+      return data.keys().hasAll(['id', 'matricule', 'ticketNumber', 'reason', 'timestamp', 'severity'])
+        && data.keys().hasOnly(['id', 'matricule', 'studentName', 'ticketNumber', 'reason', 'timestamp', 'severity', 'resolved'])
+        && data.id is string && data.id.size() >= 1 && data.id.size() <= 128
+        && data.matricule is string && data.matricule.size() <= 64
+        && data.ticketNumber is string && data.ticketNumber.size() <= 64
+        && data.reason is string && data.reason.size() <= 500
+        && data.timestamp is string && data.timestamp.size() <= 64
+        && data.severity in ['low', 'medium', 'critical'];
+    }
+
+    // =========================================================================
+    // Collections Rules
+    // =========================================================================
+
+    // Rôles administrateurs (strictement gérés par l'administrateur principal)
+    match /admins/{adminUid} {
+      allow get: if isValidId(adminUid) && isVerifiedUser() && (request.auth.uid == adminUid || isAdmin());
+      allow list: if isAdmin();
+      allow create, update, delete: if isValidId(adminUid) && isBootstrappedAdmin() && isValidAdminRole(incoming());
+    }
+
+    // Annuaire public non-PII (permet de vérifier le nom du destinataire lors d'un transfert par matricule)
+    match /student_directory/{matricule} {
+      allow get: if isValidId(matricule) && isVerifiedUser();
+      allow list: if isAdmin();
+      allow create: if isValidId(matricule) && isVerifiedUser() && isValidStudentDirectory(incoming())
+        && (isAdmin() || incoming().firebaseUid == request.auth.uid);
+      allow update: if isValidId(matricule) && isVerifiedUser() && isValidStudentDirectory(incoming())
+        && (isAdmin() || (existing().firebaseUid == request.auth.uid && incoming().firebaseUid == request.auth.uid));
+      allow delete: if isValidId(matricule) && isAdmin();
+    }
+
+    // Profils étudiants & portefeuilles de tickets (isolation stricte des données personnelles / PII)
+    match /students/{studentId} {
+      allow get: if isValidId(studentId) && (
+        isAdmin() ||
+        (isVerifiedUser() && (
+          ('firebaseUid' in existing() && existing().firebaseUid == request.auth.uid) ||
+          (!('firebaseUid' in existing()) && 'email' in existing() && existing().email == request.auth.token.email)
+        ))
+      );
+
+      allow list: if isAdmin() || (
+        isVerifiedUser() && (
+          resource.data.firebaseUid == request.auth.uid ||
+          resource.data.email == request.auth.token.email
+        )
+      );
+
+      allow create: if isValidId(studentId) && isVerifiedUser() && isValidStudent(incoming()) && (
+        isAdmin() || (
+          incoming().firebaseUid == request.auth.uid &&
+          incoming().role == 'student' &&
+          (!('isBlocked' in incoming()) || incoming().isBlocked == false) &&
+          (!('balance' in incoming()) || incoming().balance == 0) &&
+          (
+            !('savedTickets' in incoming()) ||
+            incoming().savedTickets.size() == 0 ||
+            ('lastClaimId' in incoming() && isValidId(incoming().lastClaimId) && existsAfter(/databases/$(database)/documents/payment_claims/$(incoming().lastClaimId)))
+          )
+        )
+      );
+
+      allow update: if isValidId(studentId) && isVerifiedUser() && isValidStudent(incoming()) && (
+        isAdmin() ||
+        // Propriétaire authentifié : pas d'escalade de rôle ni de déblocage unilatéral ni d'augmentation de solde sans paiement
+        (
+          'firebaseUid' in existing() &&
+          existing().firebaseUid == request.auth.uid &&
+          incoming().firebaseUid == existing().firebaseUid &&
+          incoming().role == existing().role &&
+          (!('isBlocked' in existing()) || incoming().isBlocked == existing().isBlocked || (incoming().isBlocked == true && incoming().pinFails == 5)) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'uid', 'matricule', 'displayName', 'email', 'phone', 'campus', 'university',
+            'photoURL', 'savedTickets', 'transferredOutSerials', 'pinSalt', 'pinHash',
+            'pinFails', 'isBlocked', 'blockedReason', 'blockedAt', 'authProvider',
+            'lastClaimId', 'balance', 'lastLogin', 'lastOrder', 'lastSync', 'lastTransferAt', 'lastReceivedAt'
+          ]) &&
+          (
+            (!('balance' in incoming()) && !('balance' in existing())) ||
+            ('balance' in existing() && incoming().balance == existing().balance) ||
+            ('lastClaimId' in incoming() && isValidId(incoming().lastClaimId) && (!('lastClaimId' in existing()) || incoming().lastClaimId != existing().lastClaimId) && existsAfter(/databases/$(database)/documents/payment_claims/$(incoming().lastClaimId)))
+          )
+        ) ||
+        // Migration sécurisée d'un ancien compte email vers son firebaseUid vérifié
+        (
+          !('firebaseUid' in existing()) &&
+          'email' in existing() &&
+          existing().email == request.auth.token.email &&
+          incoming().firebaseUid == request.auth.uid &&
+          incoming().role == existing().role &&
+          (!('balance' in existing()) || incoming().balance == existing().balance) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['firebaseUid', 'authProvider', 'lastLogin', 'lastSync', 'photoURL', 'displayName'])
+        )
+      );
+
+      allow delete: if isValidId(studentId) && isAdmin();
+    }
+
+    // Tickets individuels (liés au firebaseUid propriétaire et verrouillés contre toute falsification)
+    match /tickets/{ticketId} {
+      allow get: if isValidId(ticketId) && (
+        isAdmin() ||
+        (isVerifiedUser() && existing().firebaseUid == request.auth.uid)
+      );
+
+      allow list: if isAdmin() || (
+        isVerifiedUser() && resource.data.firebaseUid == request.auth.uid
+      );
+
+      // Création soit par Admin, soit atomiquement avec un verrou payment_claims/{paymentClaimId}
+      allow create: if isValidId(ticketId) && isVerifiedUser() && isValidMealTicket(incoming()) && (
+        isAdmin() || (
+          incoming().firebaseUid == request.auth.uid &&
+          incoming().status == 'valid' &&
+          'paymentClaimId' in incoming() &&
+          isValidId(incoming().paymentClaimId) &&
+          existsAfter(/databases/$(database)/documents/payment_claims/$(incoming().paymentClaimId))
+        )
+      );
+
+      // Transfert par le propriétaire actuel uniquement si le ticket est encore 'valid'
+      allow update: if isValidId(ticketId) && isVerifiedUser() && isValidMealTicket(incoming()) && (
+        isAdmin() || (
+          existing().firebaseUid == request.auth.uid &&
+          existing().status == 'valid' &&
+          incoming().status == 'valid' &&
+          incoming().price == existing().price &&
+          incoming().ticketNumber == existing().ticketNumber &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'firebaseUid', 'studentId', 'studentName', 'studentMatricule',
+            'qrCodeData', 'transferredFrom', 'transferredTo', 'transferredAt'
+          ])
+        )
+      );
+
+      allow delete: if isValidId(ticketId) && (
+        isAdmin() ||
+        (isVerifiedUser() && existing().firebaseUid == request.auth.uid && existing().status == 'valid')
+      );
+    }
+
     // Verrou anti-double scan immuable (1 seul passage possible par numéro de ticket)
     match /ticket_scans/{ticketId} {
-      allow read: if true;
-      allow create: if request.resource.data.keys().hasAll(['ticketNumber', 'scannedAt', 'studentMatricule'])
-        && request.resource.data.ticketNumber is string
-        && request.resource.data.ticketNumber.size() >= 6
-        && request.resource.data.ticketNumber.size() <= 128;
+      allow get: if isValidId(ticketId) && isVerifiedUser();
+      allow list: if isAdmin();
+      allow create: if isValidId(ticketId) && isAdmin() && isValidTicketScan(incoming());
       allow update, delete: if false;
     }
 
     // Verrou anti-double émission / paiement Jeko vérifié (1 seule délivrance par transaction)
     match /payment_claims/{claimId} {
-      allow read: if true;
-      allow create: if request.resource.data.keys().hasAll(['paymentId', 'reference', 'studentMatricule', 'amount', 'claimedAt'])
-        && request.resource.data.paymentId is string
-        && request.resource.data.paymentId.size() >= 3
-        && request.resource.data.amount is number
-        && request.resource.data.amount >= 200;
+      allow get: if isValidId(claimId) && (isAdmin() || (isVerifiedUser() && existing().firebaseUid == request.auth.uid));
+      allow list: if isAdmin() || (isVerifiedUser() && resource.data.firebaseUid == request.auth.uid);
+      allow create: if isValidId(claimId) && isVerifiedUser() && isValidPaymentClaim(incoming())
+        && incoming().firebaseUid == request.auth.uid;
       allow update, delete: if false;
     }
 
-    match /students/{studentId} {
-      allow read, write: if true;
-    }
-
-    match /tickets/{ticketId} {
-      allow read, write: if true;
-    }
-
+    // Menu du jour (lecture publique pour étudiants & visiteurs, gestion réservée à l'Administration)
     match /crou_dishes/{dishId} {
-      allow read, write: if true;
+      allow read: if true;
+      allow create, update: if isValidId(dishId) && isAdmin() && isValidDish(incoming());
+      allow delete: if isValidId(dishId) && isAdmin();
     }
 
+    // Registre comptable journalier & archives (Administration CROU uniquement)
     match /daily_ledgers/{ledgerId} {
-      allow read, write: if true;
+      allow read, write: if isAdmin();
     }
 
     match /daily_archives/{archiveId} {
-      allow read, write: if true;
+      allow read, write: if isAdmin();
     }
 
+    // Journaux d'audit anti-fraude
     match /fraud_logs/{logId} {
-      allow read, write: if true;
+      allow read: if isAdmin();
+      allow create: if isValidId(logId) && isVerifiedUser() && isValidFraudLog(incoming());
+      allow update: if isValidId(logId) && isAdmin() && isValidFraudLog(incoming());
+      allow delete: if false;
     }
 
+    // Test de connectivité Firestore (non sensible)
+    match /test/connection {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    // Filet de sécurité global par défaut : tout autre document est refusé
     match /{document=**} {
       allow read, write: if false;
     }

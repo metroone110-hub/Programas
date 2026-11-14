@@ -333,6 +333,12 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'POST') {
+      const authHeader = req.headers.authorization || '';
+      if (!authHeader.startsWith('Bearer ')) {
+        res.writeHead(401, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Authentification Firebase Admin requise.' }));
+        return;
+      }
       let bodyData = '';
       req.on('data', chunk => { bodyData += chunk; });
       req.on('end', async () => {
@@ -352,7 +358,10 @@ const server = http.createServer(async (req, res) => {
           const patchUrl = `${FIRESTORE_BASE}/crou_dishes/${encodeURIComponent(docId)}?key=${FIRESTORE_API_KEY}`;
           const fsRes = await fetch(patchUrl, {
             method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': authHeader
+            },
             body: JSON.stringify({
               fields: {
                 id: { stringValue: docId },
@@ -384,16 +393,25 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'DELETE') {
+      const authHeader = req.headers.authorization || '';
+      if (!authHeader.startsWith('Bearer ')) {
+        res.writeHead(401, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Authentification Firebase Admin requise.' }));
+        return;
+      }
       const dishId = safeUrl.replace('/api/dishes/', '').trim();
+      let deletedOk = false;
       if (dishId) {
         try {
-          await fetch(`${FIRESTORE_BASE}/crou_dishes/${encodeURIComponent(dishId)}?key=${FIRESTORE_API_KEY}`, {
-            method: 'DELETE'
+          const fsRes = await fetch(`${FIRESTORE_BASE}/crou_dishes/${encodeURIComponent(dishId)}?key=${FIRESTORE_API_KEY}`, {
+            method: 'DELETE',
+            headers: { 'Authorization': authHeader }
           });
+          deletedOk = fsRes.ok;
         } catch (e) {}
       }
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ success: true }));
+      res.writeHead(deletedOk ? 200 : 403, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ success: deletedOk }));
       return;
     }
   }

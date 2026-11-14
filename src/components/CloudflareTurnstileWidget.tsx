@@ -167,6 +167,7 @@ export const CloudflareTurnstileWidget: React.FC<Props> = ({
               : 'Vérification Cloudflare Turnstile'}
           </span>
         </div>
+
         <button
           type="button"
           onClick={handleManualReset}
