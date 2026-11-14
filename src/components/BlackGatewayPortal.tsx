@@ -945,11 +945,11 @@ export const BlackGatewayPortal: React.FC<Props> = ({
           <footer className="text-center px-5 py-3 text-[12px] text-[var(--ios-fg-secondary)] space-y-1">
             <div>UPGC Korhogo · Centre Régional des Œuvres Universitaires</div>
             <div className="flex items-center justify-center gap-3">
-              <a href="/privacy.html" className="underline hover:text-[#ea580c]">
+              <a href="/privacy" className="underline hover:text-[#ea580c]">
                 Règles de confidentialité
               </a>
               <span>·</span>
-              <a href="/terms.html" className="underline hover:text-[#ea580c]">
+              <a href="/terms" className="underline hover:text-[#ea580c]">
                 Conditions d'utilisation
               </a>
             </div>
