@@ -122,6 +122,16 @@ export default {
     }
 
     // Google Search Console verification file (direct 200 OK without .html 307 redirect)
+    if (url.pathname === '/googlef5fb2eca8803ddec.html' && (request.method === 'GET' || request.method === 'HEAD')) {
+      return new Response('google-site-verification: googlef5fb2eca8803ddec.html', {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-cache, no-store, must-revalidate'
+        }
+      });
+    }
+
     if (url.pathname === '/google503a88ae20d72c39.html' && request.method === 'GET') {
       return new Response('google-site-verification: google503a88ae20d72c39.html', {
         status: 200,
