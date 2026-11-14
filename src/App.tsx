@@ -4,7 +4,11 @@ import {
   Search,
   ShieldCheck,
   CheckCircle2,
-  ChefHat
+  ChefHat,
+  QrCode,
+  Info,
+  ArrowRight,
+  Mail
 } from 'lucide-react';
 import { AnimatePresence, motion, MotionConfig } from 'framer-motion';
 import confetti from 'canvas-confetti';
@@ -30,6 +34,12 @@ import {
   deduplicateTickets
 } from './services/studentAuth';
 import { subscribeToFirebaseAuthState } from './services/firebaseAuthClient';
+import { supabase } from './supabase';
+import {
+  hydrateUserProfileFromSupabaseSession,
+  syncProfileToSupabase,
+  getUserFavorites
+} from './services/supabaseRegistry';
 import { patchStudentFieldsRest } from './services/firestoreRestClient';
 import { recordTicketsSaleInLedger } from './services/dailyLedger';
 import { Navbar } from './components/Navbar';
@@ -296,6 +306,64 @@ export const App: React.FC = () => {
 
     return () => {
       unsubscribeAuth();
+    };
+  }, []);
+
+  // Synchronisation session Supabase Auth + Registres Programas (profil, tickets, favoris)
+  useEffect(() => {
+    let active = true;
+
+    const applySupabaseSession = async (sbUser: any) => {
+      if (!active || !sbUser) return;
+      const profile = await hydrateUserProfileFromSupabaseSession(sbUser).catch(() => null);
+      if (!active || !profile) return;
+      if (profile.isBlocked && profile.role === 'student') {
+        await supabase.auth.signOut().catch(() => {});
+        setUser(null);
+        setShowBlackPortal(true);
+        setBlockedAlertMessage(
+          profile.blockedReason ||
+            "Compte bloqué suite à 5 erreurs PIN. Contactez l'administration CROU."
+        );
+        return;
+      }
+      setUser(profile);
+      setShowBlackPortal(false);
+      if (profile.preferredCanteenId) {
+        const matched = canteens.find((c) => c.id === profile.preferredCanteenId);
+        if (matched) setSelectedCanteen(matched);
+      }
+      if (profile.role === 'admin') {
+        setIsAdminView(true);
+      }
+    };
+
+    supabase.auth
+      .getSession()
+      .then(({ data }) => {
+        if (data?.session?.user) {
+          applySupabaseSession(data.session.user);
+        } else {
+          getUserFavorites().catch(() => {});
+        }
+      })
+      .catch(() => {});
+
+    const { data: authListener } = supabase.auth.onAuthStateChange((event, session) => {
+      if ((event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED' || event === 'USER_UPDATED') && session?.user) {
+        applySupabaseSession(session.user);
+      } else if (event === 'SIGNED_OUT') {
+        const local = getLocalUserProfile();
+        if (local?.supabaseUserId) {
+          saveLocalUserProfile(null);
+          setUser(null);
+        }
+      }
+    });
+
+    return () => {
+      active = false;
+      authListener?.subscription?.unsubscribe();
     };
   }, []);
 
@@ -766,7 +834,15 @@ export const App: React.FC = () => {
           <Navbar
             canteens={canteens}
             selectedCanteen={selectedCanteen}
-            onSelectCanteen={setSelectedCanteen}
+            onSelectCanteen={(canteen) => {
+              setSelectedCanteen(canteen);
+              if (user) {
+                const updated = { ...user, preferredCanteenId: canteen.id };
+                setUser(updated);
+                saveLocalUserProfile(updated);
+                syncProfileToSupabase(updated).catch(() => {});
+              }
+            }}
             user={user}
             onOpenAuth={() => setShowBlackPortal(true)}
             onOpenMyTickets={() => setActiveBottomTab('tickets')}
@@ -814,6 +890,102 @@ export const App: React.FC = () => {
                       setShowTransferModal(true);
                     }}
                   />
+
+                  {/* Section d'information publique accessible sans connexion (Conformité Accueil & Transparence) */}
+                  <section
+                    aria-label="Présentation de Programas Upgc"
+                    className="mt-6 space-y-4 select-none"
+                  >
+                    <div className="ios-card p-5 sm:p-6 space-y-4">
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="flex items-center gap-3">
+                          <div className="w-10 h-10 rounded-[14px] bg-[#ea580c]/12 text-[#ea580c] flex items-center justify-center flex-shrink-0">
+                            <Info className="w-5 h-5" />
+                          </div>
+                          <div>
+                            <h2 className="text-[18px] font-extrabold text-[var(--ios-fg)] leading-tight">
+                              À propos de Programas Upgc · CROU Korhogo
+                            </h2>
+                            <p className="text-[13px] text-[var(--ios-fg-secondary)] mt-0.5">
+                              Service numérique officiel du Restaurant Universitaire (UPGC)
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+
+                      <p className="text-[14.5px] text-[var(--ios-fg-secondary)] leading-relaxed">
+                        <strong className="text-[var(--ios-fg)]">Programas Upgc</strong> permet aux étudiants de l’Université Peleforo Gon Coulibaly et aux visiteurs de consulter librement les menus du jour du CROU Korhogo sans connexion, d’acheter leurs tickets repas subventionnés à <strong className="text-[var(--ios-fg)]">200 FCFA</strong>, de présenter un QR code sécurisé au tourniquet et d’offrir des tickets à d’autres étudiants.
+                      </p>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        <div className="p-3.5 rounded-[18px] bg-[var(--ios-bg)] border border-[var(--ios-border)] space-y-1">
+                          <div className="flex items-center gap-2 text-[14px] font-bold text-[var(--ios-fg)]">
+                            <Utensils className="w-4 h-4 text-[#ea580c]" />
+                            <span>Menu libre d’accès</span>
+                          </div>
+                          <p className="text-[12.5px] text-[var(--ios-fg-secondary)] leading-snug">
+                            Consultez les plats du Midi (11h30–14h30) et du Soir (18h30–21h00) sans créer de compte.
+                          </p>
+                        </div>
+
+                        <div className="p-3.5 rounded-[18px] bg-[var(--ios-bg)] border border-[var(--ios-border)] space-y-1">
+                          <div className="flex items-center gap-2 text-[14px] font-bold text-[var(--ios-fg)]">
+                            <QrCode className="w-4 h-4 text-[#ea580c]" />
+                            <span>Pass QR 200 FCFA</span>
+                          </div>
+                          <p className="text-[12.5px] text-[var(--ios-fg-secondary)] leading-snug">
+                            Tickets nominatifs à usage unique générés après confirmation Mobile Money (Wave, Orange, MTN, Moov, Djamo).
+                          </p>
+                        </div>
+
+                        <div className="p-3.5 rounded-[18px] bg-[var(--ios-bg)] border border-[var(--ios-border)] space-y-1">
+                          <div className="flex items-center gap-2 text-[14px] font-bold text-[var(--ios-fg)]">
+                            <ShieldCheck className="w-4 h-4 text-[#ea580c]" />
+                            <span>Données protégées</span>
+                          </div>
+                          <p className="text-[12.5px] text-[var(--ios-fg-secondary)] leading-snug">
+                            La connexion (E-mail, Google ou Matricule) sert uniquement à sauvegarder et sécuriser vos tickets repas.
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            triggerHaptic('light');
+                            handleBottomTabChange('menu');
+                          }}
+                          className="ios-btn-spring min-h-[46px] px-4 rounded-[16px] bg-[var(--ios-bg)] border border-[var(--ios-border)] text-[14px] font-bold text-[var(--ios-fg)] inline-flex items-center gap-2 hover:border-[#ea580c]/50"
+                        >
+                          <Utensils className="w-4 h-4 text-[#ea580c]" />
+                          <span>Consulter le menu du jour (accès libre)</span>
+                          <ArrowRight className="w-4 h-4 text-[var(--ios-fg-secondary)]" />
+                        </button>
+
+                        <a
+                          href="mailto:metroone110@gmail.com"
+                          className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-[var(--ios-fg-secondary)] hover:text-[#ea580c]"
+                        >
+                          <Mail className="w-4 h-4 text-[#ea580c]" />
+                          <span>metroone110@gmail.com</span>
+                        </a>
+                      </div>
+                    </div>
+
+                    <footer className="px-2 py-2 flex flex-wrap items-center justify-between gap-2 text-[12.5px] text-[var(--ios-fg-secondary)]">
+                      <span>© {new Date().getFullYear()} Programas Upgc · CROU Korhogo (UPGC)</span>
+                      <div className="flex items-center gap-3 font-semibold">
+                        <a href="/privacy" className="text-[#ea580c] hover:underline">
+                          Règles de confidentialité
+                        </a>
+                        <span>·</span>
+                        <a href="/terms" className="text-[#ea580c] hover:underline">
+                          Conditions d’utilisation
+                        </a>
+                      </div>
+                    </footer>
+                  </section>
                 </motion.div>
               )}
 
@@ -1018,7 +1190,15 @@ export const App: React.FC = () => {
                     user={user}
                     canteens={canteens}
                     selectedCanteen={selectedCanteen}
-                    onSelectCanteen={setSelectedCanteen}
+                    onSelectCanteen={(canteen) => {
+              setSelectedCanteen(canteen);
+              if (user) {
+                const updated = { ...user, preferredCanteenId: canteen.id };
+                setUser(updated);
+                saveLocalUserProfile(updated);
+                syncProfileToSupabase(updated).catch(() => {});
+              }
+            }}
                     onOpenAuth={() => setShowBlackPortal(true)}
                     onOpenMyTickets={() => setActiveBottomTab('tickets')}
                     onOpenTransfer={() => {

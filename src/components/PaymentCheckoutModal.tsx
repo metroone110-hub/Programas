@@ -190,6 +190,21 @@ export const PaymentCheckoutModal: React.FC<Props> = ({
       }
 
       clearPendingPayment();
+      import('../services/supabaseRegistry').then((m) => {
+        m.recordTransactionToSupabase({
+          id: confirmedPaymentId || activePaymentRequest?.id || `tx_${Date.now()}`,
+          studentMatricule: currentUser?.matricule,
+          type: isDirectTicketPurchase ? 'ticket_purchase' : 'recharge',
+          amount: currentFinalAmount,
+          paymentMethod: selectedMethod,
+          reference: confirmedReference || activePaymentRequest?.reference || `REF-${Date.now()}`,
+          status: 'success',
+          metadata: {
+            ticketCount: claimRes.generatedTickets?.length || 0,
+            dishNames: (items || []).map((i) => i.dishName)
+          }
+        }).catch(() => {});
+      }).catch(() => {});
 
       if (claimRes.generatedTickets && claimRes.generatedTickets.length > 0) {
         setConfirmedTickets(claimRes.generatedTickets);

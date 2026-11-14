@@ -1,6 +1,7 @@
 import { doc, getDoc, getDocFromServer, setDoc, updateDoc, deleteDoc, collection, getDocs, query, where, limit, onSnapshot, runTransaction } from 'firebase/firestore';
 import type { User as FirebaseUser } from 'firebase/auth';
 import { auth, db, OperationType, handleFirestoreError } from './firebase';
+import { supabase } from '../supabase';
 import { UserProfile, MealTicket } from '../types';
 import { checkPaymentStatus } from './jekoPayment';
 import {
@@ -1019,6 +1020,10 @@ export async function purchaseTicketsBatch(
   }
 
   if (persisted) {
+    import('./supabaseRegistry').then((m) => {
+      m.syncProfileToSupabase(updatedUser).catch(() => {});
+      m.syncTicketsToSupabase(updatedUser, generatedTickets).catch(() => {});
+    }).catch(() => {});
     saveLocalUserProfile(updatedUser);
     try {
       localStorage.setItem(`crou_student_vault_${canonicalMat}`, JSON.stringify(updatedUser.savedTickets));
@@ -1313,7 +1318,23 @@ export async function claimPaymentAndIssueTickets(params: {
     firebaseUid: activeFbUid
   }).catch(() => {});
 
-  // 4. Commit serveur 100% confirmé : persister dans le cache local immédiatement
+  // 4. Commit serveur 100% confirmé : synchroniser Supabase + cache local immédiatement
+  import('./supabaseRegistry').then((m) => {
+    m.syncProfileToSupabase(updatedUser).catch(() => {});
+    if (hasItems && generatedTickets.length > 0) {
+      m.syncTicketsToSupabase(updatedUser, generatedTickets).catch(() => {});
+    }
+    m.recordTransactionToSupabase({
+      id: claimId,
+      studentMatricule: canonicalMat,
+      type: hasItems ? 'ticket_purchase' : 'recharge',
+      amount: params.expectedAmount,
+      paymentMethod: 'Jeko Mobile Money',
+      reference: params.reference || claimId,
+      status: 'success',
+      metadata: { ticketCount: hasItems ? generatedTickets.length : 0 }
+    }).catch(() => {});
+  }).catch(() => {});
   saveLocalUserProfile(updatedUser);
   try {
     localStorage.setItem(`crou_student_vault_${canonicalMat}`, JSON.stringify(updatedUser.savedTickets));
@@ -1599,6 +1620,7 @@ export async function updateUserBalance(profile: UserProfile, newBalance: number
     balance: newBalance
   };
   saveLocalUserProfile(updated);
+  import('./supabaseRegistry').then((m) => m.syncProfileToSupabase(updated)).catch(() => {});
 
   try {
     if (profile.matricule) {
@@ -1623,6 +1645,7 @@ export async function addMealTicket(profile: UserProfile, ticket: MealTicket): P
     savedTickets: updatedTickets
   };
   saveLocalUserProfile(updated);
+  import('./supabaseRegistry').then((m) => m.syncTicketsToSupabase(updated, [ticket])).catch(() => {});
 
   const cleanMat = (profile.matricule || profile.uid || 'UPGC-2026').toUpperCase();
 
@@ -2115,6 +2138,7 @@ export function recordFraudLog(log: Omit<FraudAuditLog, 'id' | 'timestamp'>): vo
     // Firestore log (SDK + REST pour visibilité multi-appareils immédiate)
     setDoc(doc(db, 'fraud_logs', newLog.id), newLog).catch(() => {});
     saveFraudLogRest(newLog).catch(() => {});
+    import('./supabaseRegistry').then((m) => m.recordFraudAuditToSupabase(newLog)).catch(() => {});
   } catch {
     // Ignore
   }
@@ -2196,7 +2220,10 @@ export function subscribeToFraudAuditLogs(onUpdate: (logs: FraudAuditLog[]) => v
 
 export async function logoutUser(): Promise<void> {
   saveLocalUserProfile(null);
-  await signOutFirebase();
+  await Promise.allSettled([
+    supabase.auth.signOut(),
+    signOutFirebase()
+  ]);
 }
 
 export interface AuthErrorDetails {
@@ -2284,6 +2311,10 @@ export async function saveStudentPinToAccount(
     }
   } catch {}
 
+  const currentLocalPin = getLocalUserProfile();
+  if (currentLocalPin && (currentLocalPin.matricule?.toUpperCase() === cleanMat || currentLocalPin.uid?.toUpperCase() === cleanMat)) {
+    import('./supabaseRegistry').then((m) => m.syncProfileToSupabase({ ...currentLocalPin, pinSalt, pinHash, pinFails: 0 })).catch(() => {});
+  }
   // 2. Cloud Firestore (REST + SDK)
   patchStudentFieldsRest(cleanMat, { pinSalt, pinHash, pinFails: 0 }).catch(() => {});
   try {
@@ -2932,6 +2963,14 @@ export async function transferMealTicketToStudent(
     markTicketTransferredOut(txResult.transferredTicket, senderMat);
     clearTicketTransferredOut(txResult.transferredTicket, resolvedRecipientMat);
 
+    import('./supabaseRegistry').then((m) => {
+      m.recordTransferToSupabase({
+        ticketNumber: txResult.transferredTicket.ticketNumber,
+        fromMatricule: senderMat || '',
+        toMatricule: resolvedRecipientMat
+      }).catch(() => {});
+      m.syncTicketsToSupabase(txResult.updatedSender, [txResult.transferredTicket]).catch(() => {});
+    }).catch(() => {});
     // Mise à jour locale immédiate de l'expéditeur (uniquement APRÈS succès serveur)
     saveLocalUserProfile(txResult.updatedSender);
     if (senderMat) {

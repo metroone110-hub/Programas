@@ -72,7 +72,7 @@ export const ProfileView: React.FC<Props> = ({
                 </>
               )}
             </p>
-            {user.email && !user.email.endsWith('@upgc.ci') && (
+            {user.email && (
               <p className="text-[13px] text-[var(--ios-fg-secondary)] truncate mt-0.5">
                 {user.email}
               </p>
