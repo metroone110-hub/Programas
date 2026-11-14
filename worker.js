@@ -121,6 +121,17 @@ export default {
       });
     }
 
+    // Google Search Console verification file (direct 200 OK without .html 307 redirect)
+    if (url.pathname === '/google503a88ae20d72c39.html' && request.method === 'GET') {
+      return new Response('google-site-verification: google503a88ae20d72c39.html', {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-cache, no-store, must-revalidate'
+        }
+      });
+    }
+
     // 1. Support & Student Assistance Chat Endpoint
     if ((url.pathname === '/api/support/chat' || url.pathname === '/api/gemini/chat') && request.method === 'POST') {
       const tooMany = await rateLimit(env, request, 'login');
