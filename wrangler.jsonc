@@ -34,8 +34,13 @@
     "html_handling": "auto-trailing-slash",
     "not_found_handling": "single-page-application",
     "run_worker_first": [
+      "/api/*",
       "/googlef5fb2eca8803ddec.html",
       "/google503a88ae20d72c39.html"
     ]
+  },
+  "vars": {
+    "VITE_SUPABASE_URL": "https://gtuzlggzcmfnvgiwnhhm.supabase.co",
+    "VITE_SUPABASE_ANON_KEY": "sb_publishable_jaiUFjAP6aRiGVGEhJOowQ_K5KGUJxC"
   }
 }
