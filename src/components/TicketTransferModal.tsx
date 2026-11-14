@@ -61,16 +61,17 @@ export const TicketTransferModal: React.FC<Props> = ({
       setRecipientPreview(null);
       setTransferNote('');
 
+      const currentValid = (user.savedTickets || []).filter(t => t.status === 'valid');
       if (initialTicket && initialTicket.status === 'valid') {
         setSelectedTicketId(initialTicket.id || initialTicket.ticketNumber);
-      } else if (validTickets.length > 0) {
-        setSelectedTicketId(validTickets[0].id || validTickets[0].ticketNumber);
+      } else if (currentValid.length > 0) {
+        setSelectedTicketId(currentValid[0].id || currentValid[0].ticketNumber);
       } else {
         setSelectedTicketId('');
       }
     }
     wasOpenRef.current = isOpen;
-  }, [isOpen, initialTicket, validTickets]);
+  }, [isOpen, initialTicket, user.savedTickets]);
 
   useEffect(() => {
     if (!isOpen || successInfo) return;

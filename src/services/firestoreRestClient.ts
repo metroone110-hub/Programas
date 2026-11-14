@@ -310,38 +310,174 @@ export async function fetchStudentTicketsRest(matricule: string, uid?: string): 
     } catch {}
   }
 
-  // Deduplicate by ticketNumber or id
+  // Deduplicate by ticketNumber first (preserving 'used' status & latest transfer ownership!)
   const map = new Map<string, MealTicket>();
   allTickets.forEach(t => {
-    const key = t.ticketNumber || t.id;
-    if (key) map.set(key, t);
+    const key = (t.ticketNumber || t.id || '').trim();
+    if (!key) return;
+    const prev = map.get(key);
+    if (!prev) {
+      map.set(key, t);
+    } else {
+      const isUsed = prev.status === 'used' || t.status === 'used';
+      const prevTxAt = prev.transferredAt ? Date.parse(prev.transferredAt) : 0;
+      const nextTxAt = t.transferredAt ? Date.parse(t.transferredAt) : 0;
+      const newer = nextTxAt >= prevTxAt ? t : prev;
+      const older = newer === t ? prev : t;
+      map.set(key, {
+        ...older,
+        ...newer,
+        status: isUsed ? 'used' : (newer.status || older.status || 'valid'),
+        usedTime: prev.usedTime || t.usedTime
+      });
+    }
   });
   return Array.from(map.values());
 }
 
 /**
- * Sauvegarde un ticket individuel dans Firestore via REST
+ * Récupère un document ticket exact depuis Firestore via REST (bypass cache local)
+ */
+export async function fetchTicketRest(ticketIdOrNumber: string): Promise<MealTicket | null> {
+  const clean = (ticketIdOrNumber || '').trim();
+  if (!clean) return null;
+  const url = `${BASE_URL}/tickets/${encodeURIComponent(clean)}?key=${API_KEY}`;
+  try {
+    const res = await fetch(url, { method: 'GET', cache: 'no-store' });
+    if (res.ok) {
+      const docJson = await res.json();
+      const data = fromFirestoreRestDoc(docJson);
+      if (data && (data.ticketNumber || data.id)) {
+        return data as MealTicket;
+      }
+    }
+  } catch (err) {
+    console.warn('REST fetch ticket failed:', err);
+  }
+  return null;
+}
+
+/**
+ * Vérifie si un verrou de scan immuable (ticket_scans/{ticketNumber}) existe côté serveur Firestore
+ */
+export async function fetchTicketScanLockRest(ticketNumber: string): Promise<any | null> {
+  const clean = (ticketNumber || '').trim();
+  if (!clean) return null;
+  const url = `${BASE_URL}/ticket_scans/${encodeURIComponent(clean)}?key=${API_KEY}`;
+  try {
+    const res = await fetch(url, { method: 'GET', cache: 'no-store' });
+    if (res.ok) {
+      const docJson = await res.json();
+      return fromFirestoreRestDoc(docJson);
+    }
+  } catch {}
+  return null;
+}
+
+/**
+ * Vérifie si un paiement Jeko a déjà délivré ses tickets (payment_claims/{paymentId})
+ */
+export async function fetchPaymentClaimRest(paymentId: string): Promise<any | null> {
+  const clean = (paymentId || '').trim();
+  if (!clean) return null;
+  const url = `${BASE_URL}/payment_claims/${encodeURIComponent(clean)}?key=${API_KEY}`;
+  try {
+    const res = await fetch(url, { method: 'GET', cache: 'no-store' });
+    if (res.ok) {
+      const docJson = await res.json();
+      return fromFirestoreRestDoc(docJson);
+    }
+  } catch {}
+  return null;
+}
+
+export interface AtomicRestWriteSpec {
+  collection: string;
+  docId: string;
+  data?: Record<string, any>;
+  updateMask?: string[];
+  preconditionExists?: boolean;
+  deleteDoc?: boolean;
+}
+
+/**
+ * Commit atomique serveur via Firestore REST API (:commit)
+ * Permet d'exécuter plusieurs écritures avec précondition exists: false en une seule transaction indivisible.
+ */
+export async function atomicCommitRest(writes: AtomicRestWriteSpec[]): Promise<{ ok: boolean; conflict?: boolean; error?: string }> {
+  if (!writes || writes.length === 0) return { ok: false, error: 'Aucune écriture fournie' };
+
+  const dbPath = `projects/${config.projectId}/databases/${config.firestoreDatabaseId || '(default)'}/documents`;
+  const url = `https://firestore.googleapis.com/v1/${dbPath}:commit?key=${API_KEY}`;
+
+  const formattedWrites = writes.map(w => {
+    const name = `${dbPath}/${w.collection}/${encodeURIComponent(w.docId)}`;
+    const writeObj: any = {};
+
+    if (w.deleteDoc) {
+      writeObj.delete = name;
+    } else {
+      writeObj.update = {
+        name,
+        fields: toFirestoreRestFields(w.data || {})
+      };
+      if (w.updateMask && w.updateMask.length > 0) {
+        writeObj.updateMask = { fieldPaths: w.updateMask };
+      }
+    }
+
+    if (typeof w.preconditionExists === 'boolean') {
+      writeObj.currentDocument = { exists: w.preconditionExists };
+    }
+
+    return writeObj;
+  });
+
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ writes: formattedWrites }),
+      cache: 'no-store'
+    });
+
+    if (res.ok) {
+      return { ok: true };
+    }
+
+    const errText = await res.text().catch(() => '');
+    const isConflict = res.status === 409 || res.status === 412 || errText.includes('ALREADY_EXISTS') || errText.includes('FAILED_PRECONDITION');
+    return { ok: false, conflict: isConflict, error: errText || `HTTP ${res.status}` };
+  } catch (err: any) {
+    return { ok: false, error: err?.message || 'Erreur réseau Firestore' };
+  }
+}
+
+/**
+ * Sauvegarde un ticket individuel dans Firestore via REST (met à jour ticketNumber ET legacy id si différent)
  */
 export async function saveTicketRest(ticket: MealTicket): Promise<boolean> {
   if (!ticket || (!ticket.id && !ticket.ticketNumber)) return false;
-  const docId = ticket.ticketNumber || ticket.id;
-  const url = `${BASE_URL}/tickets/${encodeURIComponent(docId)}?key=${API_KEY}`;
-
+  const keys = Array.from(new Set([ticket.ticketNumber, ticket.id].filter(Boolean) as string[]));
   const payload = {
     fields: toFirestoreRestFields(ticket)
   };
 
-  try {
-    const res = await fetch(url, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload)
-    });
-    return res.ok;
-  } catch (err) {
-    console.warn('REST save ticket failed:', err);
-    return false;
+  let anyOk = false;
+  for (const docId of keys) {
+    const url = `${BASE_URL}/tickets/${encodeURIComponent(docId)}?key=${API_KEY}`;
+    try {
+      const res = await fetch(url, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      if (res.ok) anyOk = true;
+    } catch (err) {
+      console.warn('REST save ticket failed for', docId, err);
+    }
   }
+  return anyOk;
 }
 
 /**

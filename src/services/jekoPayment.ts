@@ -122,10 +122,16 @@ export function generateCrouReference(baseOrderId?: string, attempt: number = 1)
   return `CROUK-${ts}-${rand}`;
 }
 
+function isLocalDevPreviewHost(): boolean {
+  if (typeof window === 'undefined') return false;
+  const host = window.location.hostname.toLowerCase();
+  return host === 'localhost' || host === '127.0.0.1' || host.endsWith('.run.app');
+}
+
 /**
- * Creates direct payment request using the official Jeko Partner API specification
- * Dispatches to /api/jeko/payment_requests (Vite dev proxy or Express production server)
- * or falls back directly to api.jeko.africa.
+ * Creates direct payment request using the official Jeko Partner API specification.
+ * In production (.workers.dev), always goes through /api/jeko/payment_requests so Cloudflare
+ * Turnstile & Rate Limiting cannot be bypassed.
  */
 export async function createDirectPayment(
   orderId: string,
@@ -162,8 +168,10 @@ export async function createDirectPayment(
     }
   };
 
-  // 1. Try backend proxy first (verifies Cloudflare Turnstile + handles CORS in production)
+  // 1. Try backend proxy first (verifies Cloudflare Turnstile + Rate Limiting + handles CORS)
   let proxyRejectedError: Error | null = null;
+  let proxyAvailable = false;
+
   try {
     const proxyRes = await fetch('/api/jeko/payment_requests', {
       method: 'POST',
@@ -176,23 +184,22 @@ export async function createDirectPayment(
     });
 
     if (proxyRes.ok) {
+      proxyAvailable = true;
       const data = await proxyRes.json();
       if (data && (data.redirectUrl || data.id)) {
         return data as JekoPaymentRequestResponse;
       }
-    } else {
+    } else if (proxyRes.status !== 404) {
+      proxyAvailable = true;
       const errJson = await proxyRes.json().catch(() => null);
       console.warn('Proxy response status:', proxyRes.status, errJson);
-      if (
-        proxyRes.status === 400 ||
-        proxyRes.status === 403 ||
-        proxyRes.status === 429 ||
-        (errJson && errJson.turnstileError)
-      ) {
-        proxyRejectedError = new Error(
-          errJson?.message || 'Vérification de sécurité Turnstile refusée. Veuillez réessayer.'
-        );
-      }
+      proxyRejectedError = new Error(
+        errJson?.message ||
+          errJson?.errors?.[0]?.message ||
+          (proxyRes.status === 429
+            ? 'Trop de tentatives de paiement. Veuillez patienter quelques instants.'
+            : 'Vérification de sécurité Turnstile refusée. Veuillez réessayer.')
+      );
     }
   } catch (err) {
     console.warn('Local proxy attempt note:', err);
@@ -202,7 +209,12 @@ export async function createDirectPayment(
     throw proxyRejectedError;
   }
 
-  // 2. Direct call to Jeko Partner API with real keys
+  // Never allow client-side direct fallback in production when backend proxy exists
+  if (proxyAvailable || !isLocalDevPreviewHost()) {
+    throw new Error('Impossible de joindre le serveur de paiement sécurisé. Vérifiez votre connexion et réessayez.');
+  }
+
+  // 2. Local dev fallback ONLY (Vite dev without Worker proxy)
   try {
     const response = await fetch(JEKO_CONFIG.partnerApiEndpoint, {
       method: 'POST',
@@ -222,8 +234,7 @@ export async function createDirectPayment(
     const errJson = await response.json().catch(() => null);
     const errMsg = errJson?.message || errJson?.errors?.[0]?.message || `Erreur Jeko (${response.status})`;
 
-    // Reference already consumed retry handling (up to 3 attempts with fresh reference)
-    if (attempt < 3 && errMsg.includes('reference')) {
+    if (attempt < 3 && errMsg.includes('reference') && !turnstileToken) {
       console.warn(`Jeko payment request retry attempt ${attempt + 1} with fresh reference...`);
       return createDirectPayment(orderId, amountFCFA, methodName, payerPhone, attempt + 1);
     }
@@ -243,20 +254,33 @@ export async function checkPaymentStatus(
 ): Promise<'success' | 'pending' | 'failed' | 'error'> {
   if (!paymentRequestIdOrReference) return 'error';
 
+  const isConfirmedPaid = (data: any): boolean => {
+    if (!data || typeof data !== 'object') return false;
+    const topStatus = String(data.status || '').toLowerCase();
+    const txStatus = String(data.transaction?.status || '').toLowerCase();
+    return (
+      topStatus === 'success' ||
+      topStatus === 'paid' ||
+      txStatus === 'success' ||
+      txStatus === 'paid'
+    );
+  };
+
   // 1. Try local proxy first
   try {
     const proxyRes = await fetch(`/api/jeko/payment_requests/${encodeURIComponent(paymentRequestIdOrReference)}`, {
       headers: {
         'X-API-KEY': JEKO_CONFIG.apiKey,
         'X-API-KEY-ID': JEKO_CONFIG.apiKeyId
-      }
+      },
+      cache: 'no-store'
     });
     if (proxyRes.ok) {
       const data = await proxyRes.json();
-      if (data.status === 'success' || data.status === 'paid') return 'success';
-      if (data.status === 'pending') return 'pending';
-      if (data.status === 'failed') return 'failed';
-      return 'pending';
+      if (isConfirmedPaid(data)) return 'success';
+      const st = String(data?.status || '').toLowerCase();
+      if (st === 'failed' || st === 'cancelled' || st === 'canceled' || st === 'expired') return 'failed';
+      if (st === 'pending' || st === 'created' || st === 'processing') return 'pending';
     }
   } catch {
     // Proceed to direct call
@@ -271,19 +295,25 @@ export async function checkPaymentStatus(
         headers: {
           'X-API-KEY': JEKO_CONFIG.apiKey,
           'X-API-KEY-ID': JEKO_CONFIG.apiKeyId
-        }
+        },
+        cache: 'no-store'
       }
     );
 
     if (response.ok) {
       const data: JekoPaymentRequestResponse = await response.json();
-      if (data.status === 'success' || data.status === 'paid') return 'success';
-      if (data.status === 'pending') return 'pending';
-      if (data.status === 'failed') return 'failed';
+      if (isConfirmedPaid(data)) return 'success';
+      const st = String(data?.status || '').toLowerCase();
+      if (st === 'failed' || st === 'cancelled' || st === 'canceled' || st === 'expired') return 'failed';
       return 'pending';
+    }
+
+    if (response.status === 404 || response.status >= 400) {
+      return 'error';
     }
   } catch (err) {
     console.warn('checkPaymentStatus direct error:', err);
+    return 'error';
   }
 
   return 'pending';
@@ -361,9 +391,11 @@ export async function initiateJekoPayment(
 }
 
 export interface PendingPaymentData {
+  transactionId?: string;
   reference: string;
   orderId: string;
   amount: number;
+  studentMatricule?: string;
   items?: Array<{
     dishId: string;
     dishName: string;

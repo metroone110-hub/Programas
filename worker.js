@@ -2,11 +2,13 @@
  * Cloudflare Worker for CROU Resto U (UPGC Korhogo)
  * Handles:
  * - Rate Limiting (coarseLimit & rateLimit with Durable Objects)
+ * - Cloudflare Turnstile verification on /api/jeko/payment_requests
  * - Support & Assistance Endpoints (/api/support/chat & /api/gemini/chat)
  * - Optical Ticket Verification (/api/gemini/scan-ticket)
  * - Jeko Partner API Payment Requests (/api/jeko/payment_requests)
  * - Jeko Partner API Status Verification (/api/jeko/payment_requests/:id)
  * - Jeko Webhooks (/api/webhook/jeko)
+ * - Dishes Proxy (/api/dishes)
  * - SPA Static Assets
  */
 
@@ -16,8 +18,11 @@ export { RateLimiter };
 
 const DEFAULT_JEKO_API_KEY = 'jeko_76053a559816e40d1db0edcf7976413a7aed85fdcc27cc6aadc0f0de9a9a85ec';
 const DEFAULT_JEKO_KEY_ID = '32d9d6ef-d182-47bc-82ba-9c92c41510f3';
-const DEFAULT_JEKO_STORE_ID = '32d9d6ef-d182-47bc-82ba-9c92c41510f3';
-const DEFAULT_TURNSTILE_HOSTNAMES = ['programas-upgc.metroone110.workers.dev'];
+const DEFAULT_JEKO_STORE_ID = '895f3110-845b-4d11-a291-f28dc954c0cd';
+const DEFAULT_TURNSTILE_HOSTNAMES = [
+  'programas-upgc.metroone110.workers.dev',
+  'programas.metroone110.workers.dev'
+];
 
 async function verifyTurnstileToken(token, request, env, expectedAction = 'recharge') {
   const secret = env && (env.TURNSTILE_SECRET_KEY || env.TURNSTILE_SECRET);
@@ -116,7 +121,7 @@ export default {
       });
     }
 
-    // 1. Support & Student Assistance Chat Endpoint (Direct human counseling)
+    // 1. Support & Student Assistance Chat Endpoint
     if ((url.pathname === '/api/support/chat' || url.pathname === '/api/gemini/chat') && request.method === 'POST') {
       const tooMany = await rateLimit(env, request, 'login');
       if (tooMany) return tooMany;
@@ -157,7 +162,7 @@ export default {
                 contents,
                 systemInstruction: {
                   parts: [{
-                    text: `Tu es M. Kouassi, conseiller officiel et humain du Service Restauration du CROU de Korhogo (UPGC). Tu réponds aux étudiants comme un conseiller chaleureux, bienveillant, poli, compréhensif et professionnel d'Afrique de l'Ouest (Côte d'Ivoire). Ne dis JAMAIS que tu es une intelligence artificielle, un modèle de langue ou un robot. Le ticket repas est subventionné à 200 FCFA (+10 FCFA Wave = 210 FCFA). Horaires du réfectoire : déjeuner 11h30-14h30, dîner 18h30-21h00. Aide les étudiants avec clarté et gentillesse.`
+                    text: `Tu es M. Kouassi, conseiller officiel et humain du Service Restauration du CROU de Korhogo (UPGC). Tu réponds aux étudiants comme un conseiller chaleureux, bienveillant, poli, compréhensif et professionnel d'Afrique de l'Ouest (Côte d'Ivoire). Ne dis JAMAIS que tu es une intelligence artificielle, un modèle de langue ou un robot. Le ticket repas est subventionné à 200 FCFA (+10 FCFA frais = 210 FCFA). Horaires du réfectoire : déjeuner 11h30-14h30, dîner 18h30-21h00. Aide les étudiants avec clarté et gentillesse.`
                   }]
                 }
               })
@@ -252,7 +257,7 @@ export default {
       }
     }
 
-    // 3. Jeko Partner API Payment Request Proxy
+    // 3. Jeko Partner API Payment Request Proxy (avec Cloudflare Turnstile)
     if (url.pathname === '/api/jeko/payment_requests') {
       if (request.method === 'POST') {
         const tooMany = await rateLimit(env, request, 'purchase');
@@ -277,6 +282,7 @@ export default {
               }
             });
           }
+
           const apiKey = (env && env.JEKO_API_KEY) || DEFAULT_JEKO_API_KEY;
           const apiKeyId = (env && env.JEKO_API_KEY_ID) || DEFAULT_JEKO_KEY_ID;
           const storeId = clientBody.storeId || (env && env.JEKO_STORE_ID) || DEFAULT_JEKO_STORE_ID;
@@ -374,21 +380,21 @@ export default {
         try {
           const body = await request.json();
           console.log('[Jeko Webhook Event Received]:', JSON.stringify(body));
-          return new Response(JSON.stringify({ 
-            status: 'success', 
+          return new Response(JSON.stringify({
+            status: 'success',
             message: 'Webhook received successfully',
             timestamp: new Date().toISOString()
           }), {
             status: 200,
-            headers: { 
-              'Content-Type': 'application/json', 
+            headers: {
+              'Content-Type': 'application/json',
               'Access-Control-Allow-Origin': '*'
             }
           });
         } catch (err) {
-          return new Response(JSON.stringify({ 
-            status: 'error', 
-            message: 'Invalid JSON payload' 
+          return new Response(JSON.stringify({
+            status: 'error',
+            message: 'Invalid JSON payload'
           }), {
             status: 400,
             headers: { 'Content-Type': 'application/json' }

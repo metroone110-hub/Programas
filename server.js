@@ -25,6 +25,7 @@ async function verifyServerTurnstile(token, req, expectedAction = 'recharge') {
       message: 'Vérification de sécurité Turnstile requise avant le paiement.'
     };
   }
+
   const forwarded = req.headers['x-forwarded-for'];
   const remoteIp =
     req.headers['cf-connecting-ip'] ||
@@ -63,7 +64,7 @@ async function verifyServerTurnstile(token, req, expectedAction = 'recharge') {
     }
     const allowedHostnames = (
       process.env.TURNSTILE_HOSTNAMES ||
-      'programas-upgc.metroone110.workers.dev,localhost,127.0.0.1'
+      'programas-upgc.metroone110.workers.dev,programas.metroone110.workers.dev,localhost,127.0.0.1'
     )
       .split(',')
       .map((h) => h.trim())
@@ -162,6 +163,7 @@ const server = http.createServer(async (req, res) => {
           }));
           return;
         }
+
         const partnerPayload = {
           storeId: clientBody.storeId || process.env.JEKO_STORE_ID || '895f3110-845b-4d11-a291-f28dc954c0cd',
           amountCents: clientBody.amountCents || (clientBody.amount ? clientBody.amount * 100 : 20000),
@@ -275,7 +277,6 @@ const server = http.createServer(async (req, res) => {
     });
     return;
   }
-
 
   // Dishes Cloud Sync Endpoints (/api/dishes)
   if (safeUrl === '/api/dishes' || safeUrl.startsWith('/api/dishes/')) {

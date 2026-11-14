@@ -1,8 +1,53 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    match /{document=**} {
+    // Verrou anti-double scan immuable (1 seul passage possible par numéro de ticket)
+    match /ticket_scans/{ticketId} {
+      allow read: if true;
+      allow create: if request.resource.data.keys().hasAll(['ticketNumber', 'scannedAt', 'studentMatricule'])
+        && request.resource.data.ticketNumber is string
+        && request.resource.data.ticketNumber.size() >= 6
+        && request.resource.data.ticketNumber.size() <= 128;
+      allow update, delete: if false;
+    }
+
+    // Verrou anti-double émission / paiement Jeko vérifié (1 seule délivrance par transaction)
+    match /payment_claims/{claimId} {
+      allow read: if true;
+      allow create: if request.resource.data.keys().hasAll(['paymentId', 'reference', 'studentMatricule', 'amount', 'claimedAt'])
+        && request.resource.data.paymentId is string
+        && request.resource.data.paymentId.size() >= 3
+        && request.resource.data.amount is number
+        && request.resource.data.amount >= 200;
+      allow update, delete: if false;
+    }
+
+    match /students/{studentId} {
       allow read, write: if true;
+    }
+
+    match /tickets/{ticketId} {
+      allow read, write: if true;
+    }
+
+    match /crou_dishes/{dishId} {
+      allow read, write: if true;
+    }
+
+    match /daily_ledgers/{ledgerId} {
+      allow read, write: if true;
+    }
+
+    match /daily_archives/{archiveId} {
+      allow read, write: if true;
+    }
+
+    match /fraud_logs/{logId} {
+      allow read, write: if true;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
     }
   }
 }

@@ -74,31 +74,11 @@ export const JekoWavePaymentModal: React.FC<Props> = ({
     setIsProcessing(true);
 
     try {
-      // Simulate secure Jeko / Wave USSD prompt verification
-      await new Promise(resolve => setTimeout(resolve, 1200));
-
-      // Batch purchase & save in Firestore & LocalStorage
-      const res = await purchaseTicketsBatch(user, items);
-      
-      setIsCompleted(true);
-
-      try {
-        confetti({
-          particleCount: 90,
-          spread: 70,
-          origin: { y: 0.6 }
-        });
-      } catch {
-        // Ignore
-      }
-
-      setTimeout(() => {
-        onSuccess(res.updatedUser, res.generatedTickets);
-        onClose();
-      }, 1500);
-
+      throw new Error(
+        'Ce module de paiement obsolète est désactivé. Utilisez le guichet Jeko officiel pour générer vos tickets après paiement.'
+      );
     } catch (err: any) {
-      setErrorMessage(err.message || 'Le paiement n\'a pas pu aboutir. Veuillez réessayer.');
+      setErrorMessage(err.message || 'Le paiement n\'a pas pu aboutir.');
       setIsProcessing(false);
     }
   };

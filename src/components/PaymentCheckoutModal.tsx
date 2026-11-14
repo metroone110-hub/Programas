@@ -14,8 +14,7 @@ import {
 import { AnimatePresence, motion } from 'framer-motion';
 import confetti from 'canvas-confetti';
 import { UserProfile, MealTicket } from '../types';
-import { updateUserBalance, purchaseTicketsBatch, getLocalUserProfile } from '../services/studentAuth';
-import { recordTicketsSaleInLedger } from '../services/dailyLedger';
+import { claimPaymentAndIssueTickets, syncStudentTicketsWithFirestore, getLocalUserProfile } from '../services/studentAuth';
 import { recordRecharge } from '../utils/analytics';
 import {
   initiateJekoPayment,
@@ -90,10 +89,19 @@ export const PaymentCheckoutModal: React.FC<Props> = ({
   const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
   const [turnstileResetSignal, setTurnstileResetSignal] = useState<number>(0);
   const stopPollingRef = useRef<(() => void) | null>(null);
+  const isConfirmingRef = useRef<boolean>(false);
+
+  const isLocalDevHost =
+    typeof window !== 'undefined' &&
+    (window.location.hostname === 'localhost' ||
+      window.location.hostname === '127.0.0.1' ||
+      window.location.hostname.endsWith('.run.app'));
 
   // Synchronize initial payment method chosen on Home screen
   useEffect(() => {
     if (!isOpen) return;
+    isConfirmingRef.current = false;
+    setConfirmedTickets([]);
     setTurnstileToken(null);
     setTurnstileResetSignal((s) => s + 1);
     if (initialPaymentMethod === 'wave') {
@@ -145,7 +153,10 @@ export const PaymentCheckoutModal: React.FC<Props> = ({
     }
   };
 
-  const handlePaymentConfirmed = async () => {
+  const handlePaymentConfirmed = async (confirmedPaymentId?: string, confirmedReference?: string) => {
+    if (isConfirmingRef.current) return;
+    isConfirmingRef.current = true;
+
     if (stopPollingRef.current) {
       stopPollingRef.current();
       stopPollingRef.current = null;
@@ -153,22 +164,41 @@ export const PaymentCheckoutModal: React.FC<Props> = ({
 
     try {
       const currentUser = getLocalUserProfile() || user;
+      const claimRes = await claimPaymentAndIssueTickets({
+        paymentId: confirmedPaymentId || activePaymentRequest?.id,
+        reference: confirmedReference || activePaymentRequest?.reference || '',
+        expectedAmount: currentFinalAmount,
+        student: currentUser,
+        items: isDirectTicketPurchase && items && items.length > 0 ? items : undefined
+      });
 
-      if (isDirectTicketPurchase && items && items.length > 0) {
-        const res = await purchaseTicketsBatch(currentUser, items);
-        await recordTicketsSaleInLedger(res.generatedTickets.length, 200);
+      if (claimRes.alreadyClaimed) {
         clearPendingPayment();
-        setConfirmedTickets(res.generatedTickets);
+        const synced = await syncStudentTicketsWithFirestore(currentUser).catch(() => currentUser);
         setFlowState('success');
-        onSuccess(res.updatedUser, res.generatedTickets);
-      } else {
-        const newBalance = currentUser.balance + currentFinalAmount;
-        const updated = await updateUserBalance(currentUser, newBalance);
-        recordRecharge(currentFinalAmount);
-        clearPendingPayment();
-        setFlowState('success');
-        onSuccess(updated);
+        onSuccess(synced || currentUser);
+        return;
       }
+
+      if (!claimRes.success || !claimRes.updatedUser) {
+        isConfirmingRef.current = false;
+        setErrorMessage(
+          claimRes.error ||
+            "Le paiement n'est pas encore confirmé. Aucun ticket généré tant que le règlement n'est pas effectué."
+        );
+        return;
+      }
+
+      clearPendingPayment();
+
+      if (claimRes.generatedTickets && claimRes.generatedTickets.length > 0) {
+        setConfirmedTickets(claimRes.generatedTickets);
+      } else {
+        recordRecharge(currentFinalAmount);
+      }
+
+      setFlowState('success');
+      onSuccess(claimRes.updatedUser, claimRes.generatedTickets);
 
       triggerHaptic('success');
       try {
@@ -181,9 +211,10 @@ export const PaymentCheckoutModal: React.FC<Props> = ({
         // Ignore confetti failures
       }
     } catch (err: any) {
+      isConfirmingRef.current = false;
       console.error('Error completing purchase after payment:', err);
       setErrorMessage(
-        "Le paiement a été reçu mais une erreur est survenue lors de l'enregistrement de vos tickets. Contactez le CROU avec votre référence."
+        "Le paiement n'a pas pu être confirmé pour le moment. Aucun ticket n'a été généré."
       );
     }
   };
@@ -208,12 +239,6 @@ export const PaymentCheckoutModal: React.FC<Props> = ({
       return;
     }
 
-    if (!turnstileToken) {
-      setErrorMessage('Veuillez valider la vérification de sécurité Cloudflare Turnstile avant de payer.');
-      return;
-    }
-
-    const activeToken = turnstileToken;
     triggerHaptic('medium');
     setIsLoading(true);
     setFlowState('processing');
@@ -226,6 +251,13 @@ export const PaymentCheckoutModal: React.FC<Props> = ({
       const t1 = setTimeout(() => setProcessingStep(2), 650);
       const t2 = setTimeout(() => setProcessingStep(3), 1300);
 
+      if (!isLocalDevHost && !turnstileToken) {
+        setFlowState('form');
+        setIsLoading(false);
+        setErrorMessage('Veuillez patienter la validation Cloudflare Turnstile avant de payer.');
+        return;
+      }
+
       const [result] = await Promise.all([
         initiateJekoPayment({
           amount: currentFinalAmount,
@@ -234,7 +266,7 @@ export const PaymentCheckoutModal: React.FC<Props> = ({
           studentPhone: cleanPhone || undefined,
           paymentMethod: jekoMethod,
           customReference,
-          turnstileToken: activeToken
+          turnstileToken: turnstileToken || undefined
         }),
         new Promise(resolve => setTimeout(resolve, 1800))
       ]);
@@ -247,9 +279,11 @@ export const PaymentCheckoutModal: React.FC<Props> = ({
       }
 
       savePendingPayment({
+        transactionId: result.transactionId,
         reference: result.reference,
         orderId: customReference,
         amount: currentFinalAmount,
+        studentMatricule: user.matricule || user.uid,
         items,
         paymentMethod: jekoMethod,
         timestamp: Date.now()
@@ -270,7 +304,7 @@ export const PaymentCheckoutModal: React.FC<Props> = ({
           result.transactionId,
           (status) => {
             if (status === 'success') {
-              handlePaymentConfirmed();
+              handlePaymentConfirmed(result.transactionId, result.reference);
             } else if (status === 'failed') {
               setErrorMessage('La transaction a été refusée ou a échoué sur Jeko. Vous pouvez réessayer.');
             }
@@ -302,12 +336,12 @@ export const PaymentCheckoutModal: React.FC<Props> = ({
     try {
       const status = await checkPaymentStatus(activePaymentRequest.id);
       if (status === 'success') {
-        await handlePaymentConfirmed();
+        await handlePaymentConfirmed(activePaymentRequest.id, activePaymentRequest.reference);
       } else if (status === 'failed') {
-        setErrorMessage("Le paiement n'a pas été validé ou a été annulé.");
+        setErrorMessage("Le paiement n'a pas été validé ou a été annulé. Aucun ticket généré.");
       } else {
         setErrorMessage(
-          'Le paiement est toujours en attente sur Jeko. Si vous venez de valider, patientez quelques secondes et revérifiez.'
+          'Le paiement est toujours en attente sur Jeko. Tant que le paiement n’est pas effectué, aucun ticket ne peut être généré.'
         );
       }
     } catch {
@@ -322,6 +356,7 @@ export const PaymentCheckoutModal: React.FC<Props> = ({
       stopPollingRef.current();
       stopPollingRef.current = null;
     }
+    isConfirmingRef.current = false;
     setFlowState('form');
     setActivePaymentRequest(null);
     setErrorMessage(null);
@@ -599,7 +634,7 @@ export const PaymentCheckoutModal: React.FC<Props> = ({
                   {/* Primary 56px CTA */}
                   <button
                     type="submit"
-                    disabled={isLoading || !termsAccepted || !turnstileToken}
+                    disabled={isLoading || !termsAccepted || (!isLocalDevHost && !turnstileToken)}
                     data-loading={isLoading ? 'true' : undefined}
                     className="ios-btn-spring w-full min-h-[56px] px-6 bg-[#ea580c] hover:bg-[#d94d07] text-white font-bold text-[17px] rounded-[20px] shadow-lg shadow-orange-600/25 flex items-center justify-center gap-2 disabled:opacity-50"
                   >

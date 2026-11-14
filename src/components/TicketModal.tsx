@@ -31,26 +31,28 @@ export const TicketModal: React.FC<Props> = ({
             className="fixed inset-0 bg-black/85 backdrop-blur-md"
           />
 
-          <button
-            type="button"
-            onClick={() => {
-              triggerHaptic('light');
-              onClose();
-            }}
-            aria-label="Fermer le ticket"
-            className="ios-btn-spring fixed top-[max(1rem,env(safe-area-inset-top))] right-4 z-[60] px-4 min-h-[44px] rounded-full bg-zinc-900/90 text-white flex items-center gap-1.5 border border-white/25 shadow-2xl text-[14px] font-bold"
-          >
-            <span>Fermer</span>
-            <X className="w-4 h-4" />
-          </button>
-
           <motion.div
             initial={{ y: 40, opacity: 0, scale: 0.96 }}
             animate={{ y: 0, opacity: 1, scale: 1 }}
             exit={{ y: 40, opacity: 0, scale: 0.96 }}
             transition={{ type: 'spring', damping: 28, stiffness: 320 }}
-            className="relative z-10 w-full max-w-md my-auto pt-12 pb-6"
+            className="relative z-10 w-full max-w-md my-auto pt-[max(0.75rem,env(safe-area-inset-top))] pb-6"
           >
+            <div className="flex justify-end mb-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic('light');
+                  onClose();
+                }}
+                aria-label="Fermer le ticket"
+                className="ios-btn-spring px-4 min-h-[42px] rounded-full bg-zinc-900/90 text-white flex items-center gap-1.5 border border-white/25 shadow-xl text-[14px] font-bold"
+              >
+                <span>Fermer</span>
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
             <TicketVisual
               ticket={ticket}
               onMarkAsUsed={onMarkAsUsed}

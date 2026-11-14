@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Utensils,
   Search,
@@ -22,12 +22,17 @@ import {
   getLocalUserProfile,
   saveLocalUserProfile,
   logoutUser,
-  purchaseTicketsBatch,
+  claimPaymentAndIssueTickets,
   syncStudentTicketsWithFirestore,
   subscribeToStudentProfile,
   hydrateOrCreateProfileForSupabaseUser
 } from './services/studentAuth';
-import { supabase, updateSupabasePassword, HAD_AUTH_REDIRECT_ON_LOAD, HAD_RECOVERY_REDIRECT_ON_LOAD } from './services/supabaseClient';
+import {
+  supabase,
+  updateSupabasePassword,
+  HAD_AUTH_REDIRECT_ON_LOAD,
+  HAD_RECOVERY_REDIRECT_ON_LOAD
+} from './services/supabaseClient';
 import { recordTicketsSaleInLedger } from './services/dailyLedger';
 import { Navbar } from './components/Navbar';
 import { DishCard } from './components/DishCard';
@@ -112,6 +117,7 @@ export const App: React.FC = () => {
   const [recoverySaving, setRecoverySaving] = useState<boolean>(false);
   const [recoveryError, setRecoveryError] = useState<string | null>(null);
   const [activeBottomTab, setActiveBottomTab] = useState<BottomTabId>('home');
+  const recoveringPendingRef = useRef<boolean>(false);
 
   const showToast = (msg: string) => {
     setToastMsg(msg);
@@ -257,7 +263,68 @@ export const App: React.FC = () => {
     };
   }, []);
 
-    // Jeko callback return handler
+  // Récupération automatique au redémarrage (si l'utilisateur a payé puis fermé/balayé l'app avant la fin de la validation)
+  useEffect(() => {
+    if (!user || recoveringPendingRef.current) return;
+    const pending = getPendingPayment();
+    if (!pending) return;
+    if (Date.now() - (pending.timestamp || 0) > 24 * 60 * 60 * 1000) {
+      clearPendingPayment();
+      return;
+    }
+
+    const norm = (m?: string) => (m || '').trim().replace(/^0+/, '').toUpperCase();
+    const currentMat = norm(user.matricule || user.uid);
+    if (pending.studentMatricule && currentMat && norm(pending.studentMatricule) !== currentMat) {
+      return;
+    }
+
+    const verificationId = pending.transactionId || pending.reference;
+    if (!verificationId) return;
+
+    recoveringPendingRef.current = true;
+    (async () => {
+      try {
+        let status = await checkPaymentStatus(verificationId);
+        if (status === 'error' && pending.reference && pending.reference !== verificationId) {
+          status = await checkPaymentStatus(pending.reference);
+        }
+
+        if (status === 'success') {
+          const currentUser = getLocalUserProfile() || user;
+          const claimRes = await claimPaymentAndIssueTickets({
+            paymentId: verificationId,
+            reference: pending.reference || verificationId,
+            expectedAmount: pending.amount || 200,
+            student: currentUser,
+            items: pending.items
+          });
+
+          if (claimRes.alreadyClaimed) {
+            clearPendingPayment();
+            const synced = await syncStudentTicketsWithFirestore(currentUser).catch(() => currentUser);
+            if (synced) setUser(synced);
+          } else if (claimRes.success && claimRes.updatedUser) {
+            if (claimRes.generatedTickets && claimRes.generatedTickets.length > 0) {
+              await recordTicketsSaleInLedger(claimRes.generatedTickets.length, 200);
+            }
+            setUser(claimRes.updatedUser);
+            clearPendingPayment();
+            showToast('Paiement confirmé ! Vos tickets ont été restaurés.');
+            setActiveBottomTab('tickets');
+          }
+        } else if (status === 'failed') {
+          clearPendingPayment();
+        }
+      } catch (err) {
+        console.warn('Pending payment auto-recovery notice:', err);
+      } finally {
+        recoveringPendingRef.current = false;
+      }
+    })();
+  }, [user?.matricule]);
+
+  // Jeko callback return handler (STRICT : zéro ticket généré sans paiement confirmé 'success')
   useEffect(() => {
     const searchParams = new URLSearchParams(window.location.search);
     const reference = searchParams.get('reference') || searchParams.get('order');
@@ -274,30 +341,60 @@ export const App: React.FC = () => {
 
     if (reference && (isSuccess || isError)) {
       if (isSuccess) {
-        checkPaymentStatus(reference).then(async (status) => {
-          if (status === 'success' || status === 'pending') {
-            const pending = getPendingPayment();
+        const pending = getPendingPayment();
+        const verificationId = pending?.transactionId || reference;
+
+        checkPaymentStatus(verificationId).then(async (status) => {
+          if (status === 'success') {
             const currentUser = getLocalUserProfile() || user;
-            if (pending && pending.items && pending.items.length > 0 && currentUser) {
+            if (pending && currentUser) {
               try {
-                const res = await purchaseTicketsBatch(currentUser, pending.items);
-                await recordTicketsSaleInLedger(res.generatedTickets.length, 200);
-                setUser(res.updatedUser);
+                const claimRes = await claimPaymentAndIssueTickets({
+                  paymentId: verificationId,
+                  reference: pending.reference || reference,
+                  expectedAmount: pending.amount || 200,
+                  student: currentUser,
+                  items: pending.items
+                });
+
+                if (claimRes.alreadyClaimed) {
+                  clearPendingPayment();
+                  const synced = await syncStudentTicketsWithFirestore(currentUser).catch(() => currentUser);
+                  if (synced) setUser(synced);
+                  showToast('Paiement déjà confirmé ! Vos tickets sont synchronisés.');
+                  setActiveBottomTab('tickets');
+                  return;
+                }
+
+                if (claimRes.success && claimRes.updatedUser) {
+                  if (claimRes.generatedTickets && claimRes.generatedTickets.length > 0) {
+                    await recordTicketsSaleInLedger(claimRes.generatedTickets.length, 200);
+                  }
+                  setUser(claimRes.updatedUser);
+                  clearPendingPayment();
+                  showToast('Paiement Jeko confirmé ! Vos tickets sont prêts.');
+                  setActiveBottomTab('tickets');
+                  try {
+                    confetti({ particleCount: 80, spread: 60, origin: { y: 0.6 } });
+                  } catch {}
+                } else {
+                  showToast(claimRes.error || 'Paiement non confirmé. Aucun ticket généré.');
+                }
               } catch (err) {
                 console.error('Failed to issue tickets on payment return:', err);
+                showToast('Erreur de confirmation serveur. Aucun ticket généré.');
               }
             }
+          } else if (status === 'failed') {
             clearPendingPayment();
-            showToast('Paiement Jeko confirmé ! Vos tickets sont prêts.');
-            setActiveBottomTab('tickets');
-            try {
-              confetti({ particleCount: 80, spread: 60, origin: { y: 0.6 } });
-            } catch {}
+            showToast('Paiement refusé ou annulé sur Jeko. Aucun ticket généré.');
+          } else {
+            showToast("Paiement non confirmé. Tant que le paiement n'est pas effectué, aucun ticket n'est généré.");
           }
         });
       } else if (isError) {
         clearPendingPayment();
-        showToast('Le paiement a été interrompu ou refusé sur Jeko.');
+        showToast('Le paiement a été interrompu ou refusé sur Jeko. Aucun ticket généré.');
       }
 
       const cleanPath = window.location.pathname.replace(/\/payment\/(success|error)/, '') || '/';
@@ -625,7 +722,7 @@ export const App: React.FC = () => {
               <div className="ios-card w-full max-w-md p-6 space-y-4 shadow-2xl">
                 <h2 className="text-[20px] font-extrabold">Nouveau mot de passe (Supabase)</h2>
                 <p className="text-[14px] text-[var(--ios-fg-secondary)]">
-                  Choisissez un nouveau mot de passe d’au moins 6 caractères pour votre compte.
+                  Choisissez un nouveau mot de passe d'au moins 6 caractères pour votre compte.
                 </p>
                 {recoveryError && (
                   <p className="text-[13px] text-red-500 font-semibold">{recoveryError}</p>

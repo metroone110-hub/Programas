@@ -1,6 +1,7 @@
-import { doc, getDoc, setDoc, updateDoc, collection, getDocs, query, where, orderBy, limit, onSnapshot, runTransaction } from 'firebase/firestore';
+import { doc, getDoc, getDocFromServer, setDoc, updateDoc, collection, getDocs, query, where, orderBy, limit, onSnapshot, runTransaction } from 'firebase/firestore';
 import { db } from './firebase';
 import { UserProfile, MealTicket } from '../types';
+import { checkPaymentStatus } from './jekoPayment';
 import type { User as SupabaseUser } from '@supabase/supabase-js';
 import {
   syncSupabaseSignUp,
@@ -15,6 +16,10 @@ import {
   patchStudentFieldsRest,
   fetchStudentTicketsRest, 
   saveTicketRest,
+  fetchTicketRest,
+  fetchTicketScanLockRest,
+  fetchPaymentClaimRest,
+  atomicCommitRest,
   saveFraudLogRest,
   fetchFraudLogsRest
 } from './firestoreRestClient';
@@ -22,6 +27,7 @@ import {
 const STORAGE_KEY = 'crou_user_profile';
 const REGISTRY_STORAGE_KEY = 'crou_all_registered_students';
 const FRAUD_LOGS_STORAGE_KEY = 'crou_fraud_audit_logs';
+const TRANSFERRED_OUT_STORAGE_KEY = 'crou_transferred_out_map';
 
 export interface FraudAuditLog {
   id: string;
@@ -91,7 +97,7 @@ export function sanitizeMatriculeId(matricule: string): string {
 /**
  * Déduplication stricte des tickets en liant à la fois ticketNumber ET id
  * pour qu'un même ticket ne puisse JAMAIS apparaître en double même s'il a été indexé par ses deux clés.
- * Préserve toujours de manière irrévocable le statut 'used'.
+ * Préserve toujours de manière irrévocable le statut 'used' et l'appartenance la plus récente.
  */
 export function deduplicateTickets(tickets: MealTicket[]): MealTicket[] {
   const canonicalMap = new Map<string, MealTicket>();
@@ -115,10 +121,14 @@ export function deduplicateTickets(tickets: MealTicket[]): MealTicket[] {
       canonicalMap.set(canonicalKey, t);
     } else {
       const isUsed = prev.status === 'used' || t.status === 'used';
+      const prevTxAt = prev.transferredAt ? Date.parse(prev.transferredAt) : 0;
+      const nextTxAt = t.transferredAt ? Date.parse(t.transferredAt) : 0;
+      const newer = nextTxAt >= prevTxAt ? t : prev;
+      const older = newer === t ? prev : t;
       canonicalMap.set(canonicalKey, {
-        ...prev,
-        ...t,
-        status: isUsed ? 'used' : (t.status || prev.status || 'valid'),
+        ...older,
+        ...newer,
+        status: isUsed ? 'used' : (newer.status || older.status || 'valid'),
         usedTime: prev.usedTime || t.usedTime
       });
     }
@@ -127,17 +137,74 @@ export function deduplicateTickets(tickets: MealTicket[]): MealTicket[] {
   return Array.from(canonicalMap.values());
 }
 
-// Registre temporaire en mémoire des tickets transférés hors de ce compte pour empêcher toute réinjection par cache
-const recentlyTransferredOutKeys = new Set<string>();
+// Registre PERSISTANT (mémoire + localStorage) des tickets transférés hors d'un matricule
+// Empêche toute réinjection même après rechargement de l'app ou sync tardive
+const transferredOutMemory = new Map<string, number>();
 
-function markTicketTransferredOut(ticket: MealTicket) {
-  if (ticket.ticketNumber) recentlyTransferredOutKeys.add(ticket.ticketNumber.trim());
-  if (ticket.id) recentlyTransferredOutKeys.add(ticket.id.trim());
+function loadTransferredOutStorage(): Record<string, number> {
+  try {
+    const raw = localStorage.getItem(TRANSFERRED_OUT_STORAGE_KEY);
+    if (!raw) return {};
+    return JSON.parse(raw);
+  } catch {
+    return {};
+  }
 }
 
-function isRecentlyTransferredOut(ticket: MealTicket): boolean {
-  if (ticket.ticketNumber && recentlyTransferredOutKeys.has(ticket.ticketNumber.trim())) return true;
-  if (ticket.id && recentlyTransferredOutKeys.has(ticket.id.trim())) return true;
+function markTicketTransferredOut(ticket: MealTicket, fromMatricule?: string) {
+  const matScope = (fromMatricule || '').trim().toUpperCase();
+  const nowTs = Date.now();
+  const store = loadTransferredOutStorage();
+
+  const keys = [ticket.ticketNumber?.trim(), ticket.id?.trim()].filter(Boolean) as string[];
+  for (const k of keys) {
+    const scoped = matScope ? `${matScope}::${k}` : k;
+    transferredOutMemory.set(scoped, nowTs);
+    store[scoped] = nowTs;
+  }
+
+  try {
+    // Garder les 200 entrées les plus récentes
+    const entries = Object.entries(store).sort((a, b) => b[1] - a[1]).slice(0, 200);
+    localStorage.setItem(TRANSFERRED_OUT_STORAGE_KEY, JSON.stringify(Object.fromEntries(entries)));
+  } catch {}
+}
+
+function clearTicketTransferredOut(ticket: MealTicket, forMatricule?: string) {
+  const matScope = (forMatricule || '').trim().toUpperCase();
+  const store = loadTransferredOutStorage();
+  const keys = [ticket.ticketNumber?.trim(), ticket.id?.trim()].filter(Boolean) as string[];
+  for (const k of keys) {
+    const scoped = matScope ? `${matScope}::${k}` : k;
+    transferredOutMemory.delete(scoped);
+    delete store[scoped];
+    transferredOutMemory.delete(k);
+    delete store[k];
+  }
+  try {
+    localStorage.setItem(TRANSFERRED_OUT_STORAGE_KEY, JSON.stringify(store));
+  } catch {}
+}
+
+function isTicketTransferredOutFor(ticket: MealTicket, matricule?: string): boolean {
+  const matScope = (matricule || '').trim().toUpperCase();
+  const store = loadTransferredOutStorage();
+  const keys = [ticket.ticketNumber?.trim(), ticket.id?.trim()].filter(Boolean) as string[];
+  const ticketTxAt = ticket.transferredAt ? Date.parse(ticket.transferredAt) : 0;
+
+  for (const k of keys) {
+    const scoped = matScope ? `${matScope}::${k}` : k;
+    const outTs = Math.max(transferredOutMemory.get(scoped) || 0, store[scoped] || 0);
+    if (outTs > 0) {
+      // Ne réaccepter que si le ticket a été re-transféré PLUS TARD explicitement vers ce matricule
+      const isReReceivedLater =
+        Boolean(ticket.transferredTo) &&
+        matScope !== '' &&
+        ticket.transferredTo!.toUpperCase() === matScope &&
+        ticketTxAt > outTs;
+      if (!isReReceivedLater) return true;
+    }
+  }
   return false;
 }
 
@@ -244,15 +311,15 @@ export async function registerStudentWithMatricule(data: {
     password: cleanPass,
     displayName: cleanName,
     campus: newProfile.campus,
-    phone: data.phone,
+    phone: data.phone
   }).catch(() => {});
 
   return { success: true, user: newProfile };
 }
 
 /**
- * Synchronise tous les comptes créés localement vers Firestore pour qu'ils soient visibles sur tous les appareils
- * GARANTIE : N'écrase JAMAIS les tickets existants dans Firestore par un tableau vide !
+ * Synchronise uniquement les métadonnées des comptes locaux absents du cloud vers Firestore.
+ * GARANTIE ANTI-FRAUDE : N'écrase JAMAIS savedTickets dans Firestore depuis le cache local d'un appareil !
  */
 export async function syncAllLocalAccountsToFirestore(): Promise<void> {
   try {
@@ -262,38 +329,29 @@ export async function syncAllLocalAccountsToFirestore(): Promise<void> {
       if (mat && student) {
         const safeId = sanitizeMatriculeId(mat);
         const sRef = doc(db, 'students', safeId);
-        
-        // Also check if local vault has tickets for this student
-        let vaultTickets: MealTicket[] = [];
-        try {
-          const rawVault = localStorage.getItem(`crou_student_vault_${mat.toUpperCase()}`);
-          if (rawVault) vaultTickets = JSON.parse(rawVault);
-        } catch {}
 
-        const bestTickets = (student.savedTickets && student.savedTickets.length > 0)
-          ? student.savedTickets
-          : vaultTickets;
-
-        const updatePayload: any = {
-          uid: student.uid || mat,
-          matricule: mat,
-          displayName: student.displayName || 'Étudiant UPGC',
-          email: student.email || `${mat.toLowerCase()}@upgc.ci`,
-          role: student.role || 'student',
-          balance: typeof student.balance === 'number' ? student.balance : 0,
-          university: student.university || 'Université Peleforo Gbon Coulibaly (UPGC)',
-          campus: student.campus || 'Campus UPGC Korhogo',
-          phone: student.phone || '',
-          passwordHash: student.passwordHash || 'upgc2026',
-          lastSync: new Date().toISOString()
-        };
-
-        // ONLY merge tickets if we have them, NEVER overwrite with empty array
-        if (bestTickets && bestTickets.length > 0) {
-          updatePayload.savedTickets = bestTickets;
-        }
-
-        promises.push(setDoc(sRef, updatePayload, { merge: true }));
+        promises.push(
+          getDoc(sRef).then((snap) => {
+            if (snap.exists()) {
+              // Le compte existe déjà dans Firestore : ne JAMAIS réécraser savedTickets depuis le localStorage !
+              return null;
+            }
+            return setDoc(sRef, {
+              uid: student.uid || mat,
+              matricule: mat,
+              displayName: student.displayName || 'Étudiant UPGC',
+              email: student.email || `${mat.toLowerCase()}@upgc.ci`,
+              role: student.role || 'student',
+              balance: typeof student.balance === 'number' ? student.balance : 0,
+              university: student.university || 'Université Peleforo Gbon Coulibaly (UPGC)',
+              campus: student.campus || 'Campus UPGC Korhogo',
+              phone: student.phone || '',
+              passwordHash: student.passwordHash || 'upgc2026',
+              savedTickets: Array.isArray(student.savedTickets) ? student.savedTickets : [],
+              lastSync: new Date().toISOString()
+            }, { merge: true });
+          }).catch(() => null)
+        );
       }
     }
     await Promise.allSettled(promises);
@@ -640,11 +698,17 @@ export async function loginStudentWithMatricule(
 
   const target = baseStudent;
 
-  // 3. MULTI-DEVICE TICKET RETRIEVAL (with strict deduplication by id AND ticketNumber):
-  const cloudStudentDoc = sdkStudent || restStudent;
+  // 3. MULTI-DEVICE TICKET RETRIEVAL (avec vérification stricte d'appartenance et zéro réinjection après transfert):
+  const cloudStudentDoc = restStudent || sdkStudent;
   const firestoreDocTickets: MealTicket[] = Array.isArray(cloudStudentDoc?.savedTickets)
     ? cloudStudentDoc.savedTickets
     : [];
+
+  const cloudTransferredOutSet = new Set<string>(
+    Array.isArray((cloudStudentDoc as any)?.transferredOutSerials)
+      ? (cloudStudentDoc as any).transferredOutSerials.map((s: any) => String(s).toUpperCase())
+      : []
+  );
 
   let restTickets: MealTicket[] = [];
   try {
@@ -663,14 +727,6 @@ export async function loginStudentWithMatricule(
         firestoreCollectionTickets.push(d.data() as MealTicket);
       });
     }
-
-    if (target.uid) {
-      const tQuery2 = query(collection(db, 'tickets'), where('studentId', '==', target.uid));
-      const tSnap2 = await getDocs(tQuery2);
-      tSnap2.forEach(d => {
-        firestoreCollectionTickets.push(d.data() as MealTicket);
-      });
-    }
   } catch (err) {
     console.warn('Firestore tickets query note:', err);
   }
@@ -684,33 +740,67 @@ export async function loginStudentWithMatricule(
     } catch {}
   }
 
-  // Ne garder que les tickets appartenant réellement à ce matricule et non transférés hors du compte
-  const ownFilter = (t: MealTicket) => {
+  const belongsToStudent = (t: MealTicket) => {
     if (!t) return false;
-    if (isRecentlyTransferredOut(t)) return false;
-    if (t.studentMatricule && t.studentMatricule.toUpperCase() !== cleanMatricule &&
-        t.studentMatricule.toUpperCase() !== unpaddedMatricule &&
-        t.studentMatricule.toUpperCase() !== zeroPaddedMatricule) {
+    if (isTicketTransferredOutFor(t, cleanMatricule)) return false;
+    const tSerial = (t.ticketNumber || '').trim().toUpperCase();
+    // Si ce serial a été transféré hors du compte ET que le ticket n'indique pas un retour explicite vers nous
+    if (
+      tSerial &&
+      cloudTransferredOutSet.has(tSerial) &&
+      t.transferredTo?.toUpperCase() !== cleanMatricule &&
+      t.transferredTo?.toUpperCase() !== unpaddedMatricule &&
+      t.transferredTo?.toUpperCase() !== zeroPaddedMatricule
+    ) {
       return false;
+    }
+    if (t.studentMatricule) {
+      const owner = t.studentMatricule.toUpperCase();
+      if (owner !== cleanMatricule && owner !== unpaddedMatricule && owner !== zeroPaddedMatricule) {
+        return false;
+      }
     }
     return true;
   };
 
-  // Si le document cloud du compte existe, ses savedTickets + tickets collection appartenant encore à l'étudiant font foi
-  const rawMerged = [
-    ...firestoreDocTickets.filter(ownFilter),
-    ...restTickets.filter(ownFilter),
-    ...firestoreCollectionTickets.filter(ownFilter),
-    ...vaultTickets.filter(ownFilter)
-  ];
+  // Deduplicate first across all collection docs, keeping canonical ownership, THEN filter
+  const allCloudCandidates = deduplicateTickets([
+    ...firestoreDocTickets,
+    ...restTickets,
+    ...firestoreCollectionTickets,
+    ...vaultTickets
+  ]);
 
-  const mergedTickets = deduplicateTickets(rawMerged);
+  // Double-vérification serveur pour tout ticket qui n'était PAS dans cloudStudentDoc.savedTickets (ex: vieux doc tkt_...)
+  const cloudDocKeys = new Set(firestoreDocTickets.map(t => (t.ticketNumber || t.id || '').trim()).filter(Boolean));
+  const verifiedTickets: MealTicket[] = [];
+  for (const t of allCloudCandidates) {
+    if (!belongsToStudent(t)) continue;
+    if (cloudStudentDoc && t.ticketNumber && !cloudDocKeys.has(t.ticketNumber)) {
+      try {
+        const canonical = await fetchTicketRest(t.ticketNumber);
+        if (canonical) {
+          const canonicalOwner = (canonical.studentMatricule || '').toUpperCase();
+          if (canonicalOwner && canonicalOwner !== cleanMatricule && canonicalOwner !== unpaddedMatricule && canonicalOwner !== zeroPaddedMatricule) {
+            continue;
+          }
+          verifiedTickets.push(canonical.status === 'used' ? canonical : t);
+          continue;
+        }
+      } catch {}
+    }
+    verifiedTickets.push(t);
+  }
+
+  const mergedTickets = deduplicateTickets(verifiedTickets);
+
+  const canonicalMatricule = (target.matricule || cleanMatricule).trim().toUpperCase();
 
   const studentProfile: UserProfile = {
-    uid: target.uid || cleanMatricule,
-    matricule: cleanMatricule,
-    email: target.email || `${cleanMatricule.toLowerCase()}@upgc.ci`,
-    displayName: target.displayName || `Étudiant UPGC (${cleanMatricule})`,
+    uid: target.uid || canonicalMatricule,
+    matricule: canonicalMatricule,
+    email: target.email || `${canonicalMatricule.toLowerCase()}@upgc.ci`,
+    displayName: target.displayName || `Étudiant UPGC (${canonicalMatricule})`,
     role: 'student',
     balance: typeof target.balance === 'number' ? target.balance : 0,
     savedTickets: mergedTickets,
@@ -726,7 +816,7 @@ export async function loginStudentWithMatricule(
 
   // Synchroniser le cache PIN local avec le PIN du compte cloud (empêche le contournement multi-appareils/reload)
   try {
-    const scopeId = sanitizeMatriculeId(cleanMatricule);
+    const scopeId = sanitizeMatriculeId(canonicalMatricule);
     if (effectivePinSalt && effectivePinHash) {
       localStorage.setItem(`programas_pin_${scopeId}`, JSON.stringify({ salt: effectivePinSalt, hash: effectivePinHash }));
     } else {
@@ -743,28 +833,21 @@ export async function loginStudentWithMatricule(
   updateStudentInLocalRegistry(studentProfile, finalPassword);
   saveLocalUserProfile(studentProfile);
   try {
-    localStorage.setItem(`crou_student_vault_${cleanMatricule}`, JSON.stringify(mergedTickets));
+    localStorage.setItem(`crou_student_vault_${canonicalMatricule}`, JSON.stringify(mergedTickets));
   } catch {}
 
-  // Sync back to Firestore via both REST and SDK
+  // Sync back to Firestore uniquement pour la date de dernière connexion (sans écraser les écritures concurrentes)
   try {
-    saveStudentRest(studentProfile, finalPassword).catch(() => {});
-    const studentRef = doc(db, 'students', safeId);
-    setDoc(studentRef, {
-      ...studentProfile,
-      passwordHash: finalPassword,
-      savedTickets: mergedTickets,
-      lastLogin: new Date().toISOString()
-    }, { merge: true }).catch(() => {});
+    patchStudentFieldsRest(canonicalMatricule, { lastLogin: new Date().toISOString() }).catch(() => {});
   } catch {}
 
   // Sync with Supabase Auth (non-blocking)
   syncSupabaseSignIn({
-    matricule: cleanMatricule,
+    matricule: canonicalMatricule,
     password: finalPassword,
     displayName: studentProfile.displayName,
     campus: studentProfile.campus,
-    phone: studentProfile.phone,
+    phone: studentProfile.phone
   }).catch(() => {});
 
   return { success: true, user: studentProfile };
@@ -807,19 +890,15 @@ export async function loginAdminDirect(username: string, password: string): Prom
   };
 }
 
-/**
- * Achat par lot ou panier de tickets (Garanti à 200 FCFA par ticket !)
- * Synchronisation instantanée Firestore Multi-Appareils
- */
-export async function purchaseTicketsBatch(
+function buildGeneratedMealTickets(
   student: UserProfile,
+  canonicalMatricule: string,
   items: Array<{ dishId: string; dishName: string; quantity: number; mealType: 'dejeuner' | 'diner'; canteenId: string; canteenName: string }>
-): Promise<{ success: boolean; updatedUser: UserProfile; generatedTickets: MealTicket[] }> {
+): MealTicket[] {
   const generatedTickets: MealTicket[] = [];
   const now = new Date();
   const dateStr = now.toLocaleDateString('fr-FR');
   const timeStr = now.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
-  const cleanMatricule = student.matricule || student.uid || 'UPGC-2026';
 
   items.forEach(item => {
     for (let i = 0; i < item.quantity; i++) {
@@ -827,9 +906,9 @@ export async function purchaseTicketsBatch(
       const newTicket: MealTicket = {
         id: 'tkt_' + Math.random().toString(36).substring(2, 10),
         ticketNumber: serial,
-        studentId: student.uid,
-        studentName: student.displayName,
-        studentMatricule: cleanMatricule,
+        studentId: student.uid || canonicalMatricule,
+        studentName: student.displayName || `Étudiant ${canonicalMatricule}`,
+        studentMatricule: canonicalMatricule,
         canteenId: item.canteenId,
         canteenName: item.canteenName,
         dishName: item.dishName,
@@ -837,50 +916,369 @@ export async function purchaseTicketsBatch(
         date: dateStr,
         price: 200, // Toujours 200 FCFA !
         status: 'valid',
-        qrCodeData: `https://crou.ci/verify?tkt=${serial}&mat=${cleanMatricule}`,
+        qrCodeData: `https://crou.ci/verify?tkt=${serial}&mat=${canonicalMatricule}`,
         purchaseTime: timeStr
       };
       generatedTickets.push(newTicket);
     }
   });
 
-  const allTickets = deduplicateTickets([...generatedTickets, ...(student.savedTickets || [])]);
+  return generatedTickets;
+}
+
+/**
+ * Achat par lot ou panier de tickets (Garanti à 200 FCFA par ticket !)
+ * Synchronisation atomique Firestore Multi-Appareils (résout le matricule canonique)
+ */
+export async function purchaseTicketsBatch(
+  student: UserProfile,
+  items: Array<{ dishId: string; dishName: string; quantity: number; mealType: 'dejeuner' | 'diner'; canteenId: string; canteenName: string }>
+): Promise<{ success: boolean; updatedUser: UserProfile; generatedTickets: MealTicket[] }> {
+  const rawMat = (student.matricule || student.uid || 'UPGC-2026').trim().toUpperCase();
+  let freshStudent: (UserProfile & { passwordHash?: string }) | null = null;
+  try {
+    freshStudent = await fetchStudentRest(rawMat);
+  } catch {}
+
+  const canonicalMat = (freshStudent?.matricule || rawMat).trim().toUpperCase();
+  const safeId = sanitizeMatriculeId(canonicalMat);
+  const generatedTickets = buildGeneratedMealTickets(student, canonicalMat, items);
+
+  const cloudTickets = Array.isArray(freshStudent?.savedTickets)
+    ? freshStudent!.savedTickets
+    : (student.savedTickets || []);
+
+  const allTickets = deduplicateTickets([...generatedTickets, ...cloudTickets]);
   const updatedUser: UserProfile = {
     ...student,
+    matricule: canonicalMat,
     savedTickets: allTickets
   };
 
-  saveLocalUserProfile(updatedUser);
-  try {
-    localStorage.setItem(`crou_student_vault_${cleanMatricule.toUpperCase()}`, JSON.stringify(allTickets));
-  } catch {}
-
-  // Sync to Firestore Multi-Appareils (Direct HTTPS REST + SDK)
-  try {
-    for (const t of generatedTickets) {
-      saveTicketRest(t).catch(() => {});
+  const restWrites = [
+    ...generatedTickets.map(t => ({
+      collection: 'tickets',
+      docId: t.ticketNumber,
+      data: t as Record<string, any>
+    })),
+    {
+      collection: 'students',
+      docId: safeId,
+      data: {
+        uid: updatedUser.uid || canonicalMat,
+        matricule: canonicalMat,
+        displayName: updatedUser.displayName || `Étudiant ${canonicalMat}`,
+        savedTickets: allTickets,
+        lastOrder: new Date().toISOString()
+      },
+      updateMask: ['uid', 'matricule', 'displayName', 'savedTickets', 'lastOrder']
     }
-    saveStudentRest(updatedUser).catch(() => {});
-  } catch {}
+  ];
 
-  try {
-    for (const t of generatedTickets) {
-      await setDoc(doc(db, 'tickets', t.id), t, { merge: true });
-      await setDoc(doc(db, 'tickets', t.ticketNumber), t, { merge: true });
+  let persisted = false;
+  const commitRes = await atomicCommitRest(restWrites);
+  if (commitRes.ok) {
+    persisted = true;
+  } else {
+    try {
+      await runTransaction(db, async (tx) => {
+        const sRef = doc(db, 'students', safeId);
+        const sSnap = await tx.get(sRef);
+        const existingSaved = sSnap.exists() && Array.isArray((sSnap.data() as any).savedTickets)
+          ? (sSnap.data() as any).savedTickets
+          : (student.savedTickets || []);
+        const txAll = deduplicateTickets([...generatedTickets, ...existingSaved]);
+        updatedUser.savedTickets = txAll;
+
+        for (const t of generatedTickets) {
+          tx.set(doc(db, 'tickets', t.ticketNumber), t, { merge: true });
+        }
+        tx.set(sRef, {
+          uid: updatedUser.uid || canonicalMat,
+          matricule: canonicalMat,
+          displayName: updatedUser.displayName || `Étudiant ${canonicalMat}`,
+          savedTickets: txAll,
+          lastOrder: new Date().toISOString()
+        }, { merge: true });
+      });
+      persisted = true;
+    } catch (err) {
+      console.warn('Firestore sync batch transaction error:', err);
     }
-
-    const safeId = sanitizeMatriculeId(cleanMatricule);
-    await setDoc(doc(db, 'students', safeId), {
-      ...updatedUser,
-      matricule: cleanMatricule,
-      savedTickets: allTickets,
-      lastOrder: new Date().toISOString()
-    }, { merge: true });
-  } catch (err) {
-    console.warn('Firestore sync batch note:', err);
   }
 
-  return { success: true, updatedUser, generatedTickets };
+  if (persisted) {
+    saveLocalUserProfile(updatedUser);
+    try {
+      localStorage.setItem(`crou_student_vault_${canonicalMat}`, JSON.stringify(updatedUser.savedTickets));
+    } catch {}
+  }
+
+  return { success: persisted, updatedUser, generatedTickets };
+}
+
+/**
+ * DÉLIVRANCE STRICTEMENT CONDITIONNÉE AU PAIEMENT EFFECTIF JEKO :
+ * - Vérifie auprès de l'API Jeko que le statut réel est STRICTEMENT 'success' / 'paid'.
+ * - Exécute EN UNE SEULE TRANSACTION ATOMIQUE INDIVISIBLE :
+ *   1) Verrou immuable `payment_claims/{claimId}` (`exists: false`)
+ *   2) Création des tickets `tickets/{ticketNumber}`
+ *   3) Mise à jour `students/{canonicalSafeId}.savedTickets` (ou `.balance`)
+ * - Ainsi, même si l'utilisateur ferme et balaye l'application immédiatement après le paiement,
+ *   soit TOUT est enregistré dans Firestore, soit le verrou n'est pas consommé et l'app réessaiera
+ *   automatiquement à la réouverture.
+ */
+export async function claimPaymentAndIssueTickets(params: {
+  paymentId?: string;
+  reference: string;
+  expectedAmount: number;
+  student: UserProfile;
+  items?: Array<{ dishId: string; dishName: string; quantity: number; mealType: 'dejeuner' | 'diner'; canteenId: string; canteenName: string }>;
+}): Promise<{
+  success: boolean;
+  alreadyClaimed?: boolean;
+  error?: string;
+  updatedUser?: UserProfile;
+  generatedTickets?: MealTicket[];
+}> {
+  const verificationKey = (params.paymentId || params.reference || '').trim();
+  const claimId = sanitizeMatriculeId(params.paymentId || params.reference || '');
+
+  if (!verificationKey || !claimId) {
+    return { success: false, error: 'Identifiant de paiement manquant. Aucun ticket généré.' };
+  }
+
+  // 1. Vérification OBLIGATOIRE du paiement effectif auprès de Jeko
+  const liveStatus = await checkPaymentStatus(verificationKey);
+  if (liveStatus !== 'success') {
+    const fallbackStatus = params.reference && params.reference !== verificationKey
+      ? await checkPaymentStatus(params.reference)
+      : liveStatus;
+    if (fallbackStatus !== 'success') {
+      return {
+        success: false,
+        error:
+          fallbackStatus === 'failed'
+            ? 'Le paiement a été refusé ou annulé. Aucun ticket généré.'
+            : 'Le paiement n\'est pas encore confirmé par Wave / Mobile Money. Aucun ticket généré tant que le règlement n\'est pas effectué.'
+      };
+    }
+  }
+
+  // 2. Résoudre le profil canonique Firestore (gère les zéros initiaux ex: 01601834 vs 1601834)
+  const rawMat = (params.student.matricule || params.student.uid || 'UPGC-2026').trim().toUpperCase();
+  let freshStudent: (UserProfile & { passwordHash?: string }) | null = null;
+  try {
+    freshStudent = await fetchStudentRest(rawMat);
+  } catch {}
+  if (!freshStudent) {
+    try {
+      const sSnap = await getDocFromServer(doc(db, 'students', sanitizeMatriculeId(rawMat)));
+      if (sSnap.exists()) freshStudent = sSnap.data() as any;
+    } catch {}
+  }
+
+  const canonicalMat = (freshStudent?.matricule || rawMat).trim().toUpperCase();
+  const safeId = sanitizeMatriculeId(canonicalMat);
+
+  // Vérifier si la transaction a déjà été délivrée sur le serveur
+  const existingClaim = await fetchPaymentClaimRest(claimId).catch(() => null);
+  if (existingClaim) {
+    return {
+      success: false,
+      alreadyClaimed: true,
+      error: 'Ce paiement a déjà validé et délivré ses tickets.'
+    };
+  }
+
+  const hasItems = Boolean(params.items && params.items.length > 0);
+  const generatedTickets = hasItems
+    ? buildGeneratedMealTickets(params.student, canonicalMat, params.items!)
+    : [];
+
+  const existingCloudTickets = Array.isArray(freshStudent?.savedTickets)
+    ? freshStudent!.savedTickets
+    : (params.student.savedTickets || []);
+  const existingOutSet = new Set<string>(
+    Array.isArray((freshStudent as any)?.transferredOutSerials)
+      ? (freshStudent as any).transferredOutSerials.map((s: any) => String(s).toUpperCase())
+      : []
+  );
+
+  // Filtrer d'éventuels anciens tickets sortis puis fusionner avec les nouveaux
+  const cleanedCloudTickets = existingCloudTickets.filter(t => {
+    if (!t) return false;
+    const s = (t.ticketNumber || '').trim().toUpperCase();
+    return !(s && existingOutSet.has(s) && t.transferredTo?.toUpperCase() !== canonicalMat);
+  });
+
+  const allTickets = hasItems
+    ? deduplicateTickets([...generatedTickets, ...cleanedCloudTickets])
+    : deduplicateTickets(cleanedCloudTickets);
+
+  const nextBalance = hasItems
+    ? (typeof freshStudent?.balance === 'number' ? freshStudent.balance : (params.student.balance || 0))
+    : ((typeof freshStudent?.balance === 'number' ? freshStudent.balance : (params.student.balance || 0)) + (params.expectedAmount || 0));
+
+  const nowIso = new Date().toISOString();
+  const claimPayload: Record<string, any> = {
+    paymentId: verificationKey,
+    reference: params.reference || verificationKey,
+    studentMatricule: canonicalMat,
+    amount: Math.max(200, params.expectedAmount || 200),
+    claimedAt: nowIso,
+    issuedTicketNumbers: generatedTickets.map(t => t.ticketNumber)
+  };
+
+  const updatedUser: UserProfile = {
+    ...(freshStudent || params.student),
+    uid: freshStudent?.uid || params.student.uid || canonicalMat,
+    matricule: canonicalMat,
+    displayName: params.student.displayName || freshStudent?.displayName || `Étudiant ${canonicalMat}`,
+    balance: nextBalance,
+    savedTickets: allTickets
+  };
+
+  // 3. COMMIT ATOMIQUE UNIQUE INDIVISIBLE (payment_claims + tickets/* + students/*)
+  let committedOnServer = false;
+
+  const restWrites: any[] = [
+    {
+      collection: 'payment_claims',
+      docId: claimId,
+      data: claimPayload,
+      preconditionExists: false
+    },
+    ...generatedTickets.map(t => ({
+      collection: 'tickets',
+      docId: t.ticketNumber,
+      data: t as Record<string, any>,
+      preconditionExists: false
+    })),
+    {
+      collection: 'students',
+      docId: safeId,
+      data: hasItems
+        ? {
+            uid: updatedUser.uid,
+            matricule: canonicalMat,
+            displayName: updatedUser.displayName,
+            email: updatedUser.email || `${canonicalMat.toLowerCase()}@upgc.ci`,
+            role: updatedUser.role || 'student',
+            savedTickets: allTickets,
+            lastOrder: nowIso,
+            lastSync: nowIso
+          }
+        : {
+            uid: updatedUser.uid,
+            matricule: canonicalMat,
+            balance: nextBalance,
+            lastSync: nowIso
+          },
+      updateMask: hasItems
+        ? ['uid', 'matricule', 'displayName', 'email', 'role', 'savedTickets', 'lastOrder', 'lastSync']
+        : ['uid', 'matricule', 'balance', 'lastSync']
+    }
+  ];
+
+  const commitRes = await atomicCommitRest(restWrites);
+  if (commitRes.conflict) {
+    return {
+      success: false,
+      alreadyClaimed: true,
+      error: 'Ce paiement a déjà validé et délivré ses tickets.'
+    };
+  }
+  if (commitRes.ok) {
+    committedOnServer = true;
+  }
+
+  // Fallback SDK transaction (tout ou rien) si REST commit n'a pas abouti
+  if (!committedOnServer) {
+    try {
+      await runTransaction(db, async (tx) => {
+        const claimRef = doc(db, 'payment_claims', claimId);
+        const studentRef = doc(db, 'students', safeId);
+        const [claimSnap, studentSnap] = await Promise.all([
+          tx.get(claimRef),
+          tx.get(studentRef)
+        ]);
+
+        if (claimSnap.exists()) {
+          throw new Error('ALREADY_CLAIMED');
+        }
+
+        const sData = studentSnap.exists() ? (studentSnap.data() as any) : null;
+        const txBaseTickets: MealTicket[] = Array.isArray(sData?.savedTickets)
+          ? sData.savedTickets
+          : cleanedCloudTickets;
+        const txAllTickets = hasItems
+          ? deduplicateTickets([...generatedTickets, ...txBaseTickets])
+          : deduplicateTickets(txBaseTickets);
+        const txBalance = hasItems
+          ? (typeof sData?.balance === 'number' ? sData.balance : nextBalance)
+          : ((typeof sData?.balance === 'number' ? sData.balance : (params.student.balance || 0)) + (params.expectedAmount || 0));
+
+        updatedUser.savedTickets = txAllTickets;
+        updatedUser.balance = txBalance;
+
+        tx.set(claimRef, claimPayload);
+        for (const t of generatedTickets) {
+          tx.set(doc(db, 'tickets', t.ticketNumber), t, { merge: true });
+        }
+        tx.set(
+          studentRef,
+          hasItems
+            ? {
+                uid: updatedUser.uid,
+                matricule: canonicalMat,
+                displayName: updatedUser.displayName,
+                email: updatedUser.email || `${canonicalMat.toLowerCase()}@upgc.ci`,
+                role: updatedUser.role || 'student',
+                savedTickets: txAllTickets,
+                lastOrder: nowIso,
+                lastSync: nowIso
+              }
+            : {
+                uid: updatedUser.uid,
+                matricule: canonicalMat,
+                balance: txBalance,
+                lastSync: nowIso
+              },
+          { merge: true }
+        );
+      });
+      committedOnServer = true;
+    } catch (txErr: any) {
+      if (String(txErr?.message || '').includes('ALREADY_CLAIM')) {
+        return {
+          success: false,
+          alreadyClaimed: true,
+          error: 'Ce paiement a déjà validé et délivré ses tickets.'
+        };
+      }
+    }
+  }
+
+  if (!committedOnServer) {
+    return {
+      success: false,
+      error:
+        "Connexion instable : vos tickets n'ont pas encore pu être enregistrés sur le serveur. Ils seront récupérés automatiquement dès le retour du réseau."
+    };
+  }
+
+  // 4. Commit serveur 100% confirmé : persister dans le cache local immédiatement
+  saveLocalUserProfile(updatedUser);
+  try {
+    localStorage.setItem(`crou_student_vault_${canonicalMat}`, JSON.stringify(updatedUser.savedTickets));
+  } catch {}
+
+  return {
+    success: true,
+    updatedUser,
+    generatedTickets: hasItems ? generatedTickets : undefined
+  };
 }
 
 /**
@@ -894,14 +1292,16 @@ export async function grantTicketsToMatricule(
   const cleanMat = (matricule || '').trim().toUpperCase();
   const safeId = sanitizeMatriculeId(cleanMat);
 
-  // 1. Récupérer l'étudiant
-  let student: UserProfile | null = null;
-  try {
-    const sSnap = await getDoc(doc(db, 'students', safeId));
-    if (sSnap.exists()) {
-      student = sSnap.data() as UserProfile;
-    }
-  } catch {}
+  // 1. Récupérer l'étudiant (serveur en priorité)
+  let student: UserProfile | null = await fetchStudentRest(cleanMat).catch(() => null);
+  if (!student) {
+    try {
+      const sSnap = await getDocFromServer(doc(db, 'students', safeId));
+      if (sSnap.exists()) {
+        student = sSnap.data() as UserProfile;
+      }
+    } catch {}
+  }
 
   if (!student) {
     const registry = getLocalStudentsRegistry();
@@ -958,7 +1358,6 @@ export async function grantTicketsToMatricule(
   try {
     for (const t of generatedTickets) {
       saveTicketRest(t).catch(() => {});
-      await setDoc(doc(db, 'tickets', t.id), t, { merge: true });
       await setDoc(doc(db, 'tickets', t.ticketNumber), t, { merge: true });
     }
     saveStudentRest(updatedStudent).catch(() => {});
@@ -976,61 +1375,107 @@ export async function grantTicketsToMatricule(
 
 /**
  * Synchronisation en arrière-plan des tickets depuis Firestore
- * RÈGLE : Ne réinjecte JAMAIS un ticket qui a été transféré hors du compte.
+ * RÈGLE : Ne réinjecte JAMAIS un ticket qui a été transféré hors du compte ou déjà scanné.
  */
 export async function syncStudentTicketsWithFirestore(user: UserProfile): Promise<UserProfile> {
   if (!user.matricule) return user;
   const cleanMatricule = user.matricule.toUpperCase();
+  const unpaddedMatricule = cleanMatricule.replace(/^0+/, '');
+  const zeroPaddedMatricule = '0' + unpaddedMatricule;
   const safeId = sanitizeMatriculeId(cleanMatricule);
 
   try {
+    const restStudent = await fetchStudentRest(cleanMatricule).catch(() => null);
     let restTickets: MealTicket[] = [];
     try {
       restTickets = await fetchStudentTicketsRest(cleanMatricule, user.uid);
     } catch {}
 
-    let studentDocExists = false;
-    let studentDocData: UserProfile | null = null;
-    let studentDocTickets: MealTicket[] = [];
-    try {
-      const sSnap = await getDoc(doc(db, 'students', safeId));
-      if (sSnap.exists()) {
-        studentDocExists = true;
-        studentDocData = sSnap.data() as UserProfile;
-        if (Array.isArray(studentDocData.savedTickets)) {
-          studentDocTickets = studentDocData.savedTickets;
+    let studentDocExists = Boolean(restStudent);
+    let studentDocData: any = restStudent;
+    let studentDocTickets: MealTicket[] = Array.isArray(restStudent?.savedTickets)
+      ? restStudent!.savedTickets
+      : [];
+
+    const canonicalSafeId = sanitizeMatriculeId(studentDocData?.matricule || cleanMatricule);
+    if (!studentDocData) {
+      try {
+        const sSnap = await getDocFromServer(doc(db, 'students', canonicalSafeId));
+        if (sSnap.exists()) {
+          studentDocExists = true;
+          studentDocData = sSnap.data() as UserProfile;
+          if (Array.isArray(studentDocData.savedTickets)) {
+            studentDocTickets = studentDocData.savedTickets;
+          }
         }
-      }
-    } catch {}
+      } catch {}
+    }
+
+    const cloudTransferredOutSet = new Set<string>(
+      Array.isArray(studentDocData?.transferredOutSerials)
+        ? studentDocData.transferredOutSerials.map((s: any) => String(s).toUpperCase())
+        : []
+    );
 
     const firestoreTickets: MealTicket[] = [];
     try {
-      const tq = query(collection(db, 'tickets'), where('studentMatricule', '==', cleanMatricule));
-      const snap = await getDocs(tq);
-      snap.forEach(d => firestoreTickets.push(d.data() as MealTicket));
+      const matVariants = Array.from(new Set([cleanMatricule, unpaddedMatricule, zeroPaddedMatricule]));
+      for (const mv of matVariants) {
+        const tq = query(collection(db, 'tickets'), where('studentMatricule', '==', mv));
+        const snap = await getDocs(tq);
+        snap.forEach(d => firestoreTickets.push(d.data() as MealTicket));
+      }
     } catch {}
 
-    const ownValidFilter = (t: MealTicket) => {
+    const belongsToMe = (t: MealTicket) => {
       if (!t) return false;
-      if (isRecentlyTransferredOut(t)) return false;
-      if (t.studentMatricule && t.studentMatricule.toUpperCase() !== cleanMatricule) return false;
-      if (t.transferredTo && t.transferredTo.toUpperCase() !== cleanMatricule && t.studentMatricule?.toUpperCase() !== cleanMatricule) return false;
+      if (isTicketTransferredOutFor(t, cleanMatricule)) return false;
+      const tSerial = (t.ticketNumber || '').trim().toUpperCase();
+      if (
+        tSerial &&
+        cloudTransferredOutSet.has(tSerial) &&
+        t.transferredTo?.toUpperCase() !== cleanMatricule &&
+        t.transferredTo?.toUpperCase() !== unpaddedMatricule &&
+        t.transferredTo?.toUpperCase() !== zeroPaddedMatricule
+      ) {
+        return false;
+      }
+      if (t.studentMatricule) {
+        const owner = t.studentMatricule.toUpperCase();
+        if (owner !== cleanMatricule && owner !== unpaddedMatricule && owner !== zeroPaddedMatricule) {
+          return false;
+        }
+      }
       return true;
     };
 
-    // Si le document cloud existe déjà, on fait confiance au cloud (savedTickets + tickets collection appartenant à l'étudiant)
-    // et on préserve les statuts 'used' locaux éventuels pour éviter les régressions.
-    const candidateTickets: MealTicket[] = studentDocExists
-      ? [
-          ...studentDocTickets.filter(ownValidFilter),
-          ...restTickets.filter(ownValidFilter),
-          ...firestoreTickets.filter(ownValidFilter)
-        ]
-      : [
-          ...(user.savedTickets || []).filter(ownValidFilter),
-          ...restTickets.filter(ownValidFilter),
-          ...firestoreTickets.filter(ownValidFilter)
-        ];
+    // Deduplicate across all cloud candidates BEFORE filtering so newer ownership/used status overrides stale legacy docs
+    const combinedRaw = studentDocExists
+      ? [...studentDocTickets, ...restTickets, ...firestoreTickets]
+      : [...(user.savedTickets || []), ...restTickets, ...firestoreTickets];
+
+    const dedupedAll = deduplicateTickets(combinedRaw);
+    const cloudDocKeys = new Set(studentDocTickets.map(t => (t.ticketNumber || t.id || '').trim()).filter(Boolean));
+
+    const filteredFinal: MealTicket[] = [];
+    for (const t of dedupedAll) {
+      if (!belongsToMe(t)) continue;
+      // Si ce ticket n'était pas dans studentDocTickets, vérifier le doc canonique tickets/{ticketNumber} côté serveur
+      if (studentDocExists && t.ticketNumber && !cloudDocKeys.has(t.ticketNumber)) {
+        try {
+          const canonical = await fetchTicketRest(t.ticketNumber);
+          if (canonical) {
+            const cOwner = (canonical.studentMatricule || '').toUpperCase();
+            if (cOwner && cOwner !== cleanMatricule && cOwner !== unpaddedMatricule && cOwner !== zeroPaddedMatricule) {
+              continue;
+            }
+            filteredFinal.push(canonical.status === 'used' ? canonical : t);
+            continue;
+          }
+        } catch {}
+      }
+      filteredFinal.push(t);
+    }
 
     // Préserver statut 'used' depuis le state local si un ticket toujours présent vient d'être scanné
     const localUsedMap = new Map<string, string>();
@@ -1041,7 +1486,7 @@ export async function syncStudentTicketsWithFirestore(user: UserProfile): Promis
       }
     });
 
-    const deduped = deduplicateTickets(candidateTickets).map(t => {
+    const deduped = deduplicateTickets(filteredFinal).map(t => {
       const usedTime = (t.ticketNumber && localUsedMap.get(t.ticketNumber)) || (t.id && localUsedMap.get(t.id));
       if (usedTime && t.status !== 'used') {
         return { ...t, status: 'used' as const, usedTime };
@@ -1132,8 +1577,6 @@ export async function addMealTicket(profile: UserProfile, ticket: MealTicket): P
 
   try {
     saveTicketRest(ticket).catch(() => {});
-    saveStudentRest(updated).catch(() => {});
-    await setDoc(doc(db, 'tickets', ticket.id), ticket, { merge: true });
     await setDoc(doc(db, 'tickets', ticket.ticketNumber), ticket, { merge: true });
 
     const safeId = sanitizeMatriculeId(cleanMat);
@@ -1238,8 +1681,13 @@ export function subscribeToStudentsRegistry(onUpdate: (students: UserProfile[]) 
 }
 
 /**
- * Audit Anti-Fraude & Scanner Tourniquet Multi-Appareils
- * Identifie TOUS les tickets réels (caméra, JSON, URL, numéro de série ou saisie manuelle)
+ * Audit Anti-Fraude & Scanner Tourniquet Multi-Appareils ATOMIQUE
+ * - RÈGLE 1 : Ne valide JAMAIS depuis un cache local (localRegistry) sans verrou serveur Firestore.
+ * - RÈGLE 2 : Utilise un document verrou immuable `ticket_scans/{ticketNumber}` créé de façon atomique
+ *   (transaction Firestore ou REST :commit exists:false). Deux appareils ne peuvent JAMAIS valider le même ticket.
+ * - RÈGLE 3 : Vérifie l'appartenance réelle du ticket côté serveur : si le ticket a été transféré à un autre
+ *   étudiant, l'ancien QR code est immédiatement rejeté comme fraude/transféré.
+ * - RÈGLE 4 : Aucune auto-réconciliation hors-ligne ou ticket inconnu n'est accepté.
  */
 export async function verifyTurnstileTicket(
   ticketNumber: string,
@@ -1250,7 +1698,7 @@ export async function verifyTurnstileTicket(
   let cleanMat = (matricule || '').trim().toUpperCase();
   let parsedPayload: any = null;
 
-  // 1. Décodage robuste si le scanner transmet du JSON brut (généré par qrcode.ts)
+  // 1. Décodage JSON brut (généré par qrcode.ts)
   if (cleanTicketNo.startsWith('{') || cleanTicketNo.includes('"tkt"') || cleanTicketNo.includes('"app"')) {
     try {
       parsedPayload = JSON.parse(cleanTicketNo);
@@ -1264,7 +1712,7 @@ export async function verifyTurnstileTicket(
     }
   }
 
-  // 2. Décodage si c'est une URL de vérification (ex: https://crou.ci/verify?tkt=CROUK-2026-XXXXXX&mat=...)
+  // 2. Décodage URL
   if (cleanTicketNo.includes('tkt=')) {
     const matchTkt = cleanTicketNo.match(/tkt=([A-Za-z0-9-_]+)/);
     if (matchTkt) cleanTicketNo = matchTkt[1];
@@ -1272,212 +1720,324 @@ export async function verifyTurnstileTicket(
     if (matchMat && !cleanMat) cleanMat = matchMat[1].toUpperCase();
   }
 
-  // 3. Extraction d'un numéro de série CROUK-2026-XXXXXX s'il est inclus dans du texte
+  // 3. Normalisation du numéro de série CROUK-2026-XXXXXX
   const serialMatch = cleanTicketNo.match(/CROUK-\d{4}-\d{6}/i);
   if (serialMatch) {
     cleanTicketNo = serialMatch[0].toUpperCase();
   } else if (/^\d{6}$/.test(cleanTicketNo)) {
-    // Si l'opérateur a tapé uniquement les 6 chiffres (ex: 162787)
     cleanTicketNo = `CROUK-2026-${cleanTicketNo}`;
   }
 
-  let foundTicket: MealTicket | null = null;
-  let ownerStudent: UserProfile | null = null;
+  const qrMat = cleanMat || (parsedPayload?.mat ? String(parsedPayload.mat).toUpperCase() : '');
 
-  const searchMat = cleanMat || (parsedPayload?.mat ? String(parsedPayload.mat).toUpperCase() : '');
-
-  // 1. VÉRIFICATION ULTRA-RAPIDE EN MÉMOIRE LOCALE (0 à 2 ms)
+  // A. Rejet immédiat si déjà vu 'used' dans le cache local ou dans ticket_scans serveur
   try {
-    const localRegistry = getLocalStudentsRegistry();
-    if (searchMat && localRegistry[searchMat]) {
-      const s = localRegistry[searchMat];
-      const match = (s.savedTickets || []).find(t => 
-        t.ticketNumber === cleanTicketNo || 
-        t.id === cleanTicketNo ||
-        (t.ticketNumber && t.ticketNumber.endsWith(cleanTicketNo.replace('CROUK-2026-', '')))
-      );
-      if (match) {
-        foundTicket = match;
-        ownerStudent = s;
-      }
-    }
-
-    if (!foundTicket) {
-      for (const s of Object.values(localRegistry)) {
-        const match = (s.savedTickets || []).find(t => 
-          t.ticketNumber === cleanTicketNo || 
-          t.id === cleanTicketNo ||
-          (t.ticketNumber && t.ticketNumber.endsWith(cleanTicketNo.replace('CROUK-2026-', '')))
-        );
-        if (match) {
-          foundTicket = match;
-          ownerStudent = s;
-          break;
-        }
-      }
+    const scanLock = await fetchTicketScanLockRest(cleanTicketNo);
+    if (scanLock) {
+      recordFraudLog({
+        matricule: scanLock.studentMatricule || qrMat || 'INCONNU',
+        studentName: scanLock.studentName || 'Étudiant',
+        ticketNumber: cleanTicketNo,
+        reason: `Double scan bloqué par verrou serveur (déjà scanné à ${scanLock.scannedTime || scanLock.scannedAt || 'service précédent'})`,
+        severity: 'critical'
+      });
+      return {
+        status: 'used',
+        ticket: {
+          id: scanLock.ticketId || cleanTicketNo,
+          ticketNumber: cleanTicketNo,
+          studentId: scanLock.studentMatricule || '',
+          studentMatricule: scanLock.studentMatricule || '',
+          studentName: scanLock.studentName || 'Étudiant UPGC',
+          canteenId: 'resto-1',
+          canteenName: 'Restaurant Universitaire UPGC',
+          dishName: scanLock.dishName || 'Ticket Repas CROU',
+          mealType: 'dejeuner',
+          date: '',
+          price: 200,
+          status: 'used',
+          qrCodeData: cleanTicketNo,
+          purchaseTime: '',
+          usedTime: scanLock.scannedTime || 'Déjà consommé'
+        },
+        message: `🚨 FRAUDE / REFUS : Ticket DÉJÀ CONSOMMÉ à ${scanLock.scannedTime || 'service précédent'} par ${scanLock.studentName || scanLock.studentMatricule} !`
+      };
     }
   } catch {}
 
-  // 2. RECHERCHE DIRECTE PARALLÈLE FIRESTORE (si non trouvé dans le cache local)
-  if (!foundTicket) {
-    try {
-      const parallelTasks: Promise<any>[] = [
-        getDoc(doc(db, 'tickets', cleanTicketNo)).catch(() => null)
-      ];
-      if (searchMat) {
-        parallelTasks.push(getDoc(doc(db, 'students', sanitizeMatriculeId(searchMat))).catch(() => null));
-      }
+  // B. Lecture SERVEUR uniquement (REST no-store + getDocFromServer) — JAMAIS de cache local pour approuver un ticket !
+  let serverTicket: MealTicket | null = await fetchTicketRest(cleanTicketNo).catch(() => null);
+  let serverStudent: UserProfile | null = qrMat ? await fetchStudentRest(qrMat).catch(() => null) : null;
 
-      // Timeout de 1.2s max pour garantir une réponse instantanée même en connexion lente
-      const timeoutPromise = new Promise(resolve => setTimeout(() => resolve([]), 1200));
-      const [tSnap, sSnap] = await Promise.race([
-        Promise.all(parallelTasks),
-        timeoutPromise.then(() => [null, null])
-      ]) as any[];
-
-      if (tSnap && tSnap.exists()) {
-        foundTicket = tSnap.data() as MealTicket;
-      }
-      if (sSnap && sSnap.exists()) {
-        ownerStudent = sSnap.data() as UserProfile;
-        if (!foundTicket && ownerStudent?.savedTickets) {
-          const match = ownerStudent.savedTickets.find(t => 
-            t.ticketNumber === cleanTicketNo || 
-            t.id === cleanTicketNo ||
-            (t.ticketNumber && t.ticketNumber.endsWith(cleanTicketNo.replace('CROUK-2026-', '')))
-          );
-          if (match) foundTicket = match;
-        }
-      }
-    } catch (err) {
-      console.warn('Firestore parallel lookup note:', err);
+  if (!serverTicket && serverStudent?.savedTickets) {
+    const foundInStudent = serverStudent.savedTickets.find(
+      t => t.ticketNumber === cleanTicketNo || t.id === cleanTicketNo
+    );
+    if (foundInStudent) {
+      serverTicket = foundInStudent;
     }
   }
 
-  // 3. AUTO-RÉCONCILIATION IMMÉDIATE : Si le QR provient de l'application CROU-K
-  if (!foundTicket && (parsedPayload?.app === 'CROUK_RESTO_U' || serialMatch)) {
-    const recoveredTkt = serialMatch ? serialMatch[0].toUpperCase() : cleanTicketNo;
-    const recoveredMat = cleanMat || parsedPayload?.mat || '75490218';
-
-    foundTicket = {
-      id: recoveredTkt,
-      ticketNumber: recoveredTkt,
-      studentId: recoveredMat,
-      studentMatricule: recoveredMat,
-      studentName: ownerStudent?.displayName || parsedPayload?.name || 'Gueu Ange Michael',
-      canteenId: parsedPayload?.cnt || 'resto-1',
-      canteenName: 'Restaurant Universitaire UPGC',
-      dishName: parsedPayload?.dish || 'Plat Resto U (200 FCFA)',
-      mealType: 'dejeuner',
-      date: parsedPayload?.date || new Date().toLocaleDateString('fr-FR'),
-      price: parsedPayload?.prc || 200,
-      status: 'valid',
-      qrCodeData: cleanTicketNo,
-      purchaseTime: new Date().toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })
-    };
+  // Fallback recherche collection tickets côté serveur si code partiel/id
+  if (!serverTicket) {
+    try {
+      const tSnap = await getDocFromServer(doc(db, 'tickets', cleanTicketNo)).catch(() => null);
+      if (tSnap && tSnap.exists()) {
+        serverTicket = tSnap.data() as MealTicket;
+      }
+    } catch {}
   }
 
-  // Ticket introuvable
-  if (!foundTicket) {
+  if (!serverTicket) {
     recordFraudLog({
-      matricule: cleanMat || 'INCONNU',
-      studentName: 'Non répertorié',
+      matricule: qrMat || 'INCONNU',
+      studentName: serverStudent?.displayName || 'Non répertorié',
       ticketNumber: cleanTicketNo,
-      reason: 'Tentative d\'utilisation d\'un numéro de ticket falsifié ou inexistant',
+      reason: 'Tentative de passage avec un ticket inexistant, non payé ou introuvable sur le serveur CROU',
       severity: 'critical'
     });
-
     return {
       status: 'invalid',
-      message: `🚨 TICKET INTROUVABLE (${cleanTicketNo}) : Ce numéro n'a jamais été émis par le CROU Korhogo !`
+      message: `🚨 TICKET INTROUVABLE OU NON PAYÉ (${cleanTicketNo}) : Aucune trace valide sur le serveur CROU Korhogo !`
     };
   }
 
-  // Contrôle d'usurpation de matricule si fourni
-  if (cleanMat && foundTicket.studentMatricule && cleanMat !== foundTicket.studentMatricule.toUpperCase()) {
+  // Re-normaliser l'identifiant canonique si l'entrée était un ancien id `tkt_...`
+  const canonicalSerial = (serverTicket.ticketNumber || cleanTicketNo).toUpperCase();
+  const ownerMat = (serverTicket.studentMatricule || '').trim().toUpperCase();
+
+  // C. Contrôle d'usurpation / QR transféré : si le QR code appartient à un ancien propriétaire après transfert
+  const normMat = (m: string) => m.replace(/^0+/, '').toUpperCase();
+  if (qrMat && ownerMat && normMat(qrMat) !== normMat(ownerMat)) {
     recordFraudLog({
-      matricule: cleanMat,
-      studentName: ownerStudent?.displayName || 'Étudiant',
-      ticketNumber: cleanTicketNo,
-      reason: `Usurpation de ticket : Présenté par ${cleanMat} mais appartient au matricule ${foundTicket.studentMatricule}`,
+      matricule: qrMat,
+      studentName: serverTicket.studentName || 'Étudiant',
+      ticketNumber: canonicalSerial,
+      reason: `QR code périmé / transféré : le QR indique ${qrMat} alors que le ticket appartient désormais à ${ownerMat}`,
       severity: 'critical'
     });
-
     return {
       status: 'fraud_detected',
-      ticket: foundTicket,
-      message: `🚨 FRAUDE DÉTECTÉE : Ce ticket appartient au matricule ${foundTicket.studentMatricule} et non à ${cleanMat} !`
+      ticket: serverTicket,
+      message: `🚨 TICKET TRANSFÉRÉ / FRAUDE : Ce ticket appartient désormais au matricule ${ownerMat} et non plus à ${qrMat} !`
     };
   }
 
-  // Contrôle de ticket déjà consommé
-  if (foundTicket.status === 'used') {
+  // Charger le propriétaire réel actuel depuis le serveur si ce n'était pas qrMat
+  if (!serverStudent || (ownerMat && normMat(serverStudent.matricule || '') !== normMat(ownerMat))) {
+    if (ownerMat) {
+      serverStudent = await fetchStudentRest(ownerMat).catch(() => serverStudent);
+    }
+  }
+
+  // Vérifier aussi que le ticket figure encore comme 'valid' dans le compte du propriétaire actuel
+  if (serverStudent && Array.isArray(serverStudent.savedTickets)) {
+    const ownerEntry = serverStudent.savedTickets.find(
+      t => t.ticketNumber === canonicalSerial || t.id === serverTicket!.id
+    );
+    if (ownerEntry?.status === 'used') {
+      recordFraudLog({
+        matricule: ownerMat || 'INCONNU',
+        studentName: serverStudent.displayName || serverTicket.studentName,
+        ticketNumber: canonicalSerial,
+        reason: `Tentative de double passage (statut déjà consommé à ${ownerEntry.usedTime || 'service précédent'})`,
+        severity: 'critical'
+      });
+      return {
+        status: 'used',
+        ticket: ownerEntry,
+        message: `🚨 FRAUDE / REFUS : Ticket DÉJÀ CONSOMMÉ à ${ownerEntry.usedTime || 'service précédent'} par ${serverStudent.displayName} (${ownerMat}) !`
+      };
+    }
+  }
+
+  if (serverTicket.status === 'used') {
     recordFraudLog({
-      matricule: foundTicket.studentMatricule,
-      studentName: foundTicket.studentName,
-      ticketNumber: cleanTicketNo,
-      reason: `Tentative de double passage au tourniquet avec un ticket déjà consommé à ${foundTicket.usedTime || 'service précédent'}`,
+      matricule: ownerMat || 'INCONNU',
+      studentName: serverTicket.studentName,
+      ticketNumber: canonicalSerial,
+      reason: `Tentative de double passage au tourniquet avec un ticket déjà consommé à ${serverTicket.usedTime || 'service précédent'}`,
       severity: 'critical'
     });
-
     return {
       status: 'used',
-      ticket: foundTicket,
-      message: `🚨 FRAUDE / REFUS : Ticket DÉJÀ CONSOMMÉ à ${foundTicket.usedTime || 'service précédent'} par ${foundTicket.studentName} (${foundTicket.studentMatricule}) !`
+      ticket: serverTicket,
+      message: `🚨 FRAUDE / REFUS : Ticket DÉJÀ CONSOMMÉ à ${serverTicket.usedTime || 'service précédent'} par ${serverTicket.studentName} (${ownerMat}) !`
     };
   }
 
-  // Validation du ticket : passer immédiatement le statut à 'used' en mémoire locale
-  foundTicket.status = 'used';
-  foundTicket.usedTime = new Date().toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+  // D. TRANSACTION ATOMIQUE DE VALIDATION (ticket_scans/{canonicalSerial} exists:false + maj tickets + maj étudiant)
+  const nowTime = new Date().toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+  const nowIso = new Date().toISOString();
+  const scanLockPayload = {
+    ticketNumber: canonicalSerial,
+    ticketId: serverTicket.id || canonicalSerial,
+    studentMatricule: ownerMat || qrMat || 'INCONNU',
+    studentName: serverTicket.studentName || serverStudent?.displayName || 'Étudiant UPGC',
+    dishName: serverTicket.dishName || 'Ticket Repas CROU',
+    scannedAt: nowIso,
+    scannedTime: nowTime
+  };
 
-  if (ownerStudent) {
-    ownerStudent.savedTickets = deduplicateTickets(
-      (ownerStudent.savedTickets || []).map(t =>
-        (t.ticketNumber === foundTicket!.ticketNumber || t.id === foundTicket!.id) ? foundTicket! : t
-      )
-    );
-    updateStudentInLocalRegistry(ownerStudent);
-    const activeLocal = getLocalUserProfile();
-    if (activeLocal && activeLocal.matricule?.toUpperCase() === ownerStudent.matricule?.toUpperCase()) {
-      saveLocalUserProfile(ownerStudent);
+  let lockedTicket: MealTicket | null = null;
+  let alreadyUsedReason: string | null = null;
+
+  // 1) Essayer via SDK runTransaction (garantit sérialisation serveur)
+  try {
+    lockedTicket = await runTransaction(db, async (tx) => {
+      const scanRef = doc(db, 'ticket_scans', canonicalSerial);
+      const tktRef = doc(db, 'tickets', canonicalSerial);
+      const legacyIdRef = serverTicket!.id && serverTicket!.id !== canonicalSerial
+        ? doc(db, 'tickets', serverTicket!.id)
+        : null;
+      const ownerSafeId = ownerMat ? sanitizeMatriculeId(ownerMat) : null;
+      const ownerRef = ownerSafeId ? doc(db, 'students', ownerSafeId) : null;
+
+      const [scanSnap, tktSnap, legacySnap, ownerSnap] = await Promise.all([
+        tx.get(scanRef),
+        tx.get(tktRef),
+        legacyIdRef ? tx.get(legacyIdRef) : Promise.resolve(null),
+        ownerRef ? tx.get(ownerRef) : Promise.resolve(null)
+      ]);
+
+      if (scanSnap.exists()) {
+        const sData = scanSnap.data() as any;
+        throw new Error(`ALREADY_SCANNED:${sData?.scannedTime || 'service précédent'}`);
+      }
+
+      const freshTicket = (tktSnap.exists() ? tktSnap.data() : (legacySnap && legacySnap.exists() ? legacySnap.data() : serverTicket)) as MealTicket;
+      if (freshTicket.status === 'used') {
+        throw new Error(`ALREADY_SCANNED:${freshTicket.usedTime || 'service précédent'}`);
+      }
+      if (qrMat && freshTicket.studentMatricule && normMat(qrMat) !== normMat(freshTicket.studentMatricule)) {
+        throw new Error(`TRANSFERRED_TO:${freshTicket.studentMatricule}`);
+      }
+
+      const usedTicket: MealTicket = {
+        ...freshTicket,
+        status: 'used',
+        usedTime: nowTime
+      };
+
+      tx.set(scanRef, scanLockPayload);
+      tx.set(tktRef, usedTicket, { merge: true });
+      if (legacyIdRef) {
+        tx.set(legacyIdRef, usedTicket, { merge: true });
+      }
+      if (ownerRef && ownerSnap && ownerSnap.exists()) {
+        const oData = ownerSnap.data() as UserProfile;
+        const nextSaved = deduplicateTickets(
+          (oData.savedTickets || []).map(t =>
+            (t.ticketNumber === canonicalSerial || t.id === usedTicket.id) ? usedTicket : t
+          )
+        );
+        tx.update(ownerRef, { savedTickets: nextSaved });
+      }
+
+      return usedTicket;
+    });
+  } catch (txErr: any) {
+    const errMsg = String(txErr?.message || '');
+    if (errMsg.startsWith('ALREADY_SCANNED:')) {
+      alreadyUsedReason = errMsg.split(':')[1] || 'service précédent';
+    } else if (errMsg.startsWith('TRANSFERRED_TO:')) {
+      const targetMat = errMsg.split(':')[1] || '';
+      return {
+        status: 'fraud_detected',
+        ticket: serverTicket,
+        message: `🚨 TICKET TRANSFÉRÉ : Ce ticket appartient désormais à ${targetMat} !`
+      };
+    } else {
+      // 2) Fallback atomique via REST :commit avec precondition exists: false sur ticket_scans
+      const usedTicket: MealTicket = {
+        ...serverTicket,
+        status: 'used',
+        usedTime: nowTime
+      };
+      const writes: any[] = [
+        {
+          collection: 'ticket_scans',
+          docId: canonicalSerial,
+          data: scanLockPayload,
+          preconditionExists: false
+        },
+        {
+          collection: 'tickets',
+          docId: canonicalSerial,
+          data: usedTicket as Record<string, any>
+        }
+      ];
+      if (serverTicket.id && serverTicket.id !== canonicalSerial) {
+        writes.push({
+          collection: 'tickets',
+          docId: serverTicket.id,
+          data: usedTicket as Record<string, any>
+        });
+      }
+      if (serverStudent && ownerMat) {
+        const nextSaved = deduplicateTickets(
+          (serverStudent.savedTickets || []).map(t =>
+            (t.ticketNumber === canonicalSerial || t.id === usedTicket.id) ? usedTicket : t
+          )
+        );
+        writes.push({
+          collection: 'students',
+          docId: sanitizeMatriculeId(serverStudent.matricule || ownerMat),
+          data: { savedTickets: nextSaved, lastSync: nowIso },
+          updateMask: ['savedTickets', 'lastSync']
+        });
+      }
+
+      const commitRes = await atomicCommitRest(writes);
+      if (commitRes.conflict) {
+        alreadyUsedReason = 'un autre scanner à l\'instant';
+      } else if (commitRes.ok) {
+        lockedTicket = usedTicket;
+      } else {
+        return {
+          status: 'invalid',
+          message: '⚠️ Connexion serveur requise pour verrouiller le ticket contre les doubles scans. Vérifiez le réseau et réessayez.'
+        };
+      }
     }
   }
 
-  // Synchronisation Firestore en tâche de fond (SDK + REST)
-  (async () => {
-    try {
-      saveTicketRest(foundTicket!).catch(() => {});
-      await Promise.all([
-        setDoc(doc(db, 'tickets', foundTicket!.id), foundTicket, { merge: true }),
-        setDoc(doc(db, 'tickets', foundTicket!.ticketNumber), foundTicket, { merge: true }),
-        (async () => {
-          if (foundTicket?.studentMatricule) {
-            const sSafeId = sanitizeMatriculeId(foundTicket.studentMatricule);
-            const sRef = doc(db, 'students', sSafeId);
-            const sSnap = await getDoc(sRef);
-            if (sSnap.exists()) {
-              const studentData = sSnap.data() as UserProfile;
-              const updatedList = deduplicateTickets(
-                (studentData.savedTickets || []).map(t =>
-                  (t.ticketNumber === foundTicket!.ticketNumber || t.id === foundTicket!.id) ? foundTicket! : t
-                )
-              );
-              await updateDoc(sRef, { savedTickets: updatedList });
-              patchStudentFieldsRest(foundTicket.studentMatricule, { savedTickets: updatedList }).catch(() => {});
-            }
-          }
-        })()
-      ]);
-    } catch (err) {
-      console.warn('Firestore async sync note:', err);
+  if (alreadyUsedReason || !lockedTicket) {
+    recordFraudLog({
+      matricule: ownerMat || qrMat || 'INCONNU',
+      studentName: serverTicket.studentName,
+      ticketNumber: canonicalSerial,
+      reason: `Tentative de double scan simultanée bloquée (${alreadyUsedReason || 'déjà consommé'})`,
+      severity: 'critical'
+    });
+    return {
+      status: 'used',
+      ticket: { ...serverTicket, status: 'used', usedTime: alreadyUsedReason || serverTicket.usedTime },
+      message: `🚨 FRAUDE / REFUS : Ticket DÉJÀ CONSOMMÉ (${alreadyUsedReason || 'service précédent'}) !`
+    };
+  }
+
+  // Mettre à jour les caches locaux APRÈS succès confirmé du verrou serveur
+  if (serverStudent) {
+    const updatedOwner: UserProfile = {
+      ...serverStudent,
+      savedTickets: deduplicateTickets(
+        (serverStudent.savedTickets || []).map(t =>
+          (t.ticketNumber === canonicalSerial || t.id === lockedTicket!.id) ? lockedTicket! : t
+        )
+      )
+    };
+    updateStudentInLocalRegistry(updatedOwner);
+    const activeLocal = getLocalUserProfile();
+    if (activeLocal && activeLocal.matricule?.toUpperCase() === updatedOwner.matricule?.toUpperCase()) {
+      saveLocalUserProfile(updatedOwner);
     }
-  })();
+  }
 
   return {
     status: 'valid',
-    ticket: foundTicket,
-    message: `✅ PASSAGE ACCORDÉ : Ticket valide pour "${foundTicket.dishName}" - ${foundTicket.studentName} (${foundTicket.studentMatricule})`
+    ticket: lockedTicket,
+    message: `✅ PASSAGE ACCORDÉ : Ticket valide pour "${lockedTicket.dishName}" - ${lockedTicket.studentName} (${lockedTicket.studentMatricule})`
   };
 }
 
@@ -1948,7 +2508,7 @@ export async function transferMealTicketToStudent(
   senderProfile: UserProfile,
   ticketIdOrNumber: string,
   recipientMatricule: string,
-  optionalNote?: string
+  _optionalNote?: string
 ): Promise<{
   success: boolean;
   error?: string;
@@ -1986,8 +2546,8 @@ export async function transferMealTicketToStudent(
     };
   }
 
-  const serialKey = ticketToTransfer.ticketNumber || ticketToTransfer.id;
-  const ticketIdKey = ticketToTransfer.id || serialKey;
+  const serialKey = (ticketToTransfer.ticketNumber || ticketToTransfer.id).trim().toUpperCase();
+  const ticketIdKey = (ticketToTransfer.id || serialKey).trim();
 
   if (activeTicketTransferLocks.has(serialKey) || activeTicketTransferLocks.has(ticketIdKey)) {
     return {
@@ -1998,10 +2558,22 @@ export async function transferMealTicketToStudent(
   activeTicketTransferLocks.add(serialKey);
   if (ticketIdKey) activeTicketTransferLocks.add(ticketIdKey);
 
-  const safeSenderId = sanitizeMatriculeId(senderMat);
-  const safeRecipientId = sanitizeMatriculeId(cleanRecipientMat);
+  // Résoudre le vrai ID de document de l'expéditeur et du destinataire (ex: avec/sans 0 initial)
+  const resolvedSenderDoc = senderMat ? await fetchStudentRest(senderMat).catch(() => null) : null;
+  const resolvedRecipientDoc = await fetchStudentRest(cleanRecipientMat).catch(() => null);
+  const safeSenderId = sanitizeMatriculeId(resolvedSenderDoc?.matricule || senderMat);
+  const safeRecipientId = sanitizeMatriculeId(resolvedRecipientDoc?.matricule || cleanRecipientMat);
 
   try {
+    // 0. Contrôle immédiat côté serveur que le ticket n'a pas déjà été scanné
+    const existingScan = await fetchTicketScanLockRest(serialKey).catch(() => null);
+    if (existingScan) {
+      return {
+        success: false,
+        error: `🚨 Transfert impossible : Ce ticket (${serialKey}) a déjà été scanné à ${existingScan.scannedTime || 'ce service'}.`
+      };
+    }
+
     let txResult: {
       updatedSender: UserProfile;
       updatedRecipient: UserProfile;
@@ -2009,19 +2581,28 @@ export async function transferMealTicketToStudent(
       recipientName: string;
     } | null = null;
 
+    const normMat = (m: string) => m.replace(/^0+/, '').toUpperCase();
+
     try {
       txResult = await runTransaction(db, async (tx) => {
         const senderRef = doc(db, 'students', safeSenderId);
         const recipientRef = doc(db, 'students', safeRecipientId);
         const tktSerialRef = doc(db, 'tickets', serialKey);
         const tktIdRef = (ticketIdKey && ticketIdKey !== serialKey) ? doc(db, 'tickets', ticketIdKey) : null;
+        const scanLockRef = doc(db, 'ticket_scans', serialKey);
 
-        const [senderSnap, recipientSnap, tktSerialSnap, tktIdSnap] = await Promise.all([
+        const [senderSnap, recipientSnap, tktSerialSnap, tktIdSnap, scanLockSnap] = await Promise.all([
           tx.get(senderRef),
           tx.get(recipientRef),
           tx.get(tktSerialRef),
-          tktIdRef ? tx.get(tktIdRef) : Promise.resolve(null)
+          tktIdRef ? tx.get(tktIdRef) : Promise.resolve(null),
+          tx.get(scanLockRef)
         ]);
+
+        if (scanLockSnap.exists()) {
+          const sData = scanLockSnap.data() as any;
+          throw new Error(`ALREADY_USED:${sData?.scannedTime || 'service précédent'}`);
+        }
 
         const cloudTicketDoc = (
           tktSerialSnap.exists()
@@ -2033,12 +2614,12 @@ export async function transferMealTicketToStudent(
           if (cloudTicketDoc.status === 'used') {
             throw new Error(`ALREADY_USED:${cloudTicketDoc.usedTime || 'service précédent'}`);
           }
-          if (cloudTicketDoc.studentMatricule && senderMat && cloudTicketDoc.studentMatricule.toUpperCase() !== senderMat) {
+          if (cloudTicketDoc.studentMatricule && senderMat && normMat(cloudTicketDoc.studentMatricule) !== normMat(senderMat)) {
             throw new Error(`ALREADY_TRANSFERRED:${cloudTicketDoc.studentMatricule}`);
           }
         }
 
-        const cloudSenderData = senderSnap.exists() ? (senderSnap.data() as UserProfile) : null;
+        const cloudSenderData = senderSnap.exists() ? (senderSnap.data() as any) : null;
         const authoritativeSenderTickets = deduplicateTickets(
           cloudSenderData && Array.isArray(cloudSenderData.savedTickets)
             ? cloudSenderData.savedTickets
@@ -2065,7 +2646,12 @@ export async function transferMealTicketToStudent(
           return true;
         });
 
-        const recipientData = recipientSnap.exists() ? (recipientSnap.data() as UserProfile) : null;
+        const prevTransferredOut: string[] = Array.isArray(cloudSenderData?.transferredOutSerials)
+          ? cloudSenderData.transferredOutSerials
+          : [];
+        const nextTransferredOut = Array.from(new Set([serialKey, ...prevTransferredOut])).slice(0, 150);
+
+        const recipientData = recipientSnap.exists() ? (recipientSnap.data() as any) : null;
         const recipientName = recipientData?.displayName || `Étudiant (${cleanRecipientMat})`;
         const recipientUid = recipientData?.uid || cleanRecipientMat;
 
@@ -2095,8 +2681,10 @@ export async function transferMealTicketToStudent(
           Array.isArray(recipientData?.savedTickets) ? recipientData.savedTickets : []
         );
 
-        // Ajouter STRICTEMENT ce 1 seul ticket chez le destinataire (zéro doublon)
         const nextRecipientTickets = deduplicateTickets([transferredTicket, ...existingRecipientTickets]);
+        const nextRecipientTransferredOut: string[] = Array.isArray(recipientData?.transferredOutSerials)
+          ? recipientData.transferredOutSerials.filter((s: string) => s.toUpperCase() !== serialKey)
+          : [];
 
         const nextSenderProfile: UserProfile = {
           ...senderProfile,
@@ -2122,6 +2710,7 @@ export async function transferMealTicketToStudent(
 
         tx.set(senderRef, {
           savedTickets: nextSenderTickets,
+          transferredOutSerials: nextTransferredOut,
           lastTransferAt: transferredTicket.transferredAt
         }, { merge: true });
 
@@ -2135,12 +2724,13 @@ export async function transferMealTicketToStudent(
           university: nextRecipientProfile.university || 'Université Peleforo Gbon Coulibaly (UPGC)',
           campus: nextRecipientProfile.campus || 'Campus UPGC Korhogo',
           savedTickets: nextRecipientTickets,
+          transferredOutSerials: nextRecipientTransferredOut,
           lastReceivedAt: transferredTicket.transferredAt
         }, { merge: true });
 
         tx.set(tktSerialRef, transferredTicket, { merge: true });
         if (tktIdRef) {
-          tx.set(tktIdRef, transferredTicket, { merge: true });
+          tx.delete(tktIdRef);
         }
 
         return {
@@ -2166,11 +2756,29 @@ export async function transferMealTicketToStudent(
         };
       }
 
-      // Fallback REST si transaction SDK impossible (réseau restreint)
-      console.warn('Firestore runTransaction transfer fallback REST:', txErr);
+      // Fallback ATOMIQUE via Firestore REST :commit (ne tolère AUCUNE écriture partielle!)
+      console.warn('Firestore runTransaction transfer fallback atomic REST:', txErr);
 
-      const restRecipient = await fetchStudentRest(cleanRecipientMat).catch(() => null);
-      const restSender = senderMat ? await fetchStudentRest(senderMat).catch(() => null) : null;
+      const [cloudTicket, restSender, restRecipient, scanCheck] = await Promise.all([
+        fetchTicketRest(serialKey).catch(() => null),
+        senderMat ? fetchStudentRest(senderMat).catch(() => null) : Promise.resolve(null),
+        fetchStudentRest(cleanRecipientMat).catch(() => null),
+        fetchTicketScanLockRest(serialKey).catch(() => null)
+      ]);
+
+      if (scanCheck || cloudTicket?.status === 'used') {
+        return {
+          success: false,
+          error: `🚨 Transfert impossible : Ce ticket (${serialKey}) a déjà été scanné et consommé.`
+        };
+      }
+
+      if (cloudTicket?.studentMatricule && senderMat && normMat(cloudTicket.studentMatricule) !== normMat(senderMat)) {
+        return {
+          success: false,
+          error: "Ce ticket a déjà été transféré à un autre étudiant."
+        };
+      }
 
       const baseSenderTickets = deduplicateTickets(
         restSender && Array.isArray(restSender.savedTickets) ? restSender.savedTickets : senderTickets
@@ -2239,11 +2847,61 @@ export async function transferMealTicketToStudent(
         savedTickets: nextRecipientTickets
       };
 
-      if (senderMat) {
-        await patchStudentFieldsRest(senderMat, { savedTickets: nextSenderTickets }).catch(() => {});
+      const prevOut = Array.isArray((restSender as any)?.transferredOutSerials)
+        ? (restSender as any).transferredOutSerials
+        : [];
+      const nextOut = Array.from(new Set([serialKey, ...prevOut])).slice(0, 150);
+
+      const writes: any[] = [
+        {
+          collection: 'students',
+          docId: safeSenderId,
+          data: {
+            savedTickets: nextSenderTickets,
+            transferredOutSerials: nextOut,
+            lastTransferAt: transferredTicket.transferredAt
+          },
+          updateMask: ['savedTickets', 'transferredOutSerials', 'lastTransferAt']
+        },
+        {
+          collection: 'students',
+          docId: safeRecipientId,
+          data: {
+            uid: nextRecipientProfile.uid,
+            matricule: cleanRecipientMat,
+            displayName: recipientName,
+            email: nextRecipientProfile.email,
+            role: nextRecipientProfile.role || 'student',
+            balance: typeof nextRecipientProfile.balance === 'number' ? nextRecipientProfile.balance : 0,
+            university: nextRecipientProfile.university || 'Université Peleforo Gbon Coulibaly (UPGC)',
+            campus: nextRecipientProfile.campus || 'Campus UPGC Korhogo',
+            savedTickets: nextRecipientTickets,
+            lastReceivedAt: transferredTicket.transferredAt
+          },
+          updateMask: ['uid', 'matricule', 'displayName', 'email', 'role', 'balance', 'university', 'campus', 'savedTickets', 'lastReceivedAt']
+        },
+        {
+          collection: 'tickets',
+          docId: serialKey,
+          data: transferredTicket as Record<string, any>
+        }
+      ];
+
+      if (ticketIdKey && ticketIdKey !== serialKey) {
+        writes.push({
+          collection: 'tickets',
+          docId: ticketIdKey,
+          deleteDoc: true
+        });
       }
-      await saveStudentRest(nextRecipientProfile).catch(() => {});
-      await saveTicketRest(transferredTicket).catch(() => {});
+
+      const restCommit = await atomicCommitRest(writes);
+      if (!restCommit.ok) {
+        return {
+          success: false,
+          error: 'Connexion serveur requise pour effectuer ce transfert en toute sécurité. Aucun ticket n\'a été envoyé.'
+        };
+      }
 
       txResult = {
         updatedSender: nextSenderProfile,
@@ -2253,25 +2911,23 @@ export async function transferMealTicketToStudent(
       };
     }
 
-    // Mémoriser ce ticket comme transféré hors de ce compte pour empêcher toute réinjection locale
-    markTicketTransferredOut(txResult.transferredTicket);
+    // Mémoriser de façon PERSISTANTE que ce ticket est sorti de ce compte
+    markTicketTransferredOut(txResult.transferredTicket, senderMat);
+    clearTicketTransferredOut(txResult.transferredTicket, cleanRecipientMat);
 
-    // Mise à jour locale immédiate de l'expéditeur et du destinataire
+    // Mise à jour locale immédiate de l'expéditeur et du destinataire (uniquement APRÈS succès serveur)
     saveLocalUserProfile(txResult.updatedSender);
     if (senderMat) {
       try {
         localStorage.setItem(`crou_student_vault_${senderMat}`, JSON.stringify(txResult.updatedSender.savedTickets));
       } catch {}
       updateStudentInLocalRegistry(txResult.updatedSender);
-      patchStudentFieldsRest(senderMat, { savedTickets: txResult.updatedSender.savedTickets }).catch(() => {});
     }
 
     try {
       localStorage.setItem(`crou_student_vault_${cleanRecipientMat}`, JSON.stringify(txResult.updatedRecipient.savedTickets));
     } catch {}
     updateStudentInLocalRegistry(txResult.updatedRecipient);
-    saveStudentRest(txResult.updatedRecipient).catch(() => {});
-    saveTicketRest(txResult.transferredTicket).catch(() => {});
 
     return {
       success: true,
@@ -2298,15 +2954,23 @@ export function subscribeToStudentProfile(
   if (!matricule) return () => {};
   const cleanMat = matricule.trim().toUpperCase();
   const safeId = sanitizeMatriculeId(cleanMat);
+  const normMat = (m?: string) => (m || '').trim().replace(/^0+/, '').toUpperCase();
+  const cleanMatNorm = normMat(cleanMat);
 
   try {
     const unsub = onSnapshot(doc(db, 'students', safeId), (snapshot) => {
       if (snapshot.exists()) {
-        const cloudData = snapshot.data() as UserProfile;
+        const cloudData = snapshot.data() as any;
         const currentLocal = getLocalUserProfile();
         const localTickets = currentLocal?.savedTickets || [];
         const hasCloudTicketsArray = Array.isArray(cloudData.savedTickets);
-        const cloudTickets = hasCloudTicketsArray ? cloudData.savedTickets : localTickets;
+        const cloudTickets: MealTicket[] = hasCloudTicketsArray ? cloudData.savedTickets : localTickets;
+
+        const cloudTransferredOutSet = new Set<string>(
+          Array.isArray(cloudData.transferredOutSerials)
+            ? cloudData.transferredOutSerials.map((s: any) => String(s).toUpperCase())
+            : []
+        );
 
         // Préserver le statut 'used' si un ticket toujours présent dans le compte vient d'être scanné
         const localUsedMap = new Map<string, string>();
@@ -2320,9 +2984,23 @@ export function subscribeToStudentProfile(
         const filteredCloud = cloudTickets
           .filter(t => {
             if (!t) return false;
-            if (isRecentlyTransferredOut(t)) return false;
-            if (t.studentMatricule && t.studentMatricule.toUpperCase() !== cleanMat) return false;
-            if (t.transferredTo && t.transferredTo.toUpperCase() !== cleanMat && t.studentMatricule?.toUpperCase() !== cleanMat) return false;
+            if (isTicketTransferredOutFor(t, cleanMat)) return false;
+            const tSerial = (t.ticketNumber || '').trim().toUpperCase();
+            if (
+              tSerial &&
+              cloudTransferredOutSet.has(tSerial) &&
+              normMat(t.transferredTo) !== cleanMatNorm
+            ) {
+              return false;
+            }
+            if (t.studentMatricule && normMat(t.studentMatricule) !== cleanMatNorm) return false;
+            if (
+              t.transferredTo &&
+              normMat(t.transferredTo) !== cleanMatNorm &&
+              normMat(t.studentMatricule) !== cleanMatNorm
+            ) {
+              return false;
+            }
             return true;
           })
           .map(t => {
@@ -2332,6 +3010,21 @@ export function subscribeToStudentProfile(
             }
             return t;
           });
+
+        // Protection critique : un snapshot provenant uniquement du cache local (fromCache)
+        // ne doit jamais effacer des tickets déjà validés localement s'ils ne sont pas marqués transférés.
+        if (snapshot.metadata?.fromCache && filteredCloud.length < localTickets.length) {
+          const allMissingWereTransferred = localTickets.every(lt => {
+            const key = lt.ticketNumber || lt.id;
+            const presentInCloud = filteredCloud.some(ct => ct.ticketNumber === lt.ticketNumber || ct.id === lt.id);
+            if (presentInCloud) return true;
+            const serial = (lt.ticketNumber || '').trim().toUpperCase();
+            return isTicketTransferredOutFor(lt, cleanMat) || (serial && cloudTransferredOutSet.has(serial));
+          });
+          if (!allMissingWereTransferred) {
+            return;
+          }
+        }
 
         const mergedList = deduplicateTickets(filteredCloud);
 
@@ -2356,7 +3049,7 @@ export function subscribeToStudentProfile(
           ...cloudData,
           pinSalt: cloudData.pinSalt || (adminResetPin ? undefined : currentLocal?.pinSalt),
           pinHash: cloudData.pinHash || (adminResetPin ? undefined : currentLocal?.pinHash),
-          matricule: cleanMat,
+          matricule: cloudData.matricule || cleanMat,
           savedTickets: mergedList
         };
 
@@ -2374,11 +3067,9 @@ export function subscribeToStudentProfile(
   }
 }
 
-
-
-
 /**
- * Hydrate ou crée un UserProfile CROU coordonné avec un utilisateur Supabase Auth
+ * Hydrate ou crée un UserProfile CROU coordonné avec un utilisateur Supabase Auth.
+ * Sécurisé contre l'usurpation de matricule (refuse de lier un compte e-mail à un matricule déjà détenu par un tiers).
  */
 export async function hydrateOrCreateProfileForSupabaseUser(
   sbUser: SupabaseUser,
@@ -2390,8 +3081,8 @@ export async function hydrateOrCreateProfileForSupabaseUser(
   const fallbackMat = `SUPA-${sbUser.id.replace(/-/g, '').slice(0, 8).toUpperCase()}`;
   let cleanMatricule = rawMetaMat || fallbackMat;
 
-  // Chercher d'abord si un profil existe déjà dans Firestore par e-mail
-  let cloudProfile: (UserProfile & { passwordHash?: string }) | null = null;
+  // 1. Chercher d'abord si un profil appartient déjà à cet e-mail ou à cet UID Supabase
+  let cloudProfile: (UserProfile & { passwordHash?: string; supabaseUid?: string; authProvider?: string }) | null = null;
   if (cleanEmail) {
     try {
       const emailQ = query(collection(db, 'students'), where('email', '==', cleanEmail), limit(1));
@@ -2405,21 +3096,56 @@ export async function hydrateOrCreateProfileForSupabaseUser(
     } catch {}
   }
 
-  // Sinon chercher par matricule (REST + SDK)
-  if (!cloudProfile) {
+  // 2. Sinon vérifier le matricule fourni dans les métadonnées (protection anti-usurpation)
+  if (!cloudProfile && rawMetaMat) {
+    let candidateProfile: any = null;
     try {
-      cloudProfile = await fetchStudentRest(cleanMatricule);
+      candidateProfile = await fetchStudentRest(rawMetaMat);
     } catch {}
-  }
-  const safeId = sanitizeMatriculeId(cleanMatricule);
-  if (!cloudProfile) {
-    try {
-      const snap = await getDoc(doc(db, 'students', safeId));
-      if (snap.exists()) {
-        cloudProfile = snap.data() as any;
+    if (!candidateProfile) {
+      try {
+        const snap = await getDocFromServer(doc(db, 'students', sanitizeMatriculeId(rawMetaMat)));
+        if (snap.exists()) {
+          candidateProfile = snap.data() as any;
+        }
+      } catch {}
+    }
+
+    if (candidateProfile) {
+      if (candidateProfile.isBlocked) {
+        return {
+          success: false,
+          error: candidateProfile.blockedReason || '⚠️ Ce compte est bloqué pour sécurité. Veuillez vous adresser à l’administration CROU.'
+        };
       }
+      const existingSupabaseUid = candidateProfile.supabaseUid;
+      const existingEmail = (candidateProfile.email || '').trim().toLowerCase();
+      const ownsByUid = Boolean(existingSupabaseUid && existingSupabaseUid === sbUser.id);
+      const ownsByEmail = Boolean(cleanEmail && existingEmail === cleanEmail);
+
+      if (!ownsByUid && !ownsByEmail) {
+        return {
+          success: false,
+          error: `Le matricule ${rawMetaMat} appartient déjà à un autre compte étudiant. Connectez-vous avec ce matricule ou inscrivez-vous sans réutiliser ce matricule.`
+        };
+      }
+      cloudProfile = candidateProfile;
+    }
+  } else if (!cloudProfile) {
+    const safeFallbackId = sanitizeMatriculeId(cleanMatricule);
+    try {
+      const restFallback = await fetchStudentRest(cleanMatricule);
+      if (restFallback) cloudProfile = restFallback as any;
     } catch {}
+    if (!cloudProfile) {
+      try {
+        const snap = await getDocFromServer(doc(db, 'students', safeFallbackId));
+        if (snap.exists()) cloudProfile = snap.data() as any;
+      } catch {}
+    }
   }
+
+  const safeId = sanitizeMatriculeId(cleanMatricule);
 
   if (cloudProfile?.isBlocked) {
     return {
@@ -2464,9 +3190,9 @@ export async function hydrateOrCreateProfileForSupabaseUser(
   updateStudentInLocalRegistry(profile, fallbackPass || base?.passwordHash);
   saveLocalUserProfile(profile);
 
-  // Synchroniser en arrière-plan vers Firestore (pour multi-appareils & contrôle admin)
-  try {
-    saveStudentRest(profile, fallbackPass || base?.passwordHash || 'supabase-auth').catch(() => {});
+  // Attendre réellement la persistance Firestore pour éviter toute perte si l'utilisateur quitte/balaye l'app juste après
+  await Promise.allSettled([
+    saveStudentRest(profile, fallbackPass || base?.passwordHash || 'supabase-auth'),
     setDoc(
       doc(db, 'students', safeId),
       {
@@ -2476,8 +3202,8 @@ export async function hydrateOrCreateProfileForSupabaseUser(
         lastLogin: new Date().toISOString()
       },
       { merge: true }
-    ).catch(() => {});
-  } catch {}
+    )
+  ]);
 
   return { success: true, user: profile };
 }
@@ -2514,16 +3240,34 @@ export async function registerStudentWithEmail(data: {
     return { success: false, error: 'Le mot de passe doit contenir au moins 6 caractères (exigence Supabase Auth).' };
   }
 
+  // Protection anti-usurpation : refuser de rattacher un matricule existant à un nouveau compte e-mail
   if (cleanMatricule) {
+    let existing: any = null;
     try {
-      const existing = await fetchStudentRest(cleanMatricule);
-      if (existing?.isBlocked) {
+      existing = await fetchStudentRest(cleanMatricule);
+    } catch {}
+    if (!existing) {
+      try {
+        const snap = await getDocFromServer(doc(db, 'students', sanitizeMatriculeId(cleanMatricule)));
+        if (snap.exists()) existing = snap.data();
+      } catch {}
+    }
+
+    if (existing) {
+      if (existing.isBlocked) {
         return {
           success: false,
           error: `⚠️ Ce matricule (${cleanMatricule}) est bloqué pour sécurité. Adressez-vous à l’administration CROU.`
         };
       }
-    } catch {}
+      const existingEmail = (existing.email || '').trim().toLowerCase();
+      if (existingEmail !== cleanEmail) {
+        return {
+          success: false,
+          error: `Ce numéro de matricule (${cleanMatricule}) est déjà enregistré. Connectez-vous avec votre matricule ou laissez le champ matricule vide.`
+        };
+      }
+    }
   }
 
   const campus = data.ufr ? `UPGC Korhogo - ${data.ufr}` : 'Campus UPGC Korhogo';
@@ -2610,3 +3354,5 @@ export async function loginStudentWithEmail(
     user: synced
   };
 }
+
+
