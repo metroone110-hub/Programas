@@ -59,6 +59,8 @@ import { AndroidApkModal } from './components/AndroidApkModal';
 import { TicketsView } from './components/TicketsView';
 import { ProfileView } from './components/ProfileView';
 import { RadarView } from './components/RadarView';
+import { QueueConsentModal } from './components/QueueConsentModal';
+import { useQueueLocation } from './hooks/useQueueLocation';
 import { QueueRadarSnapshot, subscribeToQueueRadar } from './services/queueRadar';
 import { checkPaymentStatus, getPendingPayment, clearPendingPayment } from './services/jekoPayment';
 import { triggerHaptic } from './utils/haptics';
@@ -124,6 +126,7 @@ export const App: React.FC = () => {
   const [activeBottomTab, setActiveBottomTab] = useState<BottomTabId>('home');
   const [radarSummary, setRadarSummary] = useState<QueueRadarSnapshot | null>(null);
   const [mapsQuotaExceeded, setMapsQuotaExceeded] = useState<boolean>(false);
+  const [introDone, setIntroDone] = useState<boolean>(false);
   const recoveringPendingRef = useRef<boolean>(false);
 
   useEffect(() => {
@@ -138,6 +141,13 @@ export const App: React.FC = () => {
     });
     return unsub;
   }, [selectedCanteen.id]);
+
+  const queueLocation = useQueueLocation(
+    selectedCanteen.id,
+    introDone,
+    showBlackPortal,
+    setRadarSummary
+  );
 
   const showToast = (msg: string) => {
     setToastMsg(msg);
@@ -769,7 +779,13 @@ export const App: React.FC = () => {
         }}
       >
         <div className="min-h-screen bg-[var(--ios-bg)] text-[var(--ios-fg)] flex flex-col relative w-full max-w-full">
-          <TicketIntro />
+          <TicketIntro onDone={() => setIntroDone(true)} />
+          <QueueConsentModal
+            isOpen={queueLocation.showConsentModal}
+            canteenName={selectedCanteen.name}
+            onAccept={queueLocation.acceptLocationPrompt}
+            onDecline={queueLocation.declineLocationPrompt}
+          />
 
           <BlackGatewayPortal
             isOpen={showBlackPortal}
@@ -889,16 +905,16 @@ export const App: React.FC = () => {
                         <div className="min-w-0">
                           <div className="flex items-center gap-2">
                             <p className="text-[14.5px] font-extrabold text-[var(--ios-fg)] truncate">
-                              Radar File 65 m · En direct
+                              Radar File 65 m
                             </p>
                             <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-500 text-[10.5px] font-extrabold">
-                              GPS Opt-in
+                              En direct
                             </span>
                           </div>
                           <p className="text-[12.5px] text-[var(--ios-fg-secondary)] truncate mt-0.5">
                             {radarSummary
-                              ? `${radarSummary.activeCount} étudiant(s) dans le rayon 65 m · ${radarSummary.activeCount === 0 ? 'Zone fluide' : `Attente ~${radarSummary.estimatedWaitMinutes} min`}`
-                              : 'Voir l’affluence réelle sur Google Maps avant de venir'}
+                              ? `${radarSummary.activeCount} en file · ${radarSummary.activeCount === 0 ? 'Fluide' : `~${radarSummary.estimatedWaitMinutes} min`}`
+                              : 'Voir le monde sur la carte'}
                           </p>
                         </div>
                       </div>
@@ -1188,6 +1204,7 @@ export const App: React.FC = () => {
                     selectedCanteen={selectedCanteen}
                     onSelectCanteen={setSelectedCanteen}
                     onSnapshotUpdate={setRadarSummary}
+                    location={queueLocation}
                   />
                 </motion.div>
               )}

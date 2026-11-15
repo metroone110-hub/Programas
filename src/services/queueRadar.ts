@@ -37,6 +37,7 @@ export interface HeartbeatResult {
 
 const SESSION_ID_KEY = 'programas_radar_session_id';
 const CONSENT_STORAGE_KEY = 'programas_radar_opt_in';
+const FIRST_PROMPT_SEEN_KEY = 'programas_first_location_prompt_v1';
 
 export function getRadarSessionId(): string {
   try {
@@ -59,6 +60,20 @@ export function getSavedRadarConsent(): boolean {
   } catch {
     return false;
   }
+}
+
+export function hasSeenFirstLocationPrompt(): boolean {
+  try {
+    return localStorage.getItem(FIRST_PROMPT_SEEN_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function markFirstLocationPromptSeen(): void {
+  try {
+    localStorage.setItem(FIRST_PROMPT_SEEN_KEY, '1');
+  } catch {}
 }
 
 export function setSavedRadarConsent(granted: boolean): void {
