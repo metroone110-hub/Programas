@@ -22,6 +22,7 @@ import {
   RefreshCw,
   Timer,
   Users,
+  Layers,
 } from 'lucide-react';
 import { Canteen } from '../types';
 import {
@@ -83,7 +84,8 @@ const MapCameraController: React.FC<{
   recenterNonce: number;
   userPos: { lat: number; lng: number } | null;
   focusUserNonce: number;
-}> = ({ center, recenterNonce, userPos, focusUserNonce }) => {
+  mapTypeId: 'roadmap' | 'hybrid';
+}> = ({ center, recenterNonce, userPos, focusUserNonce, mapTypeId }) => {
   const map = useMap();
 
   useEffect(() => {
@@ -97,6 +99,11 @@ const MapCameraController: React.FC<{
     map.panTo(userPos);
     map.setZoom(16);
   }, [map, userPos, focusUserNonce]);
+
+  useEffect(() => {
+    if (!map) return;
+    map.setMapTypeId(mapTypeId);
+  }, [map, mapTypeId]);
 
   return null;
 };
@@ -366,6 +373,7 @@ export const RadarView: React.FC<Props> = ({
   const [snapshot, setSnapshot] = useState<QueueRadarSnapshot | null>(null);
   const [subTab, setSubTab] = useState<RadarSubTab>('presence');
   const [recenterNonce, setRecenterNonce] = useState<number>(0);
+  const [mapTypeId, setMapTypeId] = useState<'roadmap' | 'hybrid'>('hybrid');
   const [focusUserNonce, setFocusUserNonce] = useState<number>(0);
 
   const [summaries, setSummaries] = useState<QueueRadarSnapshot[]>([]);
@@ -534,6 +542,7 @@ export const RadarView: React.FC<Props> = ({
                 mapId="DEMO_MAP_ID"
                 defaultCenter={{ lat: selectedCanteen.lat, lng: selectedCanteen.lng }}
                 defaultZoom={18}
+                mapTypeId={mapTypeId}
                 gestureHandling="greedy"
                 disableDefaultUI={false}
                 streetViewControl={false}
@@ -547,6 +556,7 @@ export const RadarView: React.FC<Props> = ({
                   recenterNonce={recenterNonce}
                   userPos={userCoords ? { lat: userCoords.lat, lng: userCoords.lng } : null}
                   focusUserNonce={focusUserNonce}
+                  mapTypeId={mapTypeId}
                 />
 
                 <GeofenceCircle65m
@@ -618,6 +628,19 @@ export const RadarView: React.FC<Props> = ({
                 <span>Moi</span>
               </button>
             )}
+
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic('light');
+                setMapTypeId((prev) => (prev === 'hybrid' ? 'roadmap' : 'hybrid'));
+              }}
+              aria-label="Basculer entre vue Plan et vue Satellite"
+              className="pointer-events-auto ios-btn-spring px-3 py-2 rounded-full bg-white/95 dark:bg-[#1c1c1e]/95 text-[var(--ios-fg)] border border-[var(--ios-border)] shadow-md text-[12px] font-bold flex items-center gap-1.5"
+            >
+              <Layers className="w-3.5 h-3.5 text-[#ea580c]" />
+              <span>{mapTypeId === 'hybrid' ? 'Plan' : 'Satellite'}</span>
+            </button>
           </div>
         </div>
 

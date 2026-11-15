@@ -127,6 +127,7 @@ export const App: React.FC = () => {
   const [radarSummary, setRadarSummary] = useState<QueueRadarSnapshot | null>(null);
   const [mapsQuotaExceeded, setMapsQuotaExceeded] = useState<boolean>(false);
   const [introDone, setIntroDone] = useState<boolean>(false);
+  const [pinUnlocked, setPinUnlocked] = useState<boolean>(false);
   const recoveringPendingRef = useRef<boolean>(false);
 
   useEffect(() => {
@@ -144,8 +145,7 @@ export const App: React.FC = () => {
 
   const queueLocation = useQueueLocation(
     selectedCanteen.id,
-    introDone,
-    showBlackPortal,
+    introDone && pinUnlocked && !showBlackPortal,
     setRadarSummary
   );
 
@@ -768,6 +768,7 @@ export const App: React.FC = () => {
         onPinUpdated={(pinSalt, pinHash) => {
           setUser((prev) => (prev ? { ...prev, pinSalt, pinHash, pinFails: 0 } : prev));
         }}
+        onOpenChange={setPinUnlocked}
         onForgot={handleLogout}
         onAccountBlocked={(_mat, reason) => {
           logoutUser().catch(() => {});

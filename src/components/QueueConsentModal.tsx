@@ -1,4 +1,5 @@
 import React from 'react';
+import ReactDOM from 'react-dom';
 import { MapPin, X } from 'lucide-react';
 import { triggerHaptic } from '../utils/haptics';
 
@@ -15,16 +16,25 @@ export const QueueConsentModal: React.FC<Props> = ({
   onAccept,
   onDecline,
 }) => {
-  if (!isOpen) return null;
+  if (!isOpen || typeof document === 'undefined') return null;
 
-  return (
+  return ReactDOM.createPortal(
     <div
       role="dialog"
       aria-modal="true"
       aria-labelledby="radar-consent-title"
-      className="fixed inset-0 z-[110] flex items-center justify-center p-5 bg-black/70 backdrop-blur-md animate-fadeIn"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) {
+          triggerHaptic('light');
+          onDecline();
+        }
+      }}
+      className="fixed inset-0 z-[99990] flex items-center justify-center p-5 bg-black/70 backdrop-blur-md"
     >
-      <div className="w-full max-w-sm bg-[var(--ios-surface)] text-[var(--ios-fg)] border border-[var(--ios-border)] rounded-[28px] p-6 shadow-2xl text-center space-y-4 relative">
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-sm bg-[var(--ios-surface)] text-[var(--ios-fg)] border border-[var(--ios-border)] rounded-[28px] p-6 shadow-2xl text-center space-y-4 relative"
+      >
         <button
           type="button"
           onClick={() => {
@@ -32,7 +42,7 @@ export const QueueConsentModal: React.FC<Props> = ({
             onDecline();
           }}
           aria-label="Fermer"
-          className="absolute top-4 right-4 w-8 h-8 rounded-full bg-[var(--ios-bg)] border border-[var(--ios-border)] flex items-center justify-center text-[var(--ios-fg-secondary)]"
+          className="cursor-pointer touch-manipulation absolute top-4 right-4 w-9 h-9 rounded-full bg-[var(--ios-bg)] border border-[var(--ios-border)] flex items-center justify-center text-[var(--ios-fg-secondary)]"
         >
           <X className="w-4 h-4" />
         </button>
@@ -60,7 +70,7 @@ export const QueueConsentModal: React.FC<Props> = ({
               triggerHaptic('medium');
               onAccept();
             }}
-            className="ios-btn-spring w-full min-h-[50px] px-4 rounded-[18px] bg-[#ea580c] text-white font-extrabold text-[15px] shadow-lg shadow-[#ea580c]/25"
+            className="cursor-pointer touch-manipulation ios-btn-spring w-full min-h-[50px] px-4 rounded-[18px] bg-[#ea580c] text-white font-extrabold text-[15px] shadow-lg shadow-[#ea580c]/25"
           >
             Autoriser ma position
           </button>
@@ -70,12 +80,13 @@ export const QueueConsentModal: React.FC<Props> = ({
               triggerHaptic('light');
               onDecline();
             }}
-            className="ios-btn-spring w-full min-h-[44px] px-4 rounded-[18px] bg-[var(--ios-bg)] border border-[var(--ios-border)] text-[var(--ios-fg-secondary)] font-bold text-[14px]"
+            className="cursor-pointer touch-manipulation ios-btn-spring w-full min-h-[44px] px-4 rounded-[18px] bg-[var(--ios-bg)] border border-[var(--ios-border)] text-[var(--ios-fg-secondary)] font-bold text-[14px]"
           >
             Plus tard
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };

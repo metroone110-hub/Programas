@@ -32,8 +32,7 @@ export interface QueueLocationState {
 
 export function useQueueLocation(
   canteenId: string,
-  introDone: boolean,
-  blockedByAuthModal: boolean,
+  readyToPrompt: boolean,
   onSnapshot?: (snapshot: QueueRadarSnapshot) => void
 ): QueueLocationState {
   const [sharingActive, setSharingActive] = useState<boolean>(false);
@@ -177,7 +176,7 @@ export function useQueueLocation(
 
   // Affiche la notification centrée une seule fois à la première entrée dans l'application
   useEffect(() => {
-    if (!introDone || blockedByAuthModal || firstPromptCheckedRef.current) return;
+    if (!readyToPrompt || firstPromptCheckedRef.current) return;
     firstPromptCheckedRef.current = true;
     if (!getSavedRadarConsent() && !hasSeenFirstLocationPrompt()) {
       const timer = window.setTimeout(() => {
@@ -185,7 +184,7 @@ export function useQueueLocation(
       }, 450);
       return () => window.clearTimeout(timer);
     }
-  }, [introDone, blockedByAuthModal]);
+  }, [readyToPrompt]);
 
   // Quand l'utilisateur change de Resto U pendant le partage actif
   const prevCanteenRef = useRef<string>(canteenId);

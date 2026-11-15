@@ -12,19 +12,19 @@ export interface CanteenGeoConfig {
 export const CANTEENS_GEO: Record<string, CanteenGeoConfig> = {
   'resto-upgc-1': {
     id: 'resto-upgc-1',
-    name: 'Resto U 1 - Campus Principal (UPGC)',
-    lat: 9.4265865,
-    lng: -5.628873,
-    radiusMeters: 65,
-    placeId: 'ChIJWXNyhYXJtQ8Rq90w86rC5lA',
-  },
-  'resto-upgc-2': {
-    id: 'resto-upgc-2',
-    name: 'Resto U 2 - Cité Universitaire (CROUK)',
+    name: 'Resto U 1 - Restaurant CROU-K (UPGC)',
     lat: 9.4290636,
     lng: -5.6348941,
     radiusMeters: 65,
     placeId: 'ChIJg0JvrNjJtQ8RywEDvvd7WOw',
+  },
+  'resto-upgc-2': {
+    id: 'resto-upgc-2',
+    name: 'Resto U 2 - Campus Principal (UPGC)',
+    lat: 9.4265865,
+    lng: -5.628873,
+    radiusMeters: 65,
+    placeId: 'ChIJWXNyhYXJtQ8Rq90w86rC5lA',
   },
   'resto-cocody-1': {
     id: 'resto-cocody-1',

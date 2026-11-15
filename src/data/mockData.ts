@@ -3,7 +3,22 @@ import { Canteen, Dish } from '../types';
 export const INITIAL_CANTEENS: Canteen[] = [
   {
     id: 'resto-upgc-1',
-    name: 'Resto U 1 - Campus Principal (UPGC)',
+    name: 'Resto U 1 - Restaurant CROU-K (UPGC)',
+    campus: 'CROU Korhogo · UPGC',
+    city: 'Korhogo',
+    status: 'ouvert',
+    crowdLevel: 'faible',
+    waitingTimeMinutes: 0,
+    openingHoursDejeuner: '11h30 - 14h30',
+    openingHoursDiner: '18h30 - 21h00',
+    address: 'C9H8+J2H, Restaurant CROU-K UPGC, Korhogo',
+    lat: 9.4290636,
+    lng: -5.6348941,
+    placeId: 'ChIJg0JvrNjJtQ8RywEDvvd7WOw'
+  },
+  {
+    id: 'resto-upgc-2',
+    name: 'Resto U 2 - Campus Principal (UPGC)',
     campus: 'Université Peleforo Gon Coulibaly',
     city: 'Korhogo',
     status: 'ouvert',
@@ -15,21 +30,6 @@ export const INITIAL_CANTEENS: Canteen[] = [
     lat: 9.4265865,
     lng: -5.628873,
     placeId: 'ChIJWXNyhYXJtQ8Rq90w86rC5lA'
-  },
-  {
-    id: 'resto-upgc-2',
-    name: 'Resto U 2 - Cité Universitaire (CROUK)',
-    campus: 'CROU Korhogo',
-    city: 'Korhogo',
-    status: 'ouvert',
-    crowdLevel: 'faible',
-    waitingTimeMinutes: 0,
-    openingHoursDejeuner: '11h30 - 14h30',
-    openingHoursDiner: '18h30 - 21h00',
-    address: 'Face aux Résidences Universitaires CROUK, Korhogo',
-    lat: 9.4290636,
-    lng: -5.6348941,
-    placeId: 'ChIJg0JvrNjJtQ8RywEDvvd7WOw'
   },
   {
     id: 'resto-cocody-1',
