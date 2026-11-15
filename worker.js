@@ -13,8 +13,9 @@
  */
 
 import { RateLimiter, coarseLimit, rateLimit } from './worker/rateLimit.ts';
+import { QueueRadarRoom, handleQueueRadarRequest } from './worker/queueRadar.ts';
 
-export { RateLimiter };
+export { RateLimiter, QueueRadarRoom };
 
 const DEFAULT_JEKO_API_KEY = 'jeko_76053a559816e40d1db0edcf7976413a7aed85fdcc27cc6aadc0f0de9a9a85ec';
 const DEFAULT_JEKO_KEY_ID = '32d9d6ef-d182-47bc-82ba-9c92c41510f3';
