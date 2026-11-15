@@ -379,6 +379,7 @@ export const RadarView: React.FC<Props> = ({
   const [showConsentModal, setShowConsentModal] = useState<boolean>(false);
   const [sharingActive, setSharingActive] = useState<boolean>(false);
   const [gpsError, setGpsError] = useState<string | null>(null);
+  const [gpsPermissionDenied, setGpsPermissionDenied] = useState<boolean>(false);
   const [userCoords, setUserCoords] = useState<{
     lat: number;
     lng: number;
@@ -452,6 +453,59 @@ export const RadarView: React.FC<Props> = ({
     [selectedCanteen.id, onSnapshotUpdate]
   );
 
+  const handlePositionFix = useCallback(
+    async (position: GeolocationPosition) => {
+      const lat = position.coords.latitude;
+      const lng = position.coords.longitude;
+      const accuracy = position.coords.accuracy ?? 50;
+      const heading =
+        typeof position.coords.heading === 'number' && Number.isFinite(position.coords.heading)
+          ? position.coords.heading
+          : null;
+
+      setUserCoords({ lat, lng, accuracy, heading });
+      setGpsError(null);
+      setGpsPermissionDenied(false);
+
+      const now = Date.now();
+      if (now - lastPingAtRef.current < 2400) return;
+      lastPingAtRef.current = now;
+
+      const res = await sendQueueHeartbeat({
+        canteenId: selectedCanteen.id,
+        lat,
+        lng,
+        accuracy,
+        heading,
+      });
+      setLastHeartbeat(res);
+      if (res.snapshot) {
+        setSnapshot(res.snapshot);
+        onSnapshotUpdate?.(res.snapshot);
+      }
+    },
+    [selectedCanteen.id, onSnapshotUpdate]
+  );
+
+  const handlePositionError = useCallback(
+    (err: GeolocationPositionError) => {
+      if (err.code === err.PERMISSION_DENIED) {
+        setGpsPermissionDenied(true);
+        setGpsError(
+          'Localisation bloquée par votre navigateur ou iOS. Suivez les étapes ci-dessous pour l’autoriser.'
+        );
+        void stopGpsSharing(false);
+      } else if (err.code === err.TIMEOUT) {
+        setGpsPermissionDenied(false);
+        setGpsError('Signal GPS faible ou expiré. Rapprochez-vous d’une zone dégagée.');
+      } else {
+        setGpsPermissionDenied(false);
+        setGpsError('Position GPS momentanément indisponible.');
+      }
+    },
+    [stopGpsSharing]
+  );
+
   const startGpsWatch = useCallback(() => {
     if (typeof navigator === 'undefined' || !navigator.geolocation) {
       setGpsError('La géolocalisation GPS n’est pas disponible sur cet appareil.');
@@ -459,60 +513,36 @@ export const RadarView: React.FC<Props> = ({
     }
     if (watchIdRef.current !== null) {
       navigator.geolocation.clearWatch(watchIdRef.current);
+      watchIdRef.current = null;
     }
     setGpsError(null);
+    setGpsPermissionDenied(false);
     setSharingActive(true);
     setSavedRadarConsent(true);
 
-    watchIdRef.current = navigator.geolocation.watchPosition(
-      async (position) => {
-        const lat = position.coords.latitude;
-        const lng = position.coords.longitude;
-        const accuracy = position.coords.accuracy ?? 50;
-        const heading =
-          typeof position.coords.heading === 'number' && Number.isFinite(position.coords.heading)
-            ? position.coords.heading
-            : null;
+    const geoOptions: PositionOptions = {
+      enableHighAccuracy: true,
+      maximumAge: 3000,
+      timeout: 12000,
+    };
 
-        setUserCoords({ lat, lng, accuracy, heading });
-        setGpsError(null);
-
-        const now = Date.now();
-        if (now - lastPingAtRef.current < 2400) return;
-        lastPingAtRef.current = now;
-
-        const res = await sendQueueHeartbeat({
-          canteenId: selectedCanteen.id,
-          lat,
-          lng,
-          accuracy,
-          heading,
-        });
-        setLastHeartbeat(res);
-        if (res.snapshot) {
-          setSnapshot(res.snapshot);
-          onSnapshotUpdate?.(res.snapshot);
-        }
+    // Primer synchrone dans le geste utilisateur (déclenche proprement la fenêtre native iOS Safari)
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        void handlePositionFix(pos);
       },
-      (err) => {
-        if (err.code === err.PERMISSION_DENIED) {
-          setGpsError(
-            'Permission GPS refusée dans votre navigateur. Autorisez la localisation dans les réglages pour apparaître sur le radar.'
-          );
-          void stopGpsSharing(false);
-        } else if (err.code === err.TIMEOUT) {
-          setGpsError('Signal GPS faible ou expiré. Rapprochez-vous d’une zone dégagée.');
-        } else {
-          setGpsError('Position GPS momentanément indisponible.');
-        }
-      },
-      {
-        enableHighAccuracy: true,
-        maximumAge: 3000,
-        timeout: 12000,
-      }
+      handlePositionError,
+      geoOptions
     );
-  }, [selectedCanteen.id, onSnapshotUpdate, stopGpsSharing]);
+
+    watchIdRef.current = navigator.geolocation.watchPosition(
+      (pos) => {
+        void handlePositionFix(pos);
+      },
+      handlePositionError,
+      geoOptions
+    );
+  }, [handlePositionFix, handlePositionError]);
 
   // If user already explicitly accepted consent during this browser session, resume watch cleanly
   useEffect(() => {
@@ -813,18 +843,17 @@ export const RadarView: React.FC<Props> = ({
             )}
           </div>
 
-          {/* Honest Empty State Badge when 0 active markers */}
-          {snapshot && snapshot.activeCount === 0 && (
-            <div className="absolute bottom-3 left-3 right-3 pointer-events-none flex justify-center">
-              <div className="px-3.5 py-2 rounded-2xl bg-black/80 text-white backdrop-blur-md text-[12px] font-semibold flex items-center gap-2 shadow-lg max-w-md text-center">
-                <span className="w-2 h-2 rounded-full bg-emerald-400 flex-shrink-0" />
-                <span>
-                  Aucun étudiant n’est actuellement détecté dans le rayon de 65 m. Activez le partage sur place pour signaler l’affluence réelle.
-                </span>
-              </div>
-            </div>
-          )}
         </div>
+
+        {/* Honest Empty State Bar placed safely BELOW the map (never covering Google logo) */}
+        {snapshot && snapshot.activeCount === 0 && (
+          <div className="px-4 py-2.5 bg-emerald-500/10 border-t border-emerald-500/20 text-[12.5px] font-semibold text-[var(--ios-fg)] flex items-center gap-2">
+            <span className="w-2 h-2 rounded-full bg-emerald-500 flex-shrink-0" />
+            <span>
+              Aucun étudiant détecté dans le cercle de 65 m pour le moment (compteur réel en direct).
+            </span>
+          </div>
+        )}
 
         {/* Map Legend Footer */}
         <div className="px-4 py-3 border-t border-[var(--ios-border)] flex flex-wrap items-center justify-between gap-2 text-[12px] text-[var(--ios-fg-secondary)]">
@@ -847,7 +876,7 @@ export const RadarView: React.FC<Props> = ({
         {(
           [
             { id: 'presence', label: 'Ma présence GPS', icon: Radio },
-            { id: 'comparateur', label: 'Comparateur Resto U', icon: Users },
+            { id: 'comparateur', label: 'Comparateur', icon: Users },
             { id: 'itineraire', label: 'Itinéraire à pied', icon: Footprints },
             { id: 'protocole', label: 'Architecture', icon: ShieldCheck },
           ] as Array<{ id: RadarSubTab; label: string; icon: React.ComponentType<{ className?: string }> }>
@@ -900,9 +929,24 @@ export const RadarView: React.FC<Props> = ({
           </div>
 
           {gpsError && (
-            <div className="p-3.5 rounded-[18px] bg-red-500/10 border border-red-500/25 text-red-500 text-[13px] font-semibold flex items-start gap-2.5">
-              <AlertTriangle className="w-4 h-4 mt-0.5 flex-shrink-0" />
-              <span>{gpsError}</span>
+            <div className="p-4 rounded-[18px] bg-red-500/10 border border-red-500/25 text-red-400 text-[13px] space-y-2.5">
+              <div className="font-bold flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 mt-0.5 flex-shrink-0 text-red-500" />
+                <span>{gpsError}</span>
+              </div>
+              {gpsPermissionDenied && (
+                <div className="text-[12px] text-[var(--ios-fg-secondary)] space-y-1.5 pl-6 leading-relaxed">
+                  <p>
+                    <strong className="text-[var(--ios-fg)]">Sur iPhone (Safari) :</strong> touchez l’icône à gauche de la barre d’adresse (<strong className="text-[var(--ios-fg)]">aA</strong> ou réglages) → <strong className="text-[var(--ios-fg)]">Réglages du site web</strong> → <strong className="text-[var(--ios-fg)]">Position</strong> → <strong className="text-[var(--ios-fg)]">Autoriser</strong>.
+                  </p>
+                  <p>
+                    Vérifiez aussi dans <strong className="text-[var(--ios-fg)]">Réglages iPhone → Confidentialité et sécurité → Service de localisation → Sites web Safari</strong> que <strong className="text-[var(--ios-fg)]">Lorsque l’app est active</strong> ou <strong className="text-[var(--ios-fg)]">Demander</strong> est activé.
+                  </p>
+                  <p>
+                    <strong className="text-[var(--ios-fg)]">Sur Android (Chrome) :</strong> touchez l’icône à gauche de l’URL → <strong className="text-[var(--ios-fg)]">Autorisations</strong> → <strong className="text-[var(--ios-fg)]">Position</strong> → <strong className="text-[var(--ios-fg)]">Autoriser</strong>.
+                  </p>
+                </div>
+              )}
             </div>
           )}
 
