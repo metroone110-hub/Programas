@@ -45,7 +45,7 @@ interface Props {
 
 type RadarSubTab = 'presence' | 'comparateur' | 'itineraire';
 
-const GOOGLE_MAPS_API_KEY = (import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '').trim();
+const BUILD_TIME_MAPS_KEY = (import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '').trim();
 const ATTRIBUTION_IDS = ['gmp_mcp_codeassist_v1_aistudio'];
 const GEOFENCE_RADIUS_M = 65;
 
@@ -373,7 +373,28 @@ export const RadarView: React.FC<Props> = ({
   const [snapshot, setSnapshot] = useState<QueueRadarSnapshot | null>(null);
   const [subTab, setSubTab] = useState<RadarSubTab>('presence');
   const [recenterNonce, setRecenterNonce] = useState<number>(0);
+  const [mapsApiKey, setMapsApiKey] = useState<string>(BUILD_TIME_MAPS_KEY);
+  const [isResolvingMapsKey, setIsResolvingMapsKey] = useState<boolean>(!BUILD_TIME_MAPS_KEY);
   const [mapTypeId, setMapTypeId] = useState<'roadmap' | 'hybrid'>('hybrid');
+
+  useEffect(() => {
+    if (mapsApiKey) return;
+    let active = true;
+    fetch('/api/maps-config')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!active) return;
+        const k = typeof data?.apiKey === 'string' ? data.apiKey.trim() : '';
+        if (k) setMapsApiKey(k);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setIsResolvingMapsKey(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [mapsApiKey]);
   const [focusUserNonce, setFocusUserNonce] = useState<number>(0);
 
   const [summaries, setSummaries] = useState<QueueRadarSnapshot[]>([]);
@@ -526,14 +547,23 @@ export const RadarView: React.FC<Props> = ({
       {/* Carte Google Maps 65m */}
       <div className="ios-card overflow-hidden relative">
         <div className="w-full h-[330px] sm:h-[410px] relative bg-[var(--ios-bg)]">
-          {!GOOGLE_MAPS_API_KEY ? (
+          {!mapsApiKey ? (
             <div className="w-full h-full flex flex-col items-center justify-center p-6 text-center space-y-2">
-              <AlertTriangle className="w-8 h-8 text-amber-500" />
-              <p className="text-[14px] font-bold">Carte momentanément indisponible</p>
+              {isResolvingMapsKey ? (
+                <>
+                  <RefreshCw className="w-7 h-7 text-[#ea580c] animate-spin" />
+                  <p className="text-[13.5px] font-bold text-[var(--ios-fg-secondary)]">Chargement de la carte...</p>
+                </>
+              ) : (
+                <>
+                  <AlertTriangle className="w-8 h-8 text-amber-500" />
+                  <p className="text-[14px] font-bold">Carte momentanément indisponible</p>
+                </>
+              )}
             </div>
           ) : (
             <APIProvider
-              apiKey={GOOGLE_MAPS_API_KEY}
+              apiKey={mapsApiKey}
               language="fr"
               region="CI"
               libraries={['marker', 'routes']}

@@ -119,6 +119,18 @@ export default {
       if (queueRes) return queueRes;
     }
 
+    // 0b2. Public runtime Google Maps key fallback (HTTP-referrer restricted)
+    if (url.pathname === '/api/maps-config' && request.method === 'GET') {
+      return new Response(JSON.stringify({ apiKey: (env && env.GOOGLE_MAPS_API_KEY) ? String(env.GOOGLE_MAPS_API_KEY).trim() : '' }), {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json',
+          'Access-Control-Allow-Origin': '*',
+          'Cache-Control': 'public, max-age=300'
+        }
+      });
+    }
+
     // 0c. Firebase Cloud Messaging (FCM v1) Web Push API
     if (url.pathname.startsWith('/api/push')) {
       const pushRes = await handlePushRequest(request, env);
