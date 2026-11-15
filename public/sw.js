@@ -1,5 +1,5 @@
-// Service Worker for CROU Resto U PWA
-const CACHE_NAME = 'crou-resto-u-v1';
+// Service Worker for Programas - CROU Resto U PWA + Web Push (FCM v1)
+const CACHE_NAME = 'crou-resto-u-v4';
 const CORE_ASSETS = [
   '/',
   '/index.html',
@@ -39,8 +39,15 @@ self.addEventListener('fetch', (event) => {
   const req = event.request;
   const url = new URL(req.url);
 
-  // Skip non-GET requests and chrome extensions
-  if (req.method !== 'GET' || !url.protocol.startsWith('http')) {
+  // Skip non-GET requests, non-http, API endpoints, and Google Maps/Firebase Push requests
+  if (
+    req.method !== 'GET' ||
+    !url.protocol.startsWith('http') ||
+    url.pathname.startsWith('/api/') ||
+    url.hostname.endsWith('googleapis.com') ||
+    url.hostname.endsWith('gstatic.com') ||
+    url.hostname.endsWith('google.com')
+  ) {
     return;
   }
 
@@ -52,7 +59,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Cache-first for images, fonts, styles and scripts
+  // Cache-first only for immutable versioned assets, images, fonts, styles and scripts
   event.respondWith(
     caches.match(req).then((cached) => {
       if (cached) return cached;
@@ -66,9 +73,75 @@ self.addEventListener('fetch', (event) => {
         });
         return networkRes;
       }).catch(() => {
-        // Return offline fallback if available
         return cached;
       });
+    })
+  );
+});
+
+// Background Push Notification handler (Firebase Cloud Messaging HTTP v1 / Web Push)
+self.addEventListener('push', (event) => {
+  let payload = {};
+  if (event.data) {
+    try {
+      payload = event.data.json();
+    } catch {
+      try {
+        payload = { notification: { body: event.data.text() } };
+      } catch {
+        payload = {};
+      }
+    }
+  }
+
+  const notif = payload.notification || {};
+  const data = payload.data || {};
+  const title = notif.title || data.title || 'Programas · Resto U CROU';
+  const body =
+    notif.body ||
+    data.body ||
+    'La marmite chauffe déjà ! Prends ton ticket à 200 F sur Programas 🔥';
+  const targetUrl =
+    (payload.fcmOptions && payload.fcmOptions.link) ||
+    data.url ||
+    '/';
+  const tag = data.tag || 'programas-push';
+
+  const options = {
+    body,
+    icon: notif.icon || '/pwa-192x192.png',
+    badge: '/pwa-192x192.png',
+    tag,
+    renotify: true,
+    vibrate: [120, 60, 120],
+    data: {
+      url: targetUrl,
+      tag
+    }
+  };
+
+  event.waitUntil(self.registration.showNotification(title, options));
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const targetUrl =
+    (event.notification.data && event.notification.data.url) || '/';
+
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
+      for (const client of clientList) {
+        if (client.url.startsWith(self.location.origin) && 'focus' in client) {
+          client.focus();
+          if (targetUrl && targetUrl !== '/' && 'navigate' in client) {
+            return client.navigate(targetUrl).catch(() => client);
+          }
+          return client;
+        }
+      }
+      if (self.clients.openWindow) {
+        return self.clients.openWindow(targetUrl);
+      }
     })
   );
 });

@@ -53,6 +53,7 @@ interface Props {
   onAccountBlocked?: (matricule: string, reason: string) => void;
   lockAfterMs?: number;
   maxAttempts?: number;
+  onOpenChange?: (isOpen: boolean) => void;
 }
 
 const TEXT: Record<'setup' | 'confirm' | 'locked', { title: string; hint: string }> = {
@@ -75,7 +76,8 @@ export const PinLock: React.FC<Props> = ({
   onForgot,
   onAccountBlocked,
   lockAfterMs = 30_000,
-  maxAttempts = 5
+  maxAttempts = 5,
+  onOpenChange
 }) => {
   const isStudent = userRole !== 'admin';
   const scopeId = sanitizeMatriculeId(userMatricule || (userRole === 'admin' ? 'ADMIN_CROUK' : 'GUEST'));
@@ -174,7 +176,8 @@ export const PinLock: React.FC<Props> = ({
 
   useEffect(() => {
     if (content.current) (content.current as HTMLElement & { inert: boolean }).inert = mode !== 'open';
-  }, [mode]);
+    onOpenChange?.(mode === 'open');
+  }, [mode, onOpenChange]);
 
   const fail = async (text: string) => {
     haptic(40);

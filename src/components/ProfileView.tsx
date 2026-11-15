@@ -15,6 +15,7 @@ import { Canteen, UserProfile } from '../types';
 import { lockAppNow } from './PinLock';
 import { CroukOfficialGalleryAndAbout } from './CroukOfficialGalleryAndAbout';
 import { triggerHaptic } from '../utils/haptics';
+import { PushNotificationsCard } from './PushNotificationsCard';
 
 interface Props {
   user: UserProfile | null;
@@ -30,6 +31,7 @@ interface Props {
   onOpenApkModal: () => void;
   onOpenAdmin: () => void;
   onLogout: () => void;
+  onToast?: (msg: string) => void;
 }
 
 export const ProfileView: React.FC<Props> = ({
@@ -45,7 +47,8 @@ export const ProfileView: React.FC<Props> = ({
   onOpenSupport,
   onOpenApkModal,
   onOpenAdmin,
-  onLogout
+  onLogout,
+  onToast
 }) => {
   const validCount = user?.savedTickets?.filter(t => t.status === 'valid').length || 0;
   const needsCloudSync = Boolean(user && user.role === 'student' && !isCloudSynced && !(user as any).firebaseUid);
@@ -131,6 +134,9 @@ export const ProfileView: React.FC<Props> = ({
           </button>
         </div>
       )}
+
+      {/* Push Notifications Card */}
+      <PushNotificationsCard user={user} onToast={onToast} />
 
       {/* Restaurant Selector */}
       <div className="ios-card p-4 sm:p-5 space-y-2">
