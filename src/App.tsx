@@ -280,8 +280,64 @@ export const App: React.FC = () => {
       });
     });
 
-    return () => unsubscribe();
-  }, [user?.matricule]);
+    const runSilentSync = () => {
+      syncStudentTicketsWithFirestore(user)
+        .then((synced) => {
+          if (!synced || !synced.savedTickets) return;
+          setUser((prev) => {
+            if (!prev) return synced;
+            if (
+              JSON.stringify(prev.savedTickets) !== JSON.stringify(synced.savedTickets) ||
+              prev.pinHash !== synced.pinHash ||
+              prev.pinFails !== synced.pinFails ||
+              prev.isBlocked !== synced.isBlocked
+            ) {
+              return synced;
+            }
+            return prev;
+          });
+        })
+        .catch(() => {});
+    };
+
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === 'visible') {
+        runSilentSync();
+      }
+    };
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+    const pollInterval = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        runSilentSync();
+      }
+    }, 25000);
+
+    return () => {
+      unsubscribe();
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+      window.clearInterval(pollInterval);
+    };
+  }, [user?.matricule, firebaseUid]);
+
+  // Rafraîchir immédiatement dès que l'utilisateur ouvre l'onglet ou la modale Mes tickets
+  useEffect(() => {
+    if (!user || !user.matricule) return;
+    if (activeBottomTab !== 'tickets' && !showMyTicketsModal) return;
+    syncStudentTicketsWithFirestore(user)
+      .then((synced) => {
+        if (!synced || !synced.savedTickets) return;
+        setUser((prev) => {
+          if (!prev) return synced;
+          if (JSON.stringify(prev.savedTickets) !== JSON.stringify(synced.savedTickets)) {
+            return synced;
+          }
+          return prev;
+        });
+      })
+      .catch(() => {});
+  }, [activeBottomTab, showMyTicketsModal, user?.matricule]);
 
   // Real-time tickets collection listener (delivers incoming peer transfers immediately!)
   useEffect(() => {
@@ -1315,6 +1371,14 @@ export const App: React.FC = () => {
                     }}
                     onOpenAuth={() => setShowBlackPortal(true)}
                     onGoToHomeBuy={() => setActiveBottomTab('home')}
+                    onRefresh={async () => {
+                      if (!user) return;
+                      const synced = await syncStudentTicketsWithFirestore(user);
+                      if (synced) {
+                        setUser(synced);
+                        showToast('Tickets synchronisés.');
+                      }
+                    }}
                   />
                 </motion.div>
               )}

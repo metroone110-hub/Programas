@@ -11,6 +11,7 @@ interface ServiceAccountJson {
   project_id: string;
   client_email: string;
   private_key: string;
+  private_key_id?: string;
 }
 
 interface CachedToken {
@@ -19,6 +20,7 @@ interface CachedToken {
 }
 
 let cachedTransferOAuthToken: CachedToken | null = null;
+let cachedHmacSecret: string | null = null;
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -42,6 +44,14 @@ function base64UrlEncode(input: Uint8Array | string): string {
   return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
+function base64UrlDecodeToBytes(str: string): Uint8Array {
+  const b64 = str.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((str.length + 3) % 4);
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
 function pemToArrayBuffer(pem: string): ArrayBuffer {
   const cleaned = pem
     .replace(/-----BEGIN PRIVATE KEY-----/g, '')
@@ -55,12 +65,7 @@ function pemToArrayBuffer(pem: string): ArrayBuffer {
   return bytes.buffer;
 }
 
-async function getServiceAccountToken(env: any): Promise<string> {
-  const now = Date.now();
-  if (cachedTransferOAuthToken && cachedTransferOAuthToken.expiresAtMs - 60_000 > now) {
-    return cachedTransferOAuthToken.accessToken;
-  }
-
+function parseServiceAccount(env: any): ServiceAccountJson {
   const rawSecret = env?.FIREBASE_SERVICE_ACCOUNT_JSON;
   if (!rawSecret) {
     throw new Error('FIREBASE_SERVICE_ACCOUNT_JSON manquant sur Cloudflare Workers.');
@@ -69,6 +74,75 @@ async function getServiceAccountToken(env: any): Promise<string> {
   if (!sa.client_email || !sa.private_key) {
     throw new Error('Clé de compte de service Firebase invalide.');
   }
+  return sa;
+}
+
+async function getHmacSecret(env: any): Promise<string> {
+  if (cachedHmacSecret) return cachedHmacSecret;
+  const sa = parseServiceAccount(env);
+  const seed = `${sa.client_email}:${sa.private_key_id || ''}:${sa.private_key.slice(0, 128)}:${env?.TURNSTILE_SECRET_KEY || ''}`;
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(seed));
+  cachedHmacSecret = base64UrlEncode(new Uint8Array(digest));
+  return cachedHmacSecret;
+}
+
+async function signSyncToken(env: any, matricule: string, passTag: string): Promise<string> {
+  const secret = await getHmacSecret(env);
+  const exp = Date.now() + 30 * 24 * 60 * 60 * 1000;
+  const payload = base64UrlEncode(JSON.stringify({ m: matricule.toUpperCase(), p: passTag, exp }));
+  const key = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const sig = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(payload));
+  return `${payload}.${base64UrlEncode(new Uint8Array(sig))}`;
+}
+
+async function verifySyncToken(
+  env: any,
+  token: string
+): Promise<{ matricule: string; passTag: string } | null> {
+  if (!token || !token.includes('.')) return null;
+  const [payloadB64, sigB64] = token.split('.');
+  if (!payloadB64 || !sigB64) return null;
+  try {
+    const secret = await getHmacSecret(env);
+    const key = await crypto.subtle.importKey(
+      'raw',
+      new TextEncoder().encode(secret),
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['verify']
+    );
+    const ok = await crypto.subtle.verify(
+      'HMAC',
+      key,
+      base64UrlDecodeToBytes(sigB64),
+      new TextEncoder().encode(payloadB64)
+    );
+    if (!ok) return null;
+    const decoded = JSON.parse(new TextDecoder().decode(base64UrlDecodeToBytes(payloadB64)));
+    if (!decoded?.m || !decoded?.exp || Date.now() > Number(decoded.exp)) return null;
+    return { matricule: String(decoded.m).toUpperCase(), passTag: String(decoded.p || '') };
+  } catch {
+    return null;
+  }
+}
+
+async function shortPassTag(passHash: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(passHash || ''));
+  return base64UrlEncode(new Uint8Array(digest)).slice(0, 16);
+}
+
+async function getServiceAccountToken(env: any): Promise<string> {
+  const now = Date.now();
+  if (cachedTransferOAuthToken && cachedTransferOAuthToken.expiresAtMs - 60_000 > now) {
+    return cachedTransferOAuthToken.accessToken;
+  }
+  const sa = parseServiceAccount(env);
 
   const iat = Math.floor(now / 1000);
   const exp = iat + 3500;
@@ -83,7 +157,6 @@ async function getServiceAccountToken(env: any): Promise<string> {
       scope: 'https://www.googleapis.com/auth/datastore',
     })
   );
-
   const signingInput = `${header}.${claim}`;
   const key = await crypto.subtle.importKey(
     'pkcs8',
@@ -107,6 +180,7 @@ async function getServiceAccountToken(env: any): Promise<string> {
       assertion: jwt,
     }).toString(),
   });
+
   const tokenData: any = await tokenRes.json();
   if (!tokenRes.ok || !tokenData.access_token) {
     throw new Error(`Échec OAuth2 Google: ${tokenData.error_description || tokenData.error || tokenRes.status}`);
@@ -204,7 +278,7 @@ function sanitizeMatriculeId(matricule: string): string {
   return cleaned.slice(0, 120) || 'UNKNOWN';
 }
 
-function normMat(m: string): string {
+function normMat(m?: string): string {
   return (m || '').trim().replace(/^0+/, '').toUpperCase();
 }
 
@@ -214,6 +288,15 @@ function matriculeVariants(raw: string): string[] {
   const unpadded = clean.replace(/^0+/, '');
   const zeroPadded = unpadded ? `0${unpadded}` : clean;
   return Array.from(new Set([clean, sanitizeMatriculeId(clean), unpadded, zeroPadded].filter(Boolean)));
+}
+
+function isRealFbUid(val: unknown, mat?: string): val is string {
+  if (typeof val !== 'string') return false;
+  const s = val.trim();
+  if (s.length < 16) return false;
+  if (s.startsWith('stu_') || s.startsWith('FB-') || s.startsWith('admin_')) return false;
+  if (mat && normMat(s) === normMat(mat)) return false;
+  return true;
 }
 
 async function getDocAdmin(
@@ -235,7 +318,7 @@ async function runQueryAdmin(
   collectionId: string,
   fieldPath: string,
   value: string,
-  limitCount = 5
+  limitCount = 50
 ): Promise<Array<{ docId: string; data: Record<string, any> }>> {
   const res = await fetch(`${FIRESTORE_BASE}:runQuery`, {
     method: 'POST',
@@ -340,25 +423,198 @@ function sanitizeMealTicketForFirestore(raw: Record<string, any>): Record<string
   return clean;
 }
 
-export async function handleTicketTransferRequest(request: Request, env: any): Promise<Response | null> {
-  const url = new URL(request.url);
-  if (url.pathname !== '/api/tickets/transfer') return null;
+async function resolveStudentDocByMatriculeAdmin(
+  oauthToken: string,
+  matriculeRaw: string
+): Promise<{
+  studentDoc: { docId: string; data: Record<string, any> } | null;
+  dirDoc: { docId: string; data: Record<string, any> } | null;
+}> {
+  const variants = matriculeVariants(matriculeRaw);
+  let dirDoc: { docId: string; data: Record<string, any> } | null = null;
+  for (const cand of variants) {
+    dirDoc = await getDocAdmin(oauthToken, 'student_directory', cand);
+    if (dirDoc) break;
+  }
 
-  if (request.method === 'OPTIONS') {
-    return new Response(null, {
-      status: 204,
+  let studentDoc: { docId: string; data: Record<string, any> } | null = null;
+  for (const cand of variants) {
+    studentDoc = await getDocAdmin(oauthToken, 'students', cand);
+    if (studentDoc) break;
+  }
+  if (!studentDoc) {
+    for (const cand of variants) {
+      const byMat = await runQueryAdmin(oauthToken, 'students', 'matricule', cand, 2);
+      if (byMat.length > 0) {
+        studentDoc = byMat[0];
+        break;
+      }
+    }
+  }
+  if (!studentDoc && dirDoc?.data?.firebaseUid) {
+    const byFbUid = await runQueryAdmin(oauthToken, 'students', 'firebaseUid', String(dirDoc.data.firebaseUid), 2);
+    if (byFbUid.length > 0) {
+      studentDoc = byFbUid[0];
+    }
+  }
+  return { studentDoc, dirDoc };
+}
+
+async function collectAndReconcileStudentTickets(params: {
+  oauthToken: string;
+  studentDoc: { docId: string; data: Record<string, any> } | null;
+  canonicalMatricule: string;
+  fbUid?: string | null;
+}): Promise<any[]> {
+  const { oauthToken, studentDoc, canonicalMatricule, fbUid } = params;
+  const matNorm = normMat(canonicalMatricule);
+  const variants = matriculeVariants(canonicalMatricule);
+
+  const docTickets: any[] = Array.isArray(studentDoc?.data?.savedTickets)
+    ? studentDoc!.data.savedTickets
+    : [];
+
+  const cloudOutSet = new Set<string>(
+    Array.isArray(studentDoc?.data?.transferredOutSerials)
+      ? studentDoc!.data.transferredOutSerials.map((s: any) => String(s || '').toUpperCase())
+      : []
+  );
+
+  // Récupérer en parallèle depuis la collection `tickets` par matricule, destinataire ET firebaseUid
+  const queryPromises: Promise<Array<{ docId: string; data: Record<string, any> }>>[] = [];
+  if (fbUid) {
+    queryPromises.push(runQueryAdmin(oauthToken, 'tickets', 'firebaseUid', fbUid, 100));
+  }
+  for (const v of variants) {
+    queryPromises.push(runQueryAdmin(oauthToken, 'tickets', 'studentMatricule', v, 100));
+    queryPromises.push(runQueryAdmin(oauthToken, 'tickets', 'transferredTo', v, 100));
+  }
+
+  const queryResults = await Promise.all(queryPromises);
+  const collectionTickets: any[] = [];
+  const collectionDocMap = new Map<string, { docId: string; data: Record<string, any> }>();
+
+  for (const rows of queryResults) {
+    for (const r of rows) {
+      const serial = String(r.data.ticketNumber || r.docId || '').trim().toUpperCase();
+      if (!serial) continue;
+      collectionTickets.push(r.data);
+      const prev = collectionDocMap.get(serial);
+      const prevTx = prev?.data?.transferredAt ? Date.parse(prev.data.transferredAt) : 0;
+      const curTx = r.data.transferredAt ? Date.parse(r.data.transferredAt) : 0;
+      if (!prev || curTx >= prevTx) {
+        collectionDocMap.set(serial, r);
+      }
+    }
+  }
+
+  const allCandidates = deduplicateTicketsServer([...docTickets, ...collectionTickets]);
+  const lastOutAt = studentDoc?.data?.lastTransferAt ? Date.parse(studentDoc.data.lastTransferAt) : 0;
+
+  const belongsToStudent = (t: any): boolean => {
+    if (!t) return false;
+    const serial = String(t.ticketNumber || '').trim().toUpperCase();
+    const tOwnerMat = normMat(t.studentMatricule);
+    const tToMat = normMat(t.transferredTo);
+
+    // Si le ticket appartient maintenant à un autre matricule, on l'exclut toujours
+    if (tOwnerMat && matNorm && tOwnerMat !== matNorm && !tOwnerMat.startsWith('FB-')) {
+      return false;
+    }
+
+    // S'il a été transféré hors du compte, ne le garder que s'il a été explicitement re-transféré PLUS TARD vers ce compte
+    if (serial && cloudOutSet.has(serial)) {
+      const txAt = t.transferredAt ? Date.parse(t.transferredAt) : 0;
+      const returnedToMe = tToMat === matNorm && (!lastOutAt || txAt > lastOutAt);
+      if (!returnedToMe) return false;
+    }
+
+    if (tToMat && matNorm && tToMat !== matNorm && tOwnerMat !== matNorm) {
+      return false;
+    }
+
+    return true;
+  };
+
+  const filtered = allCandidates.filter(belongsToStudent);
+
+  // Vérifier les verrous `ticket_scans` et auto-réparer `firebaseUid` sur les tickets reçus
+  const scanCheckPromises = filtered.map(async (t) => {
+    const serial = String(t.ticketNumber || '').trim().toUpperCase();
+    if (!serial) return t;
+    let updated = { ...t };
+    if (updated.status === 'valid') {
+      const scan = await getDocAdmin(oauthToken, 'ticket_scans', serial);
+      if (scan) {
+        updated.status = 'used';
+        updated.usedTime = scan.data.scannedTime || updated.usedTime || 'Scanné';
+      }
+    }
+    return updated;
+  });
+
+  const verifiedList = deduplicateTicketsServer(await Promise.all(scanCheckPromises));
+
+  // Auto-réparation Firestore (si `tickets/` avait des tickets reçus absents de `students.savedTickets`,
+  // ou si `tickets/{serial}.firebaseUid` pointait vers un matricule au lieu du `fbUid` réel)
+  const repairWrites: any[] = [];
+  if (fbUid && isRealFbUid(fbUid, canonicalMatricule)) {
+    for (const t of verifiedList) {
+      const serial = String(t.ticketNumber || '').trim().toUpperCase();
+      if (!serial) continue;
+      const colDoc = collectionDocMap.get(serial);
+      if (colDoc && !isRealFbUid(colDoc.data.firebaseUid, canonicalMatricule)) {
+        repairWrites.push({
+          update: {
+            name: `${FIRESTORE_DB_PATH}/tickets/${encodeURIComponent(colDoc.docId)}`,
+            fields: toFsFields({ firebaseUid: fbUid, studentId: fbUid }),
+          },
+          updateMask: { fieldPaths: ['firebaseUid', 'studentId'] },
+        });
+        t.firebaseUid = fbUid;
+        t.studentId = fbUid;
+      }
+    }
+  }
+
+  if (studentDoc) {
+    const existingKeys = docTickets
+      .map((x: any) => `${String(x?.ticketNumber || '')}:${String(x?.status || '')}:${String(x?.transferredAt || '')}`)
+      .sort()
+      .join('|');
+    const verifiedKeys = verifiedList
+      .map((x: any) => `${String(x?.ticketNumber || '')}:${String(x?.status || '')}:${String(x?.transferredAt || '')}`)
+      .sort()
+      .join('|');
+    if (existingKeys !== verifiedKeys) {
+      repairWrites.push({
+        update: {
+          name: `${FIRESTORE_DB_PATH}/students/${encodeURIComponent(studentDoc.docId)}`,
+          fields: toFsFields({
+            savedTickets: verifiedList,
+            lastSync: new Date().toISOString(),
+          }),
+        },
+        updateMask: { fieldPaths: ['savedTickets', 'lastSync'] },
+      });
+    }
+  }
+
+  if (repairWrites.length > 0) {
+    fetch(`${FIRESTORE_BASE}:commit`, {
+      method: 'POST',
       headers: {
-        'Access-Control-Allow-Origin': '*',
-        'Access-Control-Allow-Methods': 'POST, OPTIONS',
-        'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${oauthToken}`,
       },
-    });
+      body: JSON.stringify({ writes: repairWrites.slice(0, 50) }),
+    }).catch(() => {});
   }
 
-  if (request.method !== 'POST') {
-    return jsonResponse({ success: false, error: 'Méthode non autorisée.' }, 405);
-  }
+  return verifiedList;
+}
 
+async function handleTransferPost(request: Request, env: any): Promise<Response> {
   const blocked = await rateLimit(env, request, 'validate');
   if (blocked) return blocked;
 
@@ -416,7 +672,6 @@ export async function handleTicketTransferRequest(request: Request, env: any): P
         byUid.find((d) => normMat(d.data.matricule || d.docId) === normMat(senderMatriculeInput)) ||
         byUid[0];
     }
-
     if (!senderDoc && senderMatriculeInput) {
       for (const cand of matriculeVariants(senderMatriculeInput)) {
         const candidateDoc = await getDocAdmin(oauthToken, 'students', cand);
@@ -434,7 +689,6 @@ export async function handleTicketTransferRequest(request: Request, env: any): P
         }
       }
     }
-
     if (!senderDoc && fbUser.email) {
       const byEmail = await runQueryAdmin(oauthToken, 'students', 'email', fbUser.email, 3);
       if (byEmail.length > 0) {
@@ -489,14 +743,12 @@ export async function handleTicketTransferRequest(request: Request, env: any): P
           409
         );
       }
-
       const tFbUid = String(existingCloudTicket.data.firebaseUid || '');
       const tMat = String(existingCloudTicket.data.studentMatricule || '');
       const ownedByCaller =
         tFbUid === fbUser.uid ||
         (senderMat && normMat(tMat) === normMat(senderMat)) ||
         (senderMatriculeInput && normMat(tMat) === normMat(senderMatriculeInput));
-
       if (!ownedByCaller && !isAdminUser) {
         return jsonResponse(
           { success: false, error: 'Ce ticket a déjà été transféré à un autre étudiant.' },
@@ -505,11 +757,10 @@ export async function handleTicketTransferRequest(request: Request, env: any): P
       }
     }
 
-    // 3. Extraire le ticket exact depuis `senderDoc.savedTickets` ou depuis `tickets/`
+    // 3. Extraire le ticket exact depuis `senderDoc.savedTickets` ou `tickets/`
     const senderTickets = deduplicateTicketsServer(
       Array.isArray(senderDoc?.data?.savedTickets) ? senderDoc!.data.savedTickets : []
     );
-
     let chosenTicket = senderTickets.find(
       (t) =>
         (String(t.ticketNumber || '').toUpperCase() === serialKey ||
@@ -520,7 +771,7 @@ export async function handleTicketTransferRequest(request: Request, env: any): P
     if (!chosenTicket && existingCloudTicket && existingCloudTicket.data.status === 'valid') {
       const tFbUid = String(existingCloudTicket.data.firebaseUid || '');
       const tMat = String(existingCloudTicket.data.studentMatricule || '');
-      if (tFbUid === fbUser.uid || normMat(tMat) === normMat(senderMat)) {
+      if (tFbUid === fbUser.uid || normMat(tMat) === normMat(senderMat) || isAdminUser) {
         chosenTicket = existingCloudTicket.data;
       }
     }
@@ -532,13 +783,12 @@ export async function handleTicketTransferRequest(request: Request, env: any): P
       return jsonResponse(
         {
           success: false,
-          error: "Ce ticket a déjà été transféré depuis votre compte.",
+          error: 'Ce ticket a déjà été transféré depuis votre compte.',
         },
         409
       );
     }
 
-    // Si le ticket vient d'un achat récent avec paymentClaimId vérifié ou admin
     if (!chosenTicket && fallbackTicket && String(fallbackTicket.ticketNumber || '').toUpperCase() === serialKey) {
       const fbMat = String(fallbackTicket.studentMatricule || '');
       const fbTktUid = String(fallbackTicket.firebaseUid || '');
@@ -577,22 +827,9 @@ export async function handleTicketTransferRequest(request: Request, env: any): P
       );
     }
 
-    // 4. Résoudre le destinataire (`student_directory` + `students` sans fuite de PII)
-    let recipientDir: { docId: string; data: Record<string, any> } | null = null;
-    for (const cand of matriculeVariants(recipientMatriculeInput)) {
-      recipientDir = await getDocAdmin(oauthToken, 'student_directory', cand);
-      if (recipientDir) break;
-    }
-
-    let recipientStudent: { docId: string; data: Record<string, any> } | null = null;
-    for (const cand of matriculeVariants(recipientMatriculeInput)) {
-      recipientStudent = await getDocAdmin(oauthToken, 'students', cand);
-      if (recipientStudent) break;
-    }
-    if (!recipientStudent) {
-      const byMat = await runQueryAdmin(oauthToken, 'students', 'matricule', recipientMatriculeInput, 2);
-      if (byMat.length > 0) recipientStudent = byMat[0];
-    }
+    // 4. Résoudre le destinataire de façon exhaustive (`students` par docId/matricule/firebaseUid + `student_directory`)
+    const { studentDoc: recipientStudent, dirDoc: recipientDir } =
+      await resolveStudentDocByMatriculeAdmin(oauthToken, recipientMatriculeInput);
 
     const resolvedRecipientMat = String(
       recipientStudent?.data?.matricule || recipientDir?.data?.matricule || recipientMatriculeInput
@@ -604,9 +841,14 @@ export async function handleTicketTransferRequest(request: Request, env: any): P
         recipientDir?.data?.displayName ||
         `Étudiant (${resolvedRecipientMat})`
     );
+
+    const stuFbUid = recipientStudent?.data?.firebaseUid;
+    const dirFbUid = recipientDir?.data?.firebaseUid;
     const resolvedRecipientUid = String(
-      recipientStudent?.data?.firebaseUid ||
-        recipientDir?.data?.firebaseUid ||
+      (isRealFbUid(stuFbUid, resolvedRecipientMat) ? stuFbUid : null) ||
+        (isRealFbUid(dirFbUid, resolvedRecipientMat) ? dirFbUid : null) ||
+        stuFbUid ||
+        dirFbUid ||
         recipientStudent?.data?.uid ||
         resolvedRecipientMat
     );
@@ -691,15 +933,20 @@ export async function handleTicketTransferRequest(request: Request, env: any): P
         ? recipientStudent.data.savedTickets
         : [];
       const nextRecTickets = deduplicateTicketsServer([transferredTicket, ...prevRecTickets]);
+      const prevRecOut: string[] = Array.isArray(recipientStudent.data.transferredOutSerials)
+        ? recipientStudent.data.transferredOutSerials
+        : [];
+      const nextRecOut = prevRecOut.filter((s) => String(s || '').toUpperCase() !== serialKey);
       writes.push({
         update: {
           name: `${FIRESTORE_DB_PATH}/students/${encodeURIComponent(recipientStudent.docId)}`,
           fields: toFsFields({
             savedTickets: nextRecTickets,
+            transferredOutSerials: nextRecOut,
             lastReceivedAt: nowIso,
           }),
         },
-        updateMask: { fieldPaths: ['savedTickets', 'lastReceivedAt'] },
+        updateMask: { fieldPaths: ['savedTickets', 'transferredOutSerials', 'lastReceivedAt'] },
       });
     }
 
@@ -742,4 +989,266 @@ export async function handleTicketTransferRequest(request: Request, env: any): P
       500
     );
   }
+}
+
+async function handleMatriculeLoginPost(request: Request, env: any): Promise<Response> {
+  const blocked = await rateLimit(env, request, 'login');
+  if (blocked) return blocked;
+
+  try {
+    const body: any = await request.json().catch(() => null);
+    const matriculeInput = String(body?.matricule || '').trim().toUpperCase();
+    const passwordInput = String(body?.password || '').trim();
+
+    if (!matriculeInput || !passwordInput) {
+      return jsonResponse({ success: false, error: 'Matricule et mot de passe requis.' }, 400);
+    }
+
+    const oauthToken = await getServiceAccountToken(env);
+    const { studentDoc } = await resolveStudentDocByMatriculeAdmin(oauthToken, matriculeInput);
+
+    if (!studentDoc) {
+      return jsonResponse(
+        {
+          success: false,
+          notFoundInCloud: true,
+          error: `Aucun compte étudiant trouvé avec le matricule ${matriculeInput}.`,
+        },
+        404
+      );
+    }
+
+    if (studentDoc.data.isBlocked) {
+      return jsonResponse(
+        {
+          success: false,
+          isBlocked: true,
+          error:
+            studentDoc.data.blockedReason ||
+            '⚠️ Compte verrouillé pour sécurité. Présentez votre carte d’étudiant à l’administration CROU Korhogo.',
+        },
+        403
+      );
+    }
+
+    const targetPass = String(studentDoc.data.passwordHash || '').trim();
+    if (!targetPass) {
+      return jsonResponse(
+        {
+          success: false,
+          requiresGoogleAuth: Boolean(studentDoc.data.firebaseUid),
+          error:
+            "Ce compte utilise la connexion Google ou E-mail. Utilisez le bouton « Continuer avec Google » ou l'onglet E-mail.",
+        },
+        401
+      );
+    }
+
+    const matches = targetPass === passwordInput || targetPass.toLowerCase() === passwordInput.toLowerCase();
+    if (!matches) {
+      return jsonResponse(
+        {
+          success: false,
+          error: "Mot de passe incorrect pour ce matricule. En cas d'oubli, adressez-vous à l'administration CROU.",
+        },
+        401
+      );
+    }
+
+    const canonicalMat = String(studentDoc.data.matricule || matriculeInput).trim().toUpperCase();
+    const mergedTickets = await collectAndReconcileStudentTickets({
+      oauthToken,
+      studentDoc,
+      canonicalMatricule: canonicalMat,
+      fbUid: isRealFbUid(studentDoc.data.firebaseUid, canonicalMat)
+        ? String(studentDoc.data.firebaseUid)
+        : null,
+    });
+
+    const pTag = await shortPassTag(targetPass);
+    const syncToken = await signSyncToken(env, canonicalMat, pTag);
+
+    const safeUser: Record<string, any> = {
+      ...studentDoc.data,
+      matricule: canonicalMat,
+      uid: studentDoc.data.uid || canonicalMat,
+      role: studentDoc.data.role || 'student',
+      savedTickets: mergedTickets,
+    };
+    delete safeUser.passwordHash;
+
+    return jsonResponse({
+      success: true,
+      syncToken,
+      user: safeUser,
+    });
+  } catch (err: any) {
+    console.error('Matricule login API error:', err);
+    return jsonResponse({ success: false, error: err?.message || 'Erreur serveur.' }, 500);
+  }
+}
+
+async function handleTicketSyncPost(request: Request, env: any): Promise<Response> {
+  const blocked = await rateLimit(env, request, 'ticketView');
+  if (blocked) return blocked;
+
+  try {
+    const body: any = await request.json().catch(() => ({}));
+    const requestedMat = String(body?.matricule || '').trim().toUpperCase();
+    const syncTokenInput = String(body?.syncToken || '').trim();
+    const authHeader = request.headers.get('Authorization') || '';
+
+    const oauthToken = await getServiceAccountToken(env);
+
+    // Mode 1 : Jeton Firebase Auth vérifié (Google ou E-mail vérifié)
+    if (authHeader.startsWith('Bearer ')) {
+      const idToken = authHeader.slice(7).trim();
+      const fbUser = await lookupFirebaseUser(idToken);
+      if (!fbUser || !fbUser.emailVerified) {
+        return jsonResponse({ success: false, needsFirebaseAuth: true, error: 'Session Firebase expirée.' }, 401);
+      }
+
+      const isAdminUser =
+        fbUser.email === BOOTSTRAPPED_ADMIN_EMAIL ||
+        Boolean(await getDocAdmin(oauthToken, 'admins', fbUser.uid));
+
+      let studentDoc: { docId: string; data: Record<string, any> } | null = null;
+      const byUid = await runQueryAdmin(oauthToken, 'students', 'firebaseUid', fbUser.uid, 3);
+      if (byUid.length > 0) {
+        studentDoc =
+          (requestedMat && byUid.find((d) => normMat(d.data.matricule || d.docId) === normMat(requestedMat))) ||
+          byUid[0];
+      }
+
+      if (!studentDoc && requestedMat) {
+        const resolved = await resolveStudentDocByMatriculeAdmin(oauthToken, requestedMat);
+        const cand = resolved.studentDoc;
+        if (cand) {
+          const docFbUid = String(cand.data.firebaseUid || '');
+          const docEmail = String(cand.data.email || '').toLowerCase();
+          if (
+            isAdminUser ||
+            docFbUid === fbUser.uid ||
+            (!docFbUid && fbUser.email && docEmail === fbUser.email)
+          ) {
+            studentDoc = cand;
+          }
+        }
+      }
+
+      if (!studentDoc && fbUser.email) {
+        const byEmail = await runQueryAdmin(oauthToken, 'students', 'email', fbUser.email, 3);
+        if (byEmail.length > 0) {
+          const cand = byEmail[0];
+          const docFbUid = String(cand.data.firebaseUid || '');
+          if (isAdminUser || !docFbUid || docFbUid === fbUser.uid) {
+            studentDoc = cand;
+          }
+        }
+      }
+
+      const canonicalMat = String(
+        studentDoc?.data?.matricule || requestedMat || `FB-${fbUser.uid.slice(0, 8).toUpperCase()}`
+      )
+        .trim()
+        .toUpperCase();
+
+      const savedTickets = await collectAndReconcileStudentTickets({
+        oauthToken,
+        studentDoc,
+        canonicalMatricule: canonicalMat,
+        fbUid: fbUser.uid,
+      });
+
+      return jsonResponse({
+        success: true,
+        docId: studentDoc?.docId || null,
+        matricule: canonicalMat,
+        firebaseUid: fbUser.uid,
+        savedTickets,
+        isBlocked: Boolean(studentDoc?.data?.isBlocked),
+        blockedReason: studentDoc?.data?.blockedReason || null,
+        pinSalt: studentDoc?.data?.pinSalt || null,
+        pinHash: studentDoc?.data?.pinHash || null,
+        pinFails: typeof studentDoc?.data?.pinFails === 'number' ? studentDoc.data.pinFails : 0,
+      });
+    }
+
+    // Mode 2 : Session Matricule sécurisée par `syncToken` HMAC
+    if (syncTokenInput) {
+      const verified = await verifySyncToken(env, syncTokenInput);
+      if (!verified) {
+        return jsonResponse({ success: false, error: 'Jeton de synchronisation expiré.' }, 401);
+      }
+
+      const { studentDoc } = await resolveStudentDocByMatriculeAdmin(oauthToken, verified.matricule);
+      if (!studentDoc) {
+        return jsonResponse({ success: false, error: 'Compte introuvable.' }, 404);
+      }
+
+      const currentPassHash = String(studentDoc.data.passwordHash || '').trim();
+      const currentTag = await shortPassTag(currentPassHash);
+      if (verified.passTag !== currentTag) {
+        return jsonResponse({ success: false, error: 'Mot de passe modifié — reconnexion requise.' }, 401);
+      }
+
+      const canonicalMat = String(studentDoc.data.matricule || verified.matricule).trim().toUpperCase();
+      const savedTickets = await collectAndReconcileStudentTickets({
+        oauthToken,
+        studentDoc,
+        canonicalMatricule: canonicalMat,
+        fbUid: isRealFbUid(studentDoc.data.firebaseUid, canonicalMat)
+          ? String(studentDoc.data.firebaseUid)
+          : null,
+      });
+
+      return jsonResponse({
+        success: true,
+        docId: studentDoc.docId,
+        matricule: canonicalMat,
+        savedTickets,
+        isBlocked: Boolean(studentDoc.data.isBlocked),
+        blockedReason: studentDoc.data.blockedReason || null,
+        pinSalt: studentDoc.data.pinSalt || null,
+        pinHash: studentDoc.data.pinHash || null,
+        pinFails: typeof studentDoc.data.pinFails === 'number' ? studentDoc.data.pinFails : 0,
+      });
+    }
+
+    return jsonResponse({ success: false, needsFirebaseAuth: true, error: 'Authentification requise.' }, 401);
+  } catch (err: any) {
+    console.error('Ticket sync API error:', err);
+    return jsonResponse({ success: false, error: err?.message || 'Erreur serveur.' }, 500);
+  }
+}
+
+export async function handleTicketTransferRequest(request: Request, env: any): Promise<Response | null> {
+  const url = new URL(request.url);
+  if (
+    url.pathname !== '/api/tickets/transfer' &&
+    url.pathname !== '/api/tickets/sync' &&
+    url.pathname !== '/api/student/matricule-login'
+  ) {
+    return null;
+  }
+
+  if (request.method === 'OPTIONS') {
+    return new Response(null, {
+      status: 204,
+      headers: {
+        'Access-Control-Allow-Origin': '*',
+        'Access-Control-Allow-Methods': 'POST, OPTIONS',
+        'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+      },
+    });
+  }
+
+  if (request.method !== 'POST') {
+    return jsonResponse({ success: false, error: 'Méthode non autorisée.' }, 405);
+  }
+
+  if (url.pathname === '/api/tickets/transfer') return handleTransferPost(request, env);
+  if (url.pathname === '/api/tickets/sync') return handleTicketSyncPost(request, env);
+  if (url.pathname === '/api/student/matricule-login') return handleMatriculeLoginPost(request, env);
+  return null;
 }

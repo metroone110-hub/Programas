@@ -5,7 +5,8 @@ import {
   Send,
   LogIn,
   CheckCircle2,
-  XCircle
+  XCircle,
+  RefreshCw
 } from 'lucide-react';
 import { MealTicket, UserProfile } from '../types';
 import { deduplicateTickets } from '../services/studentAuth';
@@ -17,6 +18,7 @@ interface Props {
   onOpenTransfer: (ticket?: MealTicket) => void;
   onOpenAuth: () => void;
   onGoToHomeBuy: () => void;
+  onRefresh?: () => Promise<void>;
 }
 
 export const TicketsView: React.FC<Props> = ({
@@ -24,9 +26,22 @@ export const TicketsView: React.FC<Props> = ({
   onSelectTicket,
   onOpenTransfer,
   onOpenAuth,
-  onGoToHomeBuy
+  onGoToHomeBuy,
+  onRefresh
 }) => {
   const [filter, setFilter] = useState<'valid' | 'used' | 'all'>('valid');
+  const [isRefreshing, setIsRefreshing] = useState(false);
+
+  const handleRefresh = async () => {
+    if (!onRefresh || isRefreshing) return;
+    triggerHaptic('light');
+    setIsRefreshing(true);
+    try {
+      await onRefresh();
+    } finally {
+      setIsRefreshing(false);
+    }
+  };
 
   if (!user) {
     return (
@@ -85,19 +100,32 @@ export const TicketsView: React.FC<Props> = ({
           </p>
         </div>
 
-        {validTickets.length > 0 && (
-          <button
-            type="button"
-            onClick={() => {
-              triggerHaptic('light');
-              onOpenTransfer(validTickets[0]);
-            }}
-            className="ios-btn-spring min-h-[44px] px-4 rounded-full bg-[#ea580c] text-white font-bold text-[14px] inline-flex items-center gap-1.5 shadow-sm flex-shrink-0"
-          >
-            <Send className="w-4 h-4" />
-            <span>Offrir</span>
-          </button>
-        )}
+        <div className="flex items-center gap-2 flex-shrink-0">
+          {onRefresh && (
+            <button
+              type="button"
+              onClick={handleRefresh}
+              disabled={isRefreshing}
+              aria-label="Actualiser mes tickets"
+              className="ios-btn-spring w-11 h-11 rounded-full bg-[var(--ios-surface)] border border-[var(--ios-border)] text-[var(--ios-fg)] flex items-center justify-center shadow-xs disabled:opacity-60"
+            >
+              <RefreshCw className={`w-4 h-4 ${isRefreshing ? 'animate-spin text-[#ea580c]' : ''}`} />
+            </button>
+          )}
+          {validTickets.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic('light');
+                onOpenTransfer(validTickets[0]);
+              }}
+              className="ios-btn-spring min-h-[44px] px-4 rounded-full bg-[#ea580c] text-white font-bold text-[14px] inline-flex items-center gap-1.5 shadow-sm"
+            >
+              <Send className="w-4 h-4" />
+              <span>Offrir</span>
+            </button>
+          )}
+        </div>
       </div>
 
       {/* iOS Segmented Filter Control */}

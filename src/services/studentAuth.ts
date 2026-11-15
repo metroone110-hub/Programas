@@ -614,6 +614,24 @@ export async function resetStudentPassword(
  * Connexion Multi-Appareils Étudiant par Matricule & Mot de passe
  * RÈGLE ABSOLUE : Les tickets achetés sont TOUJOURS conservés et restaurés !
  */
+const SYNC_TOKEN_PREFIX = 'crou_sync_token_';
+
+export function getSavedSyncToken(matricule?: string): string | null {
+  if (!matricule) return null;
+  try {
+    return localStorage.getItem(`${SYNC_TOKEN_PREFIX}${matricule.trim().toUpperCase()}`);
+  } catch {
+    return null;
+  }
+}
+
+export function saveSyncToken(matricule: string, token: string): void {
+  if (!matricule || !token) return;
+  try {
+    localStorage.setItem(`${SYNC_TOKEN_PREFIX}${matricule.trim().toUpperCase()}`, token);
+  } catch {}
+}
+
 export async function loginStudentWithMatricule(
   matricule: string,
   password: string
@@ -626,6 +644,69 @@ export async function loginStudentWithMatricule(
   }
   if (!cleanPass) {
     return { success: false, error: 'Veuillez saisir votre mot de passe.' };
+  }
+
+  // Voie serveur prioritaire : vérifie le mot de passe + récupère les tickets transférés même sans session Google
+  try {
+    const apiRes = await fetch('/api/student/matricule-login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ matricule: cleanMatricule, password: cleanPass })
+    });
+    const ct = apiRes.headers.get('content-type') || '';
+    if (ct.includes('application/json')) {
+      const apiData: any = await apiRes.json().catch(() => null);
+      if (apiRes.ok && apiData?.success && apiData?.user) {
+        const canonicalMat = String(apiData.user.matricule || cleanMatricule).trim().toUpperCase();
+        if (apiData.syncToken) {
+          saveSyncToken(canonicalMat, String(apiData.syncToken));
+        }
+        const mergedTickets = deduplicateTickets(
+          Array.isArray(apiData.user.savedTickets) ? apiData.user.savedTickets : []
+        );
+        const studentProfile: UserProfile = {
+          uid: apiData.user.uid || canonicalMat,
+          matricule: canonicalMat,
+          email: apiData.user.email || `${canonicalMat.toLowerCase()}@upgc.ci`,
+          displayName: apiData.user.displayName || `Étudiant UPGC (${canonicalMat})`,
+          role: 'student',
+          balance: typeof apiData.user.balance === 'number' ? apiData.user.balance : 0,
+          savedTickets: mergedTickets,
+          university: apiData.user.university || 'Université Peleforo Gbon Coulibaly (UPGC)',
+          campus: apiData.user.campus || 'Campus UPGC Korhogo',
+          phone: apiData.user.phone,
+          isBlocked: false,
+          pinSalt: apiData.user.pinSalt || undefined,
+          pinHash: apiData.user.pinHash || undefined,
+          pinFails: typeof apiData.user.pinFails === 'number' ? apiData.user.pinFails : 0,
+          createdAt: apiData.user.createdAt || new Date().toISOString()
+        };
+        const scopeId = sanitizeMatriculeId(canonicalMat);
+        try {
+          if (studentProfile.pinSalt && studentProfile.pinHash) {
+            localStorage.setItem(`programas_pin_${scopeId}`, JSON.stringify({ salt: studentProfile.pinSalt, hash: studentProfile.pinHash }));
+          } else {
+            localStorage.removeItem(`programas_pin_${scopeId}`);
+          }
+          if (studentProfile.pinFails && studentProfile.pinFails > 0) {
+            localStorage.setItem(`programas_pin_fails_${scopeId}`, String(studentProfile.pinFails));
+          } else {
+            localStorage.removeItem(`programas_pin_fails_${scopeId}`);
+          }
+        } catch {}
+        updateStudentInLocalRegistry(studentProfile, cleanPass);
+        saveLocalUserProfile(studentProfile);
+        try {
+          localStorage.setItem(`crou_student_vault_${canonicalMat}`, JSON.stringify(mergedTickets));
+        } catch {}
+        return { success: true, user: studentProfile };
+      }
+      if (apiRes.status === 401 || apiRes.status === 403) {
+        return { success: false, error: apiData?.error || 'Identifiants invalides.' };
+      }
+    }
+  } catch (apiErr) {
+    console.warn('Worker matricule login fallback:', apiErr);
   }
 
   // 1. Look up in Firestore (REST + SDK) and local registry
@@ -1431,10 +1512,108 @@ export async function syncStudentTicketsWithFirestore(user: UserProfile): Promis
   const safeId = sanitizeMatriculeId(cleanMatricule);
 
   try {
+    try {
+      await (auth as any).authStateReady?.();
+    } catch {}
+
+    let idToken: string | null = null;
+    if (auth.currentUser && auth.currentUser.emailVerified) {
+      idToken = await auth.currentUser.getIdToken().catch(() => null);
+    }
+
+    let syncToken = !idToken ? getSavedSyncToken(cleanMatricule) : null;
+    if (!idToken && !syncToken) {
+      try {
+        const remMat = (localStorage.getItem('crou_remembered_matricule') || '').trim().toUpperCase();
+        const remPass = (localStorage.getItem('crou_remembered_password') || '').trim();
+        if (remMat && remPass && remMat.replace(/^0+/, '') === unpaddedMatricule) {
+          const mRes = await fetch('/api/student/matricule-login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ matricule: cleanMatricule, password: remPass })
+          });
+          if (mRes.ok && (mRes.headers.get('content-type') || '').includes('application/json')) {
+            const mData: any = await mRes.json().catch(() => null);
+            if (mData?.success && mData?.syncToken) {
+              syncToken = String(mData.syncToken);
+              saveSyncToken(cleanMatricule, syncToken);
+            }
+          }
+        }
+      } catch {}
+    }
+
+    if (idToken || syncToken) {
+      try {
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (idToken) headers['Authorization'] = `Bearer ${idToken}`;
+        const syncRes = await fetch('/api/tickets/sync', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            matricule: cleanMatricule,
+            ...(syncToken ? { syncToken } : {})
+          })
+        });
+        if (syncRes.ok && (syncRes.headers.get('content-type') || '').includes('application/json')) {
+          const sData: any = await syncRes.json().catch(() => null);
+          if (sData?.success && Array.isArray(sData.savedTickets)) {
+            const localUsedMap = new Map<string, string>();
+            (user.savedTickets || []).forEach(lt => {
+              if (lt.status === 'used') {
+                if (lt.ticketNumber) localUsedMap.set(lt.ticketNumber, lt.usedTime || 'Scanné');
+                if (lt.id) localUsedMap.set(lt.id, lt.usedTime || 'Scanné');
+              }
+            });
+            const reconciledTickets = deduplicateTickets(sData.savedTickets as MealTicket[])
+              .filter(t => !isTicketTransferredOutFor(t, cleanMatricule))
+              .map(t => {
+                const usedTime = (t.ticketNumber && localUsedMap.get(t.ticketNumber)) || (t.id && localUsedMap.get(t.id));
+                if (usedTime && t.status !== 'used') {
+                  return { ...t, status: 'used' as const, usedTime };
+                }
+                return t;
+              });
+
+            const nextPinSalt = sData.pinSalt || user.pinSalt;
+            const nextPinHash = sData.pinHash || user.pinHash;
+            const nextPinFails = typeof sData.pinFails === 'number' ? sData.pinFails : (user.pinFails || 0);
+            try {
+              if (nextPinSalt && nextPinHash) {
+                localStorage.setItem(`programas_pin_${safeId}`, JSON.stringify({ salt: nextPinSalt, hash: nextPinHash }));
+              }
+              if (nextPinFails > 0) {
+                localStorage.setItem(`programas_pin_fails_${safeId}`, String(nextPinFails));
+              }
+            } catch {}
+
+            const syncedUser: UserProfile = {
+              ...user,
+              matricule: String(sData.matricule || cleanMatricule).toUpperCase(),
+              ...(sData.firebaseUid ? { firebaseUid: sData.firebaseUid } : {}),
+              isBlocked: Boolean(sData.isBlocked),
+              blockedReason: sData.blockedReason ?? user.blockedReason,
+              pinSalt: nextPinSalt,
+              pinHash: nextPinHash,
+              pinFails: nextPinFails,
+              savedTickets: reconciledTickets
+            };
+            saveLocalUserProfile(syncedUser);
+            try {
+              localStorage.setItem(`crou_student_vault_${syncedUser.matricule}`, JSON.stringify(reconciledTickets));
+            } catch {}
+            return syncedUser;
+          }
+        }
+      } catch (apiSyncErr) {
+        console.warn('Worker /api/tickets/sync fallback:', apiSyncErr);
+      }
+    }
+
     const restStudent = await fetchStudentRest(cleanMatricule).catch(() => null);
     let restTickets: MealTicket[] = [];
     try {
-      restTickets = await fetchStudentTicketsRest(cleanMatricule, user.uid);
+      restTickets = await fetchStudentTicketsRest(cleanMatricule, auth.currentUser?.uid || (user as any).firebaseUid || user.uid);
     } catch {}
 
     let studentDocExists = Boolean(restStudent);
@@ -2217,6 +2396,12 @@ export function subscribeToFraudAuditLogs(onUpdate: (logs: FraudAuditLog[]) => v
 }
 
 export async function logoutUser(): Promise<void> {
+  const current = getLocalUserProfile();
+  if (current?.matricule) {
+    try {
+      localStorage.removeItem(`${SYNC_TOKEN_PREFIX}${current.matricule.trim().toUpperCase()}`);
+    } catch {}
+  }
   saveLocalUserProfile(null);
   await signOutFirebase();
 }
@@ -3136,22 +3321,47 @@ export function subscribeToStudentProfile(
   const normMat = (m?: string) => (m || '').trim().replace(/^0+/, '').toUpperCase();
   const cleanMatNorm = normMat(cleanMat);
 
-  try {
-    const unsub = onSnapshot(doc(db, 'students', safeId), (snapshot) => {
-      if (snapshot.exists()) {
+  let cancelled = false;
+  let unsubSnapshot: (() => void) | null = null;
+
+  (async () => {
+    try {
+      await (auth as any).authStateReady?.();
+    } catch {}
+
+    if (cancelled || !auth.currentUser || !auth.currentUser.emailVerified) {
+      return;
+    }
+
+    let targetDocId = safeId;
+    try {
+      const directSnap = await getDoc(doc(db, 'students', safeId));
+      if (!directSnap.exists()) {
+        const uidMatches = await getDocs(
+          query(collection(db, 'students'), where('firebaseUid', '==', auth.currentUser.uid), limit(1))
+        );
+        if (!uidMatches.empty) {
+          targetDocId = uidMatches.docs[0].id;
+        }
+      }
+    } catch {}
+
+    if (cancelled) return;
+
+    try {
+      unsubSnapshot = onSnapshot(doc(db, 'students', targetDocId), (snapshot) => {
+        if (!snapshot.exists()) return;
         const cloudData = snapshot.data() as any;
         const currentLocal = getLocalUserProfile();
         const localTickets = currentLocal?.savedTickets || [];
         const hasCloudTicketsArray = Array.isArray(cloudData.savedTickets);
         const cloudTickets: MealTicket[] = hasCloudTicketsArray ? cloudData.savedTickets : localTickets;
-
         const cloudTransferredOutSet = new Set<string>(
           Array.isArray(cloudData.transferredOutSerials)
             ? cloudData.transferredOutSerials.map((s: any) => String(s).toUpperCase())
             : []
         );
 
-        // Préserver le statut 'used' si un ticket toujours présent dans le compte vient d'être scanné
         const localUsedMap = new Map<string, string>();
         localTickets.forEach(lt => {
           if (lt.status === 'used') {
@@ -3160,7 +3370,22 @@ export function subscribeToStudentProfile(
           }
         });
 
-        const filteredCloud = cloudTickets
+        // Préserver aussi les tickets déjà reçus via tickets/ ou /api/tickets/sync
+        // s'ils ne sont pas marqués transférés hors du compte.
+        const preservedLocalReceived = localTickets.filter(lt => {
+          if (!lt || !lt.transferredTo) return false;
+          if (normMat(lt.transferredTo) !== cleanMatNorm) return false;
+          if (isTicketTransferredOutFor(lt, cleanMat)) return false;
+          const serial = (lt.ticketNumber || '').trim().toUpperCase();
+          if (serial && cloudTransferredOutSet.has(serial)) {
+            const lastOutAt = cloudData.lastTransferAt ? Date.parse(cloudData.lastTransferAt) : 0;
+            const txAt = lt.transferredAt ? Date.parse(lt.transferredAt) : 0;
+            if (!lastOutAt || txAt <= lastOutAt) return false;
+          }
+          return true;
+        });
+
+        const filteredCloud = [...cloudTickets, ...preservedLocalReceived]
           .filter(t => {
             if (!t) return false;
             if (isTicketTransferredOutFor(t, cleanMat)) return false;
@@ -3190,11 +3415,8 @@ export function subscribeToStudentProfile(
             return t;
           });
 
-        // Protection critique : un snapshot provenant uniquement du cache local (fromCache)
-        // ne doit jamais effacer des tickets déjà validés localement s'ils ne sont pas marqués transférés.
         if (snapshot.metadata?.fromCache && filteredCloud.length < localTickets.length) {
           const allMissingWereTransferred = localTickets.every(lt => {
-            const key = lt.ticketNumber || lt.id;
             const presentInCloud = filteredCloud.some(ct => ct.ticketNumber === lt.ticketNumber || ct.id === lt.id);
             if (presentInCloud) return true;
             const serial = (lt.ticketNumber || '').trim().toUpperCase();
@@ -3206,8 +3428,8 @@ export function subscribeToStudentProfile(
         }
 
         const mergedList = deduplicateTickets(filteredCloud);
-
         const adminResetPin = 'pinHash' in cloudData && !cloudData.pinHash;
+
         try {
           if (cloudData.pinSalt && cloudData.pinHash) {
             localStorage.setItem(`programas_pin_${safeId}`, JSON.stringify({ salt: cloudData.pinSalt, hash: cloudData.pinHash }));
@@ -3231,21 +3453,26 @@ export function subscribeToStudentProfile(
           matricule: cloudData.matricule || cleanMat,
           savedTickets: mergedList
         };
-
         saveLocalUserProfile(mergedUser);
         onUpdate(mergedUser);
-      }
-    }, (err) => {
-      console.warn('Real-time student profile snapshot note:', err);
-    });
+      }, (err) => {
+        console.warn('Real-time student profile snapshot note:', err);
+      });
+    } catch (err) {
+      console.warn('subscribeToStudentProfile error:', err);
+    }
+  })();
 
-    return unsub;
-  } catch (err) {
-    console.warn('subscribeToStudentProfile error:', err);
-    return () => {};
-  }
+  return () => {
+    cancelled = true;
+    if (unsubSnapshot) unsubSnapshot();
+  };
 }
 
+/**
+ * Écoute en temps réel des tickets reçus / détenus dans la collection tickets par firebaseUid
+ * (Pillar 8 : respecte allow list: resource.data.firebaseUid == request.auth.uid).
+ */
 /**
  * Écoute en temps réel des tickets reçus / détenus dans la collection `tickets` par `firebaseUid`
  * (Pillar 8 : respecte allow list: resource.data.firebaseUid == request.auth.uid).

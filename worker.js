@@ -133,7 +133,7 @@ export default {
     }
 
     // 0b3. Atomic Server-Side Ticket Transfer API (/api/tickets/transfer)
-    if (url.pathname === '/api/tickets/transfer') {
+    if (url.pathname === '/api/tickets/transfer' || url.pathname === '/api/tickets/sync' || url.pathname === '/api/student/matricule-login') {
       const transferRes = await handleTicketTransferRequest(request, env);
       if (transferRes) return transferRes;
     }
