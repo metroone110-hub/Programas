@@ -31,14 +31,6 @@ import {
   checkEmailVerificationAndGetUser,
   sendFirebasePasswordReset
 } from '../services/firebaseAuthClient';
-import {
-  signUpStudentWithSupabase,
-  signInWithSupabaseIdentifier,
-  resendSupabaseConfirmation,
-  sendSupabasePasswordReset,
-  hydrateUserProfileFromSupabaseSession
-} from '../services/supabaseRegistry';
-import { supabase } from '../supabase';
 import { UserProfile } from '../types';
 import { triggerHaptic } from '../utils/haptics';
 
@@ -125,7 +117,6 @@ export const BlackGatewayPortal: React.FC<Props> = ({
   const [regName, setRegName] = useState('');
   const [regPassword, setRegPassword] = useState('');
   const [regUfr, setRegUfr] = useState('UFR Sciences Sociales');
-  const [regPhone, setRegPhone] = useState('');
 
   const [adminUser, setAdminUser] = useState('');
   const [adminPass, setAdminPass] = useState('');
@@ -170,7 +161,7 @@ export const BlackGatewayPortal: React.FC<Props> = ({
 
     try {
       if (authMethod === 'email') {
-        const res = await signInWithSupabaseIdentifier(loginEmail, loginPassword);
+        const res = await loginStudentWithEmail(loginEmail, loginPassword);
         if (res.success && res.user) {
           if (rememberMe) {
             try {
@@ -186,14 +177,14 @@ export const BlackGatewayPortal: React.FC<Props> = ({
         } else {
           triggerHaptic('error');
           if (res.needsEmailConfirmation) {
-            setPendingConfirmationEmail((res.email || loginEmail).trim().toLowerCase());
+            setPendingConfirmationEmail(loginEmail.trim().toLowerCase());
           }
           setErrorMsg(res.error || 'E-mail ou mot de passe incorrect.');
         }
         return;
       }
 
-      const res = await signInWithSupabaseIdentifier(loginMatricule, loginPassword);
+      const res = await loginStudentWithMatricule(loginMatricule, loginPassword);
       if (res.success && res.user) {
         if (rememberMe) {
           try {
@@ -210,9 +201,6 @@ export const BlackGatewayPortal: React.FC<Props> = ({
         onSuccess(res.user);
       } else {
         triggerHaptic('error');
-        if (res.needsEmailConfirmation && res.email) {
-          setPendingConfirmationEmail(res.email);
-        }
         setErrorMsg(res.error || 'Matricule ou mot de passe incorrect.');
       }
     } catch (err: any) {
@@ -232,12 +220,11 @@ export const BlackGatewayPortal: React.FC<Props> = ({
 
     try {
       if (authMethod === 'email') {
-        const res = await signUpStudentWithSupabase({
+        const res = await registerStudentWithEmail({
           email: regEmail,
           password: regPassword,
           name: regName,
           matricule: regMatricule || undefined,
-          phone: regPhone || undefined,
           ufr: regUfr
         });
         if (res.success) {
@@ -251,13 +238,13 @@ export const BlackGatewayPortal: React.FC<Props> = ({
             const targetEmail = res.email || regEmail.trim().toLowerCase();
             setPendingConfirmationEmail(targetEmail);
             setSuccessNotice(
-              `Un e-mail de confirmation vient d'être envoyé à ${targetEmail}. Cliquez sur le lien reçu puis appuyez sur « J'ai vérifié · Me connecter ».`
+              `Un e-mail de vérification Firebase vient d'être envoyé à ${targetEmail}. Cliquez sur le lien reçu puis appuyez sur « J'ai vérifié · Me connecter ».`
             );
           } else {
-            setSuccessNotice('Compte étudiant créé ! Votre pass repas est activé.');
+            setSuccessNotice('Compte créé avec Firebase Auth ! Votre pass repas est activé.');
             setTimeout(() => {
               onSuccess(res.user!);
-            }, 600);
+            }, 700);
           }
         } else {
           triggerHaptic('error');
@@ -300,21 +287,15 @@ export const BlackGatewayPortal: React.FC<Props> = ({
     setIsResending(true);
     setErrorMsg(null);
     try {
-      const sbRes = await resendSupabaseConfirmation(pendingConfirmationEmail);
-      if (sbRes.success) {
-        triggerHaptic('success');
-        setSuccessNotice(`E-mail de confirmation renvoyé à ${pendingConfirmationEmail}.`);
-        return;
-      }
-      const fbRes = await resendFirebaseVerificationEmail();
-      if (fbRes.alreadyVerified) {
+      const res = await resendFirebaseVerificationEmail();
+      if (res.alreadyVerified) {
         await handleVerifyNowAndLogin();
-      } else if (fbRes.success) {
+      } else if (res.success) {
         triggerHaptic('success');
         setSuccessNotice(`E-mail de vérification renvoyé à ${pendingConfirmationEmail}.`);
       } else {
         triggerHaptic('error');
-        setErrorMsg(sbRes.error || fbRes.error || "Impossible de renvoyer l'e-mail.");
+        setErrorMsg(res.error || "Impossible de renvoyer l'e-mail.");
       }
     } catch (err: any) {
       setErrorMsg(err.message || "Erreur lors du renvoi de l'e-mail.");
@@ -328,24 +309,6 @@ export const BlackGatewayPortal: React.FC<Props> = ({
     setIsCheckingVerif(true);
     setErrorMsg(null);
     try {
-      const { data: sessionData } = await supabase.auth.getSession();
-      const sbUser = sessionData?.session?.user;
-      if (sbUser) {
-        const profile = await hydrateUserProfileFromSupabaseSession(sbUser);
-        if (profile) {
-          triggerHaptic('success');
-          onSuccess(profile);
-          return;
-        }
-      }
-      if (pendingConfirmationEmail && loginPassword) {
-        const loginAttempt = await signInWithSupabaseIdentifier(pendingConfirmationEmail, loginPassword);
-        if (loginAttempt.success && loginAttempt.user) {
-          triggerHaptic('success');
-          onSuccess(loginAttempt.user);
-          return;
-        }
-      }
       const check = await checkEmailVerificationAndGetUser();
       if (check.success && check.user) {
         const hydrated = await hydrateOrCreateProfileForFirebaseUser(check.user, {
@@ -357,9 +320,11 @@ export const BlackGatewayPortal: React.FC<Props> = ({
           onSuccess(synced);
           return;
         }
+        setErrorMsg(hydrated.error || 'Impossible de charger votre profil.');
+      } else {
+        triggerHaptic('error');
+        setErrorMsg(check.error || 'E-mail non encore vérifié.');
       }
-      triggerHaptic('error');
-      setErrorMsg("E-mail non encore confirmé. Cliquez sur le lien reçu dans votre boîte mail puis connectez-vous.");
     } catch (err: any) {
       setErrorMsg(err?.message || 'Erreur lors de la vérification.');
     } finally {
@@ -377,19 +342,13 @@ export const BlackGatewayPortal: React.FC<Props> = ({
     setSuccessNotice(null);
     setIsLoading(true);
     try {
-      const sbRes = await sendSupabasePasswordReset(targetEmail);
-      if (sbRes.success) {
+      const res = await sendFirebasePasswordReset(targetEmail);
+      if (res.success) {
         triggerHaptic('success');
-        setSuccessNotice(`Un lien de réinitialisation a été envoyé à ${targetEmail}.`);
+        setSuccessNotice(`Un lien de réinitialisation de mot de passe Firebase a été envoyé à ${targetEmail}.`);
       } else {
-        const fbRes = await sendFirebasePasswordReset(targetEmail);
-        if (fbRes.success) {
-          triggerHaptic('success');
-          setSuccessNotice(`Un lien de réinitialisation a été envoyé à ${targetEmail}.`);
-        } else {
-          triggerHaptic('error');
-          setErrorMsg(sbRes.error || fbRes.error || "Impossible d'envoyer le lien de réinitialisation.");
-        }
+        triggerHaptic('error');
+        setErrorMsg(res.error || "Impossible d'envoyer le lien de réinitialisation.");
       }
     } catch (err: any) {
       setErrorMsg(err.message || 'Erreur réseau.');
@@ -478,7 +437,7 @@ export const BlackGatewayPortal: React.FC<Props> = ({
                   {activeTab === 'admin' && 'Administration'}
                 </h1>
                 <p className="text-[15px] text-[var(--ios-fg-secondary)] mt-1">
-                  {activeTab === 'login' && 'Accédez à votre pass repas sécurisé CROU Korhogo'}
+                  {activeTab === 'login' && 'Accédez à votre pass repas sécurisé Firebase'}
                   {activeTab === 'register' && 'Créez votre compte étudiant CROU'}
                   {activeTab === 'admin' && 'Espace direction et contrôleurs'}
                 </p>
@@ -795,19 +754,6 @@ export const BlackGatewayPortal: React.FC<Props> = ({
                           className="w-full min-h-[50px] px-4 bg-[var(--ios-bg)] border border-[var(--ios-border)] rounded-[18px] text-[15px] font-mono uppercase tracking-wider focus:outline-none focus:ring-2 focus:ring-[#ea580c]"
                         />
                       </div>
-                      <div>
-                        <label className="block text-[14px] font-semibold mb-1.5">
-                          Téléphone <span className="text-[12px] font-normal text-[var(--ios-fg-secondary)]">(optionnel)</span>
-                        </label>
-                        <input
-                          type="tel"
-                          autoComplete="tel"
-                          value={regPhone}
-                          onChange={(e) => setRegPhone(e.target.value)}
-                          placeholder="Ex : 07 00 00 00 00"
-                          className="w-full min-h-[50px] px-4 bg-[var(--ios-bg)] border border-[var(--ios-border)] rounded-[18px] text-[15px] focus:outline-none focus:ring-2 focus:ring-[#ea580c]"
-                        />
-                      </div>
                     </>
                   ) : (
                     <>
@@ -893,7 +839,7 @@ export const BlackGatewayPortal: React.FC<Props> = ({
                       {isLoading
                         ? 'Création...'
                         : authMethod === 'email'
-                        ? "Créer mon compte étudiant"
+                        ? "S'inscrire avec Firebase"
                         : 'Créer mon compte'}
                     </span>
                     <ArrowRight className="w-5 h-5" />

@@ -1,9 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { Heart, UtensilsCrossed } from 'lucide-react';
 import { Dish } from '../types';
 import { ImageWithLoader } from './ImageWithLoader';
 import { triggerHaptic } from '../utils/haptics';
-import { getLocalFavorites, toggleDishFavorite } from '../services/supabaseRegistry';
 
 interface Props {
   dish: Dish;
@@ -11,23 +10,12 @@ interface Props {
 }
 
 export const DishCard: React.FC<Props> = ({ dish, onSelectDetail }) => {
-  const [isFavorite, setIsFavorite] = useState<boolean>(() =>
-    getLocalFavorites().includes(dish.id)
-  );
-
-  useEffect(() => {
-    const syncFav = () => setIsFavorite(getLocalFavorites().includes(dish.id));
-    syncFav();
-    window.addEventListener('programas:favorites-updated', syncFav);
-    return () => window.removeEventListener('programas:favorites-updated', syncFav);
-  }, [dish.id]);
+  const [isFavorite, setIsFavorite] = useState(false);
 
   const handleFavoriteClick = (e: React.MouseEvent) => {
     e.stopPropagation();
     triggerHaptic('light');
-    const next = !isFavorite;
-    setIsFavorite(next);
-    toggleDishFavorite(dish.id).catch(() => {});
+    setIsFavorite(!isFavorite);
   };
 
   const getCategoryBadge = () => {

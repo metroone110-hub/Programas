@@ -197,7 +197,6 @@ export function subscribeToActiveDailyLedger(onUpdate: (stats: DailyLedgerStats)
  */
 async function syncStatsToFirestore(stats: DailyLedgerStats): Promise<void> {
   const payload = { ...stats, updatedAt: new Date().toISOString() };
-  import('./supabaseRegistry').then((m) => m.syncDailyLedgerToSupabase(payload)).catch(() => {});
   try {
     await saveDailyLedgerRest(payload);
   } catch {}

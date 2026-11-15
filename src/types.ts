@@ -1,4 +1,5 @@
 export type MealType = 'dejeuner' | 'diner';
+
 export type CrowdLevel = 'faible' | 'moyen' | 'eleve';
 
 export interface Canteen {
@@ -55,18 +56,13 @@ export interface MealTicket {
 
 export interface UserProfile {
   uid: string;
-  supabaseUserId?: string;
   email: string;
-  emailVerified?: boolean;
   displayName: string;
   photoURL?: string;
   matricule?: string;
   phone?: string;
-  ufr?: string;
   university?: string;
   campus?: string;
-  preferredCanteenId?: string;
-  favoriteDishIds?: string[];
   role: 'student' | 'admin' | 'staff';
   balance: number; // In FCFA
   savedTickets: MealTicket[];

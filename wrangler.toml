@@ -2,10 +2,6 @@ name = "crou-menu-resto-u"
 main = "worker.js"
 compatibility_date = "2024-11-01"
 
-[vars]
-VITE_SUPABASE_URL = "https://gtuzlggzcmfnvgiwnhhm.supabase.co"
-VITE_SUPABASE_ANON_KEY = "sb_publishable_jaiUFjAP6aRiGVGEhJOowQ_K5KGUJxC"
-
 [durable_objects]
 bindings = [
   { name = "LIMITER", class_name = "RateLimiter" }

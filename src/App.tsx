@@ -34,12 +34,6 @@ import {
   deduplicateTickets
 } from './services/studentAuth';
 import { subscribeToFirebaseAuthState } from './services/firebaseAuthClient';
-import { supabase } from './supabase';
-import {
-  hydrateUserProfileFromSupabaseSession,
-  syncProfileToSupabase,
-  getUserFavorites
-} from './services/supabaseRegistry';
 import { patchStudentFieldsRest } from './services/firestoreRestClient';
 import { recordTicketsSaleInLedger } from './services/dailyLedger';
 import { Navbar } from './components/Navbar';
@@ -306,64 +300,6 @@ export const App: React.FC = () => {
 
     return () => {
       unsubscribeAuth();
-    };
-  }, []);
-
-  // Synchronisation session Supabase Auth + Registres Programas (profil, tickets, favoris)
-  useEffect(() => {
-    let active = true;
-
-    const applySupabaseSession = async (sbUser: any) => {
-      if (!active || !sbUser) return;
-      const profile = await hydrateUserProfileFromSupabaseSession(sbUser).catch(() => null);
-      if (!active || !profile) return;
-      if (profile.isBlocked && profile.role === 'student') {
-        await supabase.auth.signOut().catch(() => {});
-        setUser(null);
-        setShowBlackPortal(true);
-        setBlockedAlertMessage(
-          profile.blockedReason ||
-            "Compte bloqué suite à 5 erreurs PIN. Contactez l'administration CROU."
-        );
-        return;
-      }
-      setUser(profile);
-      setShowBlackPortal(false);
-      if (profile.preferredCanteenId) {
-        const matched = canteens.find((c) => c.id === profile.preferredCanteenId);
-        if (matched) setSelectedCanteen(matched);
-      }
-      if (profile.role === 'admin') {
-        setIsAdminView(true);
-      }
-    };
-
-    supabase.auth
-      .getSession()
-      .then(({ data }) => {
-        if (data?.session?.user) {
-          applySupabaseSession(data.session.user);
-        } else {
-          getUserFavorites().catch(() => {});
-        }
-      })
-      .catch(() => {});
-
-    const { data: authListener } = supabase.auth.onAuthStateChange((event, session) => {
-      if ((event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED' || event === 'USER_UPDATED') && session?.user) {
-        applySupabaseSession(session.user);
-      } else if (event === 'SIGNED_OUT') {
-        const local = getLocalUserProfile();
-        if (local?.supabaseUserId) {
-          saveLocalUserProfile(null);
-          setUser(null);
-        }
-      }
-    });
-
-    return () => {
-      active = false;
-      authListener?.subscription?.unsubscribe();
     };
   }, []);
 
@@ -834,15 +770,7 @@ export const App: React.FC = () => {
           <Navbar
             canteens={canteens}
             selectedCanteen={selectedCanteen}
-            onSelectCanteen={(canteen) => {
-              setSelectedCanteen(canteen);
-              if (user) {
-                const updated = { ...user, preferredCanteenId: canteen.id };
-                setUser(updated);
-                saveLocalUserProfile(updated);
-                syncProfileToSupabase(updated).catch(() => {});
-              }
-            }}
+            onSelectCanteen={setSelectedCanteen}
             user={user}
             onOpenAuth={() => setShowBlackPortal(true)}
             onOpenMyTickets={() => setActiveBottomTab('tickets')}
@@ -891,7 +819,7 @@ export const App: React.FC = () => {
                     }}
                   />
 
-                  {/* Section d'information publique accessible sans connexion (Conformité Accueil & Transparence) */}
+                  {/* Section d'information publique accessible sans connexion (Conformité Accueil & Google Auth Platform) */}
                   <section
                     aria-label="Présentation de Programas Upgc"
                     className="mt-6 space-y-4 select-none"
@@ -944,7 +872,7 @@ export const App: React.FC = () => {
                             <span>Données protégées</span>
                           </div>
                           <p className="text-[12.5px] text-[var(--ios-fg-secondary)] leading-snug">
-                            La connexion (E-mail, Google ou Matricule) sert uniquement à sauvegarder et sécuriser vos tickets repas.
+                            La connexion (Google Firebase Auth, E-mail ou Matricule) sert uniquement à sauvegarder et sécuriser vos tickets repas.
                           </p>
                         </div>
                       </div>
@@ -1190,15 +1118,7 @@ export const App: React.FC = () => {
                     user={user}
                     canteens={canteens}
                     selectedCanteen={selectedCanteen}
-                    onSelectCanteen={(canteen) => {
-              setSelectedCanteen(canteen);
-              if (user) {
-                const updated = { ...user, preferredCanteenId: canteen.id };
-                setUser(updated);
-                saveLocalUserProfile(updated);
-                syncProfileToSupabase(updated).catch(() => {});
-              }
-            }}
+                    onSelectCanteen={setSelectedCanteen}
                     onOpenAuth={() => setShowBlackPortal(true)}
                     onOpenMyTickets={() => setActiveBottomTab('tickets')}
                     onOpenTransfer={() => {
