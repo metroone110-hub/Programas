@@ -375,26 +375,32 @@ export const RadarView: React.FC<Props> = ({
   const [recenterNonce, setRecenterNonce] = useState<number>(0);
   const [mapsApiKey, setMapsApiKey] = useState<string>(BUILD_TIME_MAPS_KEY);
   const [isResolvingMapsKey, setIsResolvingMapsKey] = useState<boolean>(!BUILD_TIME_MAPS_KEY);
+  const [mapsLoadError, setMapsLoadError] = useState<boolean>(false);
   const [mapTypeId, setMapTypeId] = useState<'roadmap' | 'hybrid'>('hybrid');
 
-  useEffect(() => {
-    if (mapsApiKey) return;
-    let active = true;
-    fetch('/api/maps-config')
-      .then((res) => (res.ok ? res.json() : null))
+  const resolveMapsKey = useCallback(() => {
+    setIsResolvingMapsKey(true);
+    setMapsLoadError(false);
+    fetch('/api/maps-config', { cache: 'no-store' })
+      .then(async (res) => {
+        const ct = res.headers.get('content-type') || '';
+        if (!res.ok || !ct.includes('application/json')) return null;
+        return res.json();
+      })
       .then((data) => {
-        if (!active) return;
         const k = typeof data?.apiKey === 'string' ? data.apiKey.trim() : '';
         if (k) setMapsApiKey(k);
       })
       .catch(() => {})
       .finally(() => {
-        if (active) setIsResolvingMapsKey(false);
+        setIsResolvingMapsKey(false);
       });
-    return () => {
-      active = false;
-    };
-  }, [mapsApiKey]);
+  }, []);
+
+  useEffect(() => {
+    if (mapsApiKey) return;
+    resolveMapsKey();
+  }, [mapsApiKey, resolveMapsKey]);
   const [focusUserNonce, setFocusUserNonce] = useState<number>(0);
 
   const [summaries, setSummaries] = useState<QueueRadarSnapshot[]>([]);
@@ -547,8 +553,8 @@ export const RadarView: React.FC<Props> = ({
       {/* Carte Google Maps 65m */}
       <div className="ios-card overflow-hidden relative">
         <div className="w-full h-[330px] sm:h-[410px] relative bg-[var(--ios-bg)]">
-          {!mapsApiKey ? (
-            <div className="w-full h-full flex flex-col items-center justify-center p-6 text-center space-y-2">
+          {!mapsApiKey || mapsLoadError ? (
+            <div className="w-full h-full flex flex-col items-center justify-center p-6 text-center space-y-2.5">
               {isResolvingMapsKey ? (
                 <>
                   <RefreshCw className="w-7 h-7 text-[#ea580c] animate-spin" />
@@ -558,6 +564,16 @@ export const RadarView: React.FC<Props> = ({
                 <>
                   <AlertTriangle className="w-8 h-8 text-amber-500" />
                   <p className="text-[14px] font-bold">Carte momentanément indisponible</p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic('light');
+                      resolveMapsKey();
+                    }}
+                    className="ios-btn-spring px-4 py-2 rounded-full bg-[#ea580c] text-white text-[12.5px] font-bold"
+                  >
+                    Réessayer
+                  </button>
                 </>
               )}
             </div>
@@ -567,6 +583,7 @@ export const RadarView: React.FC<Props> = ({
               language="fr"
               region="CI"
               libraries={['marker', 'routes']}
+              onError={() => setMapsLoadError(true)}
             >
               <GoogleMap
                 mapId="DEMO_MAP_ID"
@@ -788,7 +805,9 @@ export const RadarView: React.FC<Props> = ({
                 <p className="text-[12.5px] text-[var(--ios-fg-secondary)]">
                   {lastHeartbeat?.insideCircle
                     ? 'Votre présence anonyme est visible sur le radar.'
-                    : 'Hors du périmètre : votre position reste privée.'}
+                    : lastHeartbeat?.outsideReason === 'low_accuracy'
+                      ? `Signal GPS imprécis (±${lastHeartbeat.accuracy} m) : rapprochez-vous d’une zone dégagée.`
+                      : 'Hors du périmètre : votre position reste privée.'}
                 </p>
               </div>
 

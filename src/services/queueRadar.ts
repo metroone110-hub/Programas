@@ -41,12 +41,16 @@ const FIRST_PROMPT_SEEN_KEY = 'programas_first_location_prompt_v1';
 
 export function getRadarSessionId(): string {
   try {
-    const existing = sessionStorage.getItem(SESSION_ID_KEY);
-    if (existing && existing.length >= 12) return existing;
+    const existing = localStorage.getItem(SESSION_ID_KEY) || sessionStorage.getItem(SESSION_ID_KEY);
+    if (existing && existing.length >= 12) {
+      localStorage.setItem(SESSION_ID_KEY, existing);
+      return existing;
+    }
     const generated =
       typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
         ? crypto.randomUUID()
         : `rd_${Date.now()}_${Math.random().toString(36).slice(2, 12)}`;
+    localStorage.setItem(SESSION_ID_KEY, generated);
     sessionStorage.setItem(SESSION_ID_KEY, generated);
     return generated;
   } catch {
@@ -56,7 +60,10 @@ export function getRadarSessionId(): string {
 
 export function getSavedRadarConsent(): boolean {
   try {
-    return sessionStorage.getItem(CONSENT_STORAGE_KEY) === 'granted';
+    return (
+      localStorage.getItem(CONSENT_STORAGE_KEY) === 'granted' ||
+      sessionStorage.getItem(CONSENT_STORAGE_KEY) === 'granted'
+    );
   } catch {
     return false;
   }
@@ -79,8 +86,10 @@ export function markFirstLocationPromptSeen(): void {
 export function setSavedRadarConsent(granted: boolean): void {
   try {
     if (granted) {
+      localStorage.setItem(CONSENT_STORAGE_KEY, 'granted');
       sessionStorage.setItem(CONSENT_STORAGE_KEY, 'granted');
     } else {
+      localStorage.removeItem(CONSENT_STORAGE_KEY);
       sessionStorage.removeItem(CONSENT_STORAGE_KEY);
     }
   } catch {}
@@ -153,6 +162,18 @@ export async function sendQueueHeartbeat(params: {
       error: 'Connexion radar momentanément indisponible.',
     };
   }
+}
+
+export function leaveQueueRadarBeacon(canteenId: string): void {
+  try {
+    if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+      const payload = JSON.stringify({
+        canteenId,
+        sessionId: getRadarSessionId(),
+      });
+      navigator.sendBeacon('/api/queue/leave', new Blob([payload], { type: 'application/json' }));
+    }
+  } catch {}
 }
 
 export async function leaveQueueRadar(canteenId: string): Promise<QueueRadarSnapshot | null> {

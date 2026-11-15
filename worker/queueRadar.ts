@@ -89,9 +89,9 @@ export interface QueueRadarEnv {
   QUEUE_RADAR?: DurableObjectNamespace<QueueRadarRoom>;
 }
 
-const PRESENCE_TTL_MS = 45_000;
+const PRESENCE_TTL_MS = 90_000;
 const SCAN_WINDOW_MS = 10 * 60_000;
-const MAX_GPS_ACCURACY_METERS = 45;
+const MAX_GPS_ACCURACY_METERS = 100;
 const GEOFENCE_RADIUS_METERS = 65;
 
 export function haversineDistanceMeters(lat1: number, lng1: number, lat2: number, lng2: number): number {

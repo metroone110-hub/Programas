@@ -5,6 +5,7 @@ import {
   getSavedRadarConsent,
   hasSeenFirstLocationPrompt,
   leaveQueueRadar,
+  leaveQueueRadarBeacon,
   markFirstLocationPromptSeen,
   sendQueueHeartbeat,
   setSavedRadarConsent,
@@ -30,6 +31,10 @@ export interface QueueLocationState {
   stopGpsSharing: (keepConsent?: boolean) => Promise<void>;
 }
 
+const HEARTBEAT_MIN_GAP_MS = 2400;
+const KEEPALIVE_INTERVAL_MS = 20000;
+const STALE_FIX_THRESHOLD_MS = 30000;
+
 export function useQueueLocation(
   canteenId: string,
   readyToPrompt: boolean,
@@ -44,8 +49,11 @@ export function useQueueLocation(
 
   const watchIdRef = useRef<number | null>(null);
   const lastPingAtRef = useRef<number>(0);
+  const lastFixAtRef = useRef<number>(0);
   const canteenIdRef = useRef<string>(canteenId);
+  const userCoordsRef = useRef<UserGpsCoords | null>(null);
   const firstPromptCheckedRef = useRef<boolean>(false);
+  const bootResumeCheckedRef = useRef<boolean>(false);
 
   useEffect(() => {
     canteenIdRef.current = canteenId;
@@ -70,30 +78,18 @@ export function useQueueLocation(
     [onSnapshot]
   );
 
-  const handlePositionFix = useCallback(
-    async (position: GeolocationPosition) => {
-      const lat = position.coords.latitude;
-      const lng = position.coords.longitude;
-      const accuracy = position.coords.accuracy ?? 50;
-      const heading =
-        typeof position.coords.heading === 'number' && Number.isFinite(position.coords.heading)
-          ? position.coords.heading
-          : null;
-
-      setUserCoords({ lat, lng, accuracy, heading });
-      setGpsError(null);
-      setGpsPermissionDenied(false);
-
+  const dispatchHeartbeat = useCallback(
+    async (coords: UserGpsCoords, force = false) => {
       const now = Date.now();
-      if (now - lastPingAtRef.current < 2400) return;
+      if (!force && now - lastPingAtRef.current < HEARTBEAT_MIN_GAP_MS) return;
       lastPingAtRef.current = now;
 
       const res = await sendQueueHeartbeat({
         canteenId: canteenIdRef.current,
-        lat,
-        lng,
-        accuracy,
-        heading,
+        lat: coords.lat,
+        lng: coords.lng,
+        accuracy: coords.accuracy,
+        heading: coords.heading,
       });
       setLastHeartbeat(res);
       if (res.snapshot) {
@@ -101,6 +97,29 @@ export function useQueueLocation(
       }
     },
     [onSnapshot]
+  );
+
+  const handlePositionFix = useCallback(
+    async (position: GeolocationPosition) => {
+      const coords: UserGpsCoords = {
+        lat: position.coords.latitude,
+        lng: position.coords.longitude,
+        accuracy: position.coords.accuracy ?? 50,
+        heading:
+          typeof position.coords.heading === 'number' && Number.isFinite(position.coords.heading)
+            ? position.coords.heading
+            : null,
+      };
+
+      userCoordsRef.current = coords;
+      lastFixAtRef.current = Date.now();
+      setUserCoords(coords);
+      setGpsError(null);
+      setGpsPermissionDenied(false);
+
+      await dispatchHeartbeat(coords, false);
+    },
+    [dispatchHeartbeat]
   );
 
   const handlePositionError = useCallback(
@@ -139,8 +158,8 @@ export function useQueueLocation(
 
     const geoOptions: PositionOptions = {
       enableHighAccuracy: true,
-      maximumAge: 3000,
-      timeout: 12000,
+      maximumAge: 5000,
+      timeout: 15000,
     };
 
     // Appel synchrone dans le geste utilisateur pour ouvrir la popup native du navigateur
@@ -161,18 +180,69 @@ export function useQueueLocation(
     );
   }, [handlePositionFix, handlePositionError]);
 
-  // Reprend le suivi si déjà autorisé durant cette session
+  // Reprend le suivi une seule fois au démarrage si l'utilisateur avait déjà autorisé
   useEffect(() => {
-    if (getSavedRadarConsent() && !sharingActive && watchIdRef.current === null) {
+    if (bootResumeCheckedRef.current) return;
+    bootResumeCheckedRef.current = true;
+    if (getSavedRadarConsent() && watchIdRef.current === null) {
       startGpsWatch();
     }
+  }, [startGpsWatch]);
+
+  // Nettoyage exclusivement au démontage complet du hook
+  useEffect(() => {
     return () => {
       if (watchIdRef.current !== null && typeof navigator !== 'undefined' && navigator.geolocation) {
         navigator.geolocation.clearWatch(watchIdRef.current);
         watchIdRef.current = null;
       }
     };
-  }, [startGpsWatch, sharingActive]);
+  }, []);
+
+  // Keepalive toutes les 20s pour que l'étudiant immobile dans la file reste visible (TTL serveur 90s)
+  useEffect(() => {
+    if (!sharingActive) return;
+
+    const tick = () => {
+      const coords = userCoordsRef.current;
+      if (coords) {
+        void dispatchHeartbeat(coords, true);
+      }
+      if (
+        typeof navigator !== 'undefined' &&
+        navigator.geolocation &&
+        Date.now() - lastFixAtRef.current >= STALE_FIX_THRESHOLD_MS
+      ) {
+        navigator.geolocation.getCurrentPosition(
+          (pos) => {
+            void handlePositionFix(pos);
+          },
+          () => {},
+          { enableHighAccuracy: true, maximumAge: 5000, timeout: 12000 }
+        );
+      }
+    };
+
+    const intervalId = window.setInterval(tick, KEEPALIVE_INTERVAL_MS);
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        tick();
+      }
+    };
+    const onPageHide = () => {
+      leaveQueueRadarBeacon(canteenIdRef.current);
+    };
+
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pagehide', onPageHide);
+
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pagehide', onPageHide);
+    };
+  }, [sharingActive, dispatchHeartbeat, handlePositionFix]);
 
   // Affiche la notification centrée une seule fois à la première entrée dans l'application
   useEffect(() => {
@@ -194,21 +264,12 @@ export function useQueueLocation(
       prevCanteenRef.current = canteenId;
       if (sharingActive) {
         void leaveQueueRadar(prevId);
-        if (userCoords) {
-          void sendQueueHeartbeat({
-            canteenId,
-            lat: userCoords.lat,
-            lng: userCoords.lng,
-            accuracy: userCoords.accuracy,
-            heading: userCoords.heading,
-          }).then((res) => {
-            setLastHeartbeat(res);
-            if (res.snapshot) onSnapshot?.(res.snapshot);
-          });
+        if (userCoordsRef.current) {
+          void dispatchHeartbeat(userCoordsRef.current, true);
         }
       }
     }
-  }, [canteenId, sharingActive, userCoords, onSnapshot]);
+  }, [canteenId, sharingActive, dispatchHeartbeat]);
 
   const openConsentModal = useCallback(() => {
     setShowConsentModal(true);
