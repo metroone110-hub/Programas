@@ -105,9 +105,17 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
 
-    // 0. Coarse Rate Limiting (IP-based, Cloudflare binding)
-    const blocked = await coarseLimit(env, request);
-    if (blocked) return blocked;
+    // 0. Coarse Rate Limiting (IP-based, Cloudflare binding — skip WebSocket upgrade)
+    if (url.pathname !== '/api/queue/ws') {
+      const blocked = await coarseLimit(env, request);
+      if (blocked) return blocked;
+    }
+
+    // 0b. Real-Time 65m CROU Queue Radar (WebSockets + GPS Heartbeat + Summary)
+    if (url.pathname.startsWith('/api/queue')) {
+      const queueRes = await handleQueueRadarRequest(request, env);
+      if (queueRes) return queueRes;
+    }
 
     // CORS pre-flight
     if (request.method === 'OPTIONS') {

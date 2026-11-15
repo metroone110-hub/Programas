@@ -7,6 +7,10 @@
       {
         "name": "LIMITER",
         "class_name": "RateLimiter"
+      },
+      {
+        "name": "QUEUE_RADAR",
+        "class_name": "QueueRadarRoom"
       }
     ]
   },
@@ -15,6 +19,12 @@
       "tag": "v1",
       "new_sqlite_classes": [
         "RateLimiter"
+      ]
+    },
+    {
+      "tag": "v2",
+      "new_sqlite_classes": [
+        "QueueRadarRoom"
       ]
     }
   ],

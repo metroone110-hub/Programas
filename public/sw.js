@@ -1,5 +1,5 @@
 // Service Worker for CROU Resto U PWA
-const CACHE_NAME = 'crou-resto-u-v1';
+const CACHE_NAME = 'crou-resto-u-v3';
 const CORE_ASSETS = [
   '/',
   '/index.html',
@@ -39,8 +39,15 @@ self.addEventListener('fetch', (event) => {
   const req = event.request;
   const url = new URL(req.url);
 
-  // Skip non-GET requests and chrome extensions
-  if (req.method !== 'GET' || !url.protocol.startsWith('http')) {
+  // Skip non-GET requests, non-http, API endpoints, and Google Maps Platform requests
+  if (
+    req.method !== 'GET' ||
+    !url.protocol.startsWith('http') ||
+    url.pathname.startsWith('/api/') ||
+    url.hostname.endsWith('googleapis.com') ||
+    url.hostname.endsWith('gstatic.com') ||
+    url.hostname.endsWith('google.com')
+  ) {
     return;
   }
 
@@ -52,7 +59,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Cache-first for images, fonts, styles and scripts
+  // Cache-first only for immutable versioned assets, images, fonts, styles and scripts
   event.respondWith(
     caches.match(req).then((cached) => {
       if (cached) return cached;
@@ -66,7 +73,6 @@ self.addEventListener('fetch', (event) => {
         });
         return networkRes;
       }).catch(() => {
-        // Return offline fallback if available
         return cached;
       });
     })
