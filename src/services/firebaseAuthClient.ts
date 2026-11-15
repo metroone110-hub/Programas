@@ -267,6 +267,9 @@ export async function updateFirebaseUserPassword(newPassword: string): Promise<{
 }
 
 export async function getFirebaseIdToken(forceRefresh: boolean = false): Promise<string | null> {
+  try {
+    await (auth as any).authStateReady?.();
+  } catch {}
   const current = auth.currentUser;
   if (!current) return null;
   try {

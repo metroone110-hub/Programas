@@ -2617,32 +2617,33 @@ export async function transferMealTicketToStudent(
   _optionalNote?: string
 ): Promise<{
   success: boolean;
+  needsFirebaseAuth?: boolean;
   error?: string;
   updatedSender?: UserProfile;
   transferredTicket?: MealTicket;
   recipientName?: string;
   recipientMatricule?: string;
 }> {
-  const senderMat = (senderProfile.matricule || senderProfile.uid || '').trim().toUpperCase();
-  const cleanRecipientMat = (recipientMatricule || '').trim().toUpperCase();
+  const senderMat = (senderProfile.matricule || senderProfile.uid || "").trim().toUpperCase();
+  const cleanRecipientMat = (recipientMatricule || "").trim().toUpperCase();
 
   if (!cleanRecipientMat || cleanRecipientMat.length < 4) {
     return {
       success: false,
-      error: 'Veuillez saisir un numéro de matricule étudiant valide (au moins 4 caractères, ex: 32165498 ou UPGC-2026-XXXX).'
+      error: "Veuillez saisir un numéro de matricule étudiant valide (au moins 4 caractères, ex: 32165498 ou UPGC-2026-XXXX)."
     };
   }
 
   if (senderMat && cleanRecipientMat === senderMat) {
     return {
       success: false,
-      error: 'Vous ne pouvez pas vous transférer un ticket à vous-même.'
+      error: "Vous ne pouvez pas vous transférer un ticket à vous-même."
     };
   }
 
   const senderTickets = deduplicateTickets(senderProfile.savedTickets || []);
   const ticketToTransfer = senderTickets.find(
-    t => (t.id === ticketIdOrNumber || t.ticketNumber === ticketIdOrNumber) && t.status === 'valid'
+    t => (t.id === ticketIdOrNumber || t.ticketNumber === ticketIdOrNumber) && t.status === "valid"
   );
 
   if (!ticketToTransfer) {
@@ -2652,31 +2653,135 @@ export async function transferMealTicketToStudent(
     };
   }
 
+  // Attendre la réhydratation de Firebase Auth (important sur PWA / iOS Safari au démarrage)
+  try {
+    await (auth as any).authStateReady?.();
+  } catch {}
+
+  const activeFbUser = auth.currentUser;
+  if (!activeFbUser || !activeFbUser.emailVerified) {
+    return {
+      success: false,
+      needsFirebaseAuth: true,
+      error: "Session Google / Firebase requise sur cet appareil pour sécuriser le transfert. Connectez-vous avec Google ci-dessous puis réessayez."
+    };
+  }
+
   const serialKey = (ticketToTransfer.ticketNumber || ticketToTransfer.id).trim().toUpperCase();
   const ticketIdKey = (ticketToTransfer.id || serialKey).trim();
 
   if (activeTicketTransferLocks.has(serialKey) || activeTicketTransferLocks.has(ticketIdKey)) {
     return {
       success: false,
-      error: 'Ce ticket est actuellement en cours de transfert. Veuillez patienter un instant...'
+      error: "Ce ticket est actuellement en cours de transfert. Veuillez patienter un instant..."
     };
   }
+
   activeTicketTransferLocks.add(serialKey);
   if (ticketIdKey) activeTicketTransferLocks.add(ticketIdKey);
 
-  // Résoudre l'identité du destinataire via l'annuaire non-PII (respecte l'isolation PII des règles Firestore)
-  const senderDir = senderMat ? await fetchStudentDirectoryRest(senderMat).catch(() => null) : null;
-  const recipientDir = await fetchStudentDirectoryRest(cleanRecipientMat).catch(() => null);
-  const resolvedSenderDoc = senderMat ? await fetchStudentRest(senderMat).catch(() => null) : null;
-  const safeSenderId = sanitizeMatriculeId(resolvedSenderDoc?.matricule || senderDir?.matricule || senderMat);
-
   try {
-    // 0. Contrôle immédiat côté serveur que le ticket n'a pas déjà été scanné
+    // Voie principale : Endpoint Cloudflare Worker atomique (/api/tickets/transfer)
+    // Vérifie le token Firebase, valide la propriété, supprime l'ancien doc legacy s'il existe
+    // et crédite immédiatement le bénéficiaire dans Firestore.
+    let workerUnavailable = false;
+    try {
+      const idToken = await activeFbUser.getIdToken();
+      const apiRes = await fetch("/api/tickets/transfer", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Authorization": `Bearer ${idToken}`
+        },
+        body: JSON.stringify({
+          ticketNumber: serialKey,
+          ticketId: ticketIdKey,
+          senderMatricule: senderMat,
+          senderDisplayName: senderProfile.displayName,
+          recipientMatricule: cleanRecipientMat,
+          note: _optionalNote || "",
+          ticket: ticketToTransfer
+        })
+      });
+
+      const contentType = apiRes.headers.get("content-type") || "";
+      if (contentType.includes("application/json")) {
+        const apiData: any = await apiRes.json().catch(() => null);
+        if (apiRes.ok && apiData?.success && apiData?.transferredTicket) {
+          const resolvedMat = String(apiData.recipientMatricule || cleanRecipientMat).toUpperCase();
+          const remainingTickets = deduplicateTickets(
+            Array.isArray(apiData.savedTickets)
+              ? apiData.savedTickets
+              : senderTickets.filter(
+                  t => t.ticketNumber !== serialKey && (!ticketIdKey || t.id !== ticketIdKey)
+                )
+          );
+          const updatedSender: UserProfile = {
+            ...senderProfile,
+            matricule: String(apiData.senderMatricule || senderMat),
+            savedTickets: remainingTickets
+          };
+          markTicketTransferredOut(apiData.transferredTicket, senderMat);
+          clearTicketTransferredOut(apiData.transferredTicket, resolvedMat);
+          saveLocalUserProfile(updatedSender);
+          if (senderMat) {
+            try {
+              localStorage.setItem(`crou_student_vault_${senderMat}`, JSON.stringify(updatedSender.savedTickets));
+            } catch {}
+            updateStudentInLocalRegistry(updatedSender);
+          }
+          return {
+            success: true,
+            updatedSender,
+            transferredTicket: apiData.transferredTicket,
+            recipientName: apiData.recipientName || `Étudiant (${resolvedMat})`,
+            recipientMatricule: resolvedMat
+          };
+        }
+        return {
+          success: false,
+          needsFirebaseAuth: Boolean(apiData?.needsFirebaseAuth) || apiRes.status === 401,
+          error: apiData?.error || `Échec du transfert serveur (${apiRes.status}).`
+        };
+      } else {
+        workerUnavailable = true;
+      }
+    } catch (apiErr) {
+      console.warn("Worker /api/tickets/transfer unavailable, using Firestore fallback:", apiErr);
+      workerUnavailable = true;
+    }
+
+    if (!workerUnavailable) {
+      return {
+        success: false,
+        error: "Réponse serveur inattendue lors du transfert."
+      };
+    }
+
+    // Fallback Firestore direct (ex: dev local sans Worker)
+    const senderDir = senderMat ? await fetchStudentDirectoryRest(senderMat).catch(() => null) : null;
+    const recipientDir = await fetchStudentDirectoryRest(cleanRecipientMat).catch(() => null);
+    const resolvedSenderDoc = senderMat ? await fetchStudentRest(senderMat).catch(() => null) : null;
+    let safeSenderId = sanitizeMatriculeId(resolvedSenderDoc?.matricule || senderDir?.matricule || senderMat);
+
+    // Vérifier si le document étudiant existe sous safeSenderId ou via firebaseUid
+    try {
+      const directSnap = await getDoc(doc(db, "students", safeSenderId));
+      if (!directSnap.exists()) {
+        const uidMatches = await getDocs(
+          query(collection(db, "students"), where("firebaseUid", "==", activeFbUser.uid), limit(2))
+        );
+        if (!uidMatches.empty) {
+          safeSenderId = uidMatches.docs[0].id;
+        }
+      }
+    } catch {}
+
     const existingScan = await fetchTicketScanLockRest(serialKey).catch(() => null);
     if (existingScan) {
       return {
         success: false,
-        error: `🚨 Transfert impossible : Ce ticket (${serialKey}) a déjà été scanné à ${existingScan.scannedTime || 'ce service'}.`
+        error: `🚨 Transfert impossible : Ce ticket (${serialKey}) a déjà été scanné à ${existingScan.scannedTime || "ce service"}.`
       };
     }
 
@@ -2686,17 +2791,34 @@ export async function transferMealTicketToStudent(
       recipientName: string;
     } | null = null;
 
-    const normMat = (m: string) => m.replace(/^0+/, '').toUpperCase();
+    const normMat = (m: string) => m.replace(/^0+/, "").toUpperCase();
     const resolvedRecipientMat = (recipientDir?.matricule || cleanRecipientMat).toUpperCase();
     const resolvedRecipientName = recipientDir?.displayName || `Étudiant (${resolvedRecipientMat})`;
     const resolvedRecipientUid = recipientDir?.firebaseUid || resolvedRecipientMat;
 
+    const sanitizeTicketForRules = (raw: MealTicket & { firebaseUid?: string }) => {
+      const allowedKeys = [
+        "id", "ticketNumber", "firebaseUid", "studentId", "studentName", "studentMatricule",
+        "studentDocId", "paymentClaimId", "canteenId", "canteenName", "dishName", "mealType",
+        "date", "price", "status", "qrCodeData", "purchaseTime", "usedTime",
+        "transferredFrom", "transferredTo", "transferredAt"
+      ];
+      const clean: Record<string, any> = {};
+      for (const k of allowedKeys) {
+        const val = (raw as any)[k];
+        if (val !== undefined && val !== null) clean[k] = val;
+      }
+      clean.price = 200;
+      clean.status = "valid";
+      return clean;
+    };
+
     try {
       txResult = await runTransaction(db, async (tx) => {
-        const senderRef = doc(db, 'students', safeSenderId);
-        const tktSerialRef = doc(db, 'tickets', serialKey);
-        const tktIdRef = (ticketIdKey && ticketIdKey !== serialKey) ? doc(db, 'tickets', ticketIdKey) : null;
-        const scanLockRef = doc(db, 'ticket_scans', serialKey);
+        const senderRef = doc(db, "students", safeSenderId);
+        const tktSerialRef = doc(db, "tickets", serialKey);
+        const tktIdRef = (ticketIdKey && ticketIdKey !== serialKey) ? doc(db, "tickets", ticketIdKey) : null;
+        const scanLockRef = doc(db, "ticket_scans", serialKey);
 
         const [senderSnap, tktSerialSnap, tktIdSnap, scanLockSnap] = await Promise.all([
           tx.get(senderRef),
@@ -2707,7 +2829,7 @@ export async function transferMealTicketToStudent(
 
         if (scanLockSnap.exists()) {
           const sData = scanLockSnap.data() as any;
-          throw new Error(`ALREADY_USED:${sData?.scannedTime || 'service précédent'}`);
+          throw new Error(`ALREADY_USED:${sData?.scannedTime || "service précédent"}`);
         }
 
         const cloudTicketDoc = (
@@ -2717,8 +2839,8 @@ export async function transferMealTicketToStudent(
         ) as (MealTicket & { firebaseUid?: string }) | null;
 
         if (cloudTicketDoc) {
-          if (cloudTicketDoc.status === 'used') {
-            throw new Error(`ALREADY_USED:${cloudTicketDoc.usedTime || 'service précédent'}`);
+          if (cloudTicketDoc.status === "used") {
+            throw new Error(`ALREADY_USED:${cloudTicketDoc.usedTime || "service précédent"}`);
           }
           if (cloudTicketDoc.studentMatricule && senderMat && normMat(cloudTicketDoc.studentMatricule) !== normMat(senderMat)) {
             throw new Error(`ALREADY_TRANSFERRED:${cloudTicketDoc.studentMatricule}`);
@@ -2733,18 +2855,16 @@ export async function transferMealTicketToStudent(
         );
 
         const exactIndex = authoritativeSenderTickets.findIndex(
-          t => (t.ticketNumber === serialKey || t.id === ticketIdKey || t.id === ticketIdOrNumber || t.ticketNumber === ticketIdOrNumber) && t.status === 'valid'
+          t => (t.ticketNumber === serialKey || t.id === ticketIdKey || t.id === ticketIdOrNumber || t.ticketNumber === ticketIdOrNumber) && t.status === "valid"
         );
-
         if (exactIndex === -1) {
-          throw new Error('NOT_FOUND_OR_USED');
+          throw new Error("NOT_FOUND_OR_USED");
         }
 
         const chosenTicket = authoritativeSenderTickets[exactIndex];
         const chosenNum = chosenTicket.ticketNumber;
         const chosenId = chosenTicket.id;
 
-        // Retirer STRICTEMENT ce seul ticket chez l'expéditeur
         const nextSenderTickets = authoritativeSenderTickets.filter((t, idx) => {
           if (idx === exactIndex) return false;
           if (chosenNum && t.ticketNumber === chosenNum) return false;
@@ -2758,7 +2878,7 @@ export async function transferMealTicketToStudent(
         const nextTransferredOut = Array.from(new Set([serialKey, ...prevTransferredOut])).slice(0, 150);
 
         const newQrData = JSON.stringify({
-          app: 'CROUK_RESTO_U',
+          app: "CROUK_RESTO_U",
           tkt: chosenTicket.ticketNumber,
           mat: resolvedRecipientMat,
           cnt: chosenTicket.canteenId,
@@ -2767,8 +2887,8 @@ export async function transferMealTicketToStudent(
           prc: chosenTicket.price,
           ts: Date.now()
         });
-
         const nowTxIso = new Date().toISOString();
+
         const transferredTicket: MealTicket & { firebaseUid?: string } = {
           ...chosenTicket,
           firebaseUid: resolvedRecipientUid,
@@ -2776,7 +2896,7 @@ export async function transferMealTicketToStudent(
           studentName: resolvedRecipientName,
           studentMatricule: resolvedRecipientMat,
           qrCodeData: newQrData,
-          transferredFrom: senderProfile.displayName || senderMat || 'Un camarade',
+          transferredFrom: senderProfile.displayName || senderMat || "Un camarade",
           transferredTo: resolvedRecipientMat,
           transferredAt: nowTxIso
         };
@@ -2788,15 +2908,30 @@ export async function transferMealTicketToStudent(
           savedTickets: nextSenderTickets
         };
 
-        // L'expéditeur met à jour UNIQUEMENT son propre profil et le ticket (zéro accès au document PII du destinataire)
-        tx.update(senderRef, {
-          savedTickets: nextSenderTickets,
-          transferredOutSerials: nextTransferredOut,
-          lastTransferAt: nowTxIso
-        });
+        if (senderSnap.exists()) {
+          tx.update(senderRef, {
+            savedTickets: nextSenderTickets,
+            transferredOutSerials: nextTransferredOut,
+            lastTransferAt: nowTxIso
+          });
+        }
 
-        tx.set(tktSerialRef, transferredTicket, { merge: true });
-        if (tktIdRef) {
+        if (tktSerialSnap.exists()) {
+          tx.update(tktSerialRef, {
+            firebaseUid: resolvedRecipientUid,
+            studentId: resolvedRecipientUid,
+            studentName: resolvedRecipientName,
+            studentMatricule: resolvedRecipientMat,
+            qrCodeData: newQrData,
+            transferredFrom: transferredTicket.transferredFrom,
+            transferredTo: resolvedRecipientMat,
+            transferredAt: nowTxIso
+          });
+        } else {
+          tx.set(tktSerialRef, sanitizeTicketForRules(transferredTicket));
+        }
+
+        if (tktIdRef && tktIdSnap && tktIdSnap.exists()) {
           tx.delete(tktIdRef);
         }
 
@@ -2807,37 +2942,35 @@ export async function transferMealTicketToStudent(
         };
       });
     } catch (txErr: any) {
-      const msg = String(txErr?.message || '');
-      if (msg.startsWith('ALREADY_USED:')) {
-        const usedAt = msg.split(':')[1] || 'ce service';
+      const msg = String(txErr?.message || "");
+      if (msg.startsWith("ALREADY_USED:")) {
+        const usedAt = msg.split(":")[1] || "ce service";
         return {
           success: false,
           error: `🚨 Transfert impossible : Ce ticket (${ticketToTransfer.ticketNumber}) a déjà été scanné et consommé à ${usedAt}.`
         };
       }
-      if (msg.startsWith('ALREADY_TRANSFERRED:') || msg === 'NOT_FOUND_OR_USED') {
+      if (msg.startsWith("ALREADY_TRANSFERRED:") || msg === "NOT_FOUND_OR_USED") {
         return {
           success: false,
           error: "Ce ticket a déjà été transféré ou n'est plus disponible dans votre compte."
         };
       }
 
-      // Fallback ATOMIQUE via Firestore REST :commit (uniquement expéditeur + ticket)
-      console.warn('Firestore runTransaction transfer fallback atomic REST:', txErr);
-
-      const [cloudTicket, restSender, scanCheck] = await Promise.all([
+      console.warn("Firestore runTransaction transfer fallback atomic REST:", txErr);
+      const [cloudTicket, cloudIdTicket, restSender, scanCheck] = await Promise.all([
         fetchTicketRest(serialKey).catch(() => null),
+        ticketIdKey && ticketIdKey !== serialKey ? fetchTicketRest(ticketIdKey).catch(() => null) : Promise.resolve(null),
         senderMat ? fetchStudentRest(senderMat).catch(() => null) : Promise.resolve(null),
         fetchTicketScanLockRest(serialKey).catch(() => null)
       ]);
 
-      if (scanCheck || cloudTicket?.status === 'used') {
+      if (scanCheck || cloudTicket?.status === "used") {
         return {
           success: false,
           error: `🚨 Transfert impossible : Ce ticket (${serialKey}) a déjà été scanné et consommé.`
         };
       }
-
       if (cloudTicket?.studentMatricule && senderMat && normMat(cloudTicket.studentMatricule) !== normMat(senderMat)) {
         return {
           success: false,
@@ -2849,7 +2982,7 @@ export async function transferMealTicketToStudent(
         restSender && Array.isArray(restSender.savedTickets) ? restSender.savedTickets : senderTickets
       );
       const chosen = baseSenderTickets.find(
-        t => (t.ticketNumber === serialKey || t.id === ticketIdKey || t.id === ticketIdOrNumber || t.ticketNumber === ticketIdOrNumber) && t.status === 'valid'
+        t => (t.ticketNumber === serialKey || t.id === ticketIdKey || t.id === ticketIdOrNumber || t.ticketNumber === ticketIdOrNumber) && t.status === "valid"
       );
       if (!chosen) {
         return {
@@ -2859,7 +2992,7 @@ export async function transferMealTicketToStudent(
       }
 
       const newQrData = JSON.stringify({
-        app: 'CROUK_RESTO_U',
+        app: "CROUK_RESTO_U",
         tkt: chosen.ticketNumber,
         mat: resolvedRecipientMat,
         cnt: chosen.canteenId,
@@ -2868,8 +3001,8 @@ export async function transferMealTicketToStudent(
         prc: chosen.price,
         ts: Date.now()
       });
-
       const nowTxIso = new Date().toISOString();
+
       const transferredTicket: MealTicket & { firebaseUid?: string } = {
         ...chosen,
         firebaseUid: resolvedRecipientUid,
@@ -2877,7 +3010,7 @@ export async function transferMealTicketToStudent(
         studentName: resolvedRecipientName,
         studentMatricule: resolvedRecipientMat,
         qrCodeData: newQrData,
-        transferredFrom: senderProfile.displayName || senderMat || 'Un camarade',
+        transferredFrom: senderProfile.displayName || senderMat || "Un camarade",
         transferredTo: resolvedRecipientMat,
         transferredAt: nowTxIso
       };
@@ -2885,7 +3018,6 @@ export async function transferMealTicketToStudent(
       const nextSenderTickets = baseSenderTickets.filter(
         t => t.ticketNumber !== chosen.ticketNumber && (!chosen.id || t.id !== chosen.id)
       );
-
       const nextSenderProfile: UserProfile = {
         ...senderProfile,
         savedTickets: nextSenderTickets
@@ -2896,20 +3028,25 @@ export async function transferMealTicketToStudent(
         : [];
       const nextOut = Array.from(new Set([serialKey, ...prevOut])).slice(0, 150);
 
-      const writes: any[] = [
-        {
-          collection: 'students',
+      const writes: any[] = [];
+      if (restSender) {
+        writes.push({
+          collection: "students",
           docId: safeSenderId,
           data: {
             savedTickets: nextSenderTickets,
             transferredOutSerials: nextOut,
             lastTransferAt: nowTxIso
           },
-          updateMask: ['savedTickets', 'transferredOutSerials', 'lastTransferAt']
-        },
-        {
-          collection: 'tickets',
+          updateMask: ["savedTickets", "transferredOutSerials", "lastTransferAt"]
+        });
+      }
+
+      if (cloudTicket) {
+        writes.push({
+          collection: "tickets",
           docId: serialKey,
+          preconditionExists: true,
           data: {
             firebaseUid: resolvedRecipientUid,
             studentId: resolvedRecipientUid,
@@ -2921,15 +3058,22 @@ export async function transferMealTicketToStudent(
             transferredAt: nowTxIso
           },
           updateMask: [
-            'firebaseUid', 'studentId', 'studentName', 'studentMatricule',
-            'qrCodeData', 'transferredFrom', 'transferredTo', 'transferredAt'
+            "firebaseUid", "studentId", "studentName", "studentMatricule",
+            "qrCodeData", "transferredFrom", "transferredTo", "transferredAt"
           ]
-        }
-      ];
-
-      if (ticketIdKey && ticketIdKey !== serialKey) {
+        });
+      } else {
         writes.push({
-          collection: 'tickets',
+          collection: "tickets",
+          docId: serialKey,
+          preconditionExists: false,
+          data: sanitizeTicketForRules(transferredTicket)
+        });
+      }
+
+      if (cloudIdTicket && ticketIdKey && ticketIdKey !== serialKey) {
+        writes.push({
+          collection: "tickets",
           docId: ticketIdKey,
           deleteDoc: true
         });
@@ -2937,9 +3081,12 @@ export async function transferMealTicketToStudent(
 
       const restCommit = await atomicCommitRest(writes);
       if (!restCommit.ok) {
+        const errDetail = String(restCommit.error || "");
         return {
           success: false,
-          error: 'Connexion Firebase Auth requise pour effectuer ce transfert en toute sécurité. Aucun ticket n\'a été envoyé.'
+          error: errDetail
+            ? `Impossible de valider le transfert sur Firestore (${errDetail.slice(0, 140)}).`
+            : "Impossible de valider le transfert sur le serveur. Aucun ticket n'a été envoyé."
         };
       }
 
@@ -2950,11 +3097,9 @@ export async function transferMealTicketToStudent(
       };
     }
 
-    // Mémoriser de façon PERSISTANTE que ce ticket est sorti de ce compte
     markTicketTransferredOut(txResult.transferredTicket, senderMat);
     clearTicketTransferredOut(txResult.transferredTicket, resolvedRecipientMat);
 
-    // Mise à jour locale immédiate de l'expéditeur (uniquement APRÈS succès serveur)
     saveLocalUserProfile(txResult.updatedSender);
     if (senderMat) {
       try {

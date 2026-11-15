@@ -15,6 +15,7 @@
 import { RateLimiter, coarseLimit, rateLimit } from './worker/rateLimit.ts';
 import { QueueRadarRoom, handleQueueRadarRequest } from './worker/queueRadar.ts';
 import { handlePushRequest, handleScheduledPush } from './worker/pushMessaging.ts';
+import { handleTicketTransferRequest } from './worker/ticketTransfer.ts';
 
 export { RateLimiter, QueueRadarRoom };
 
@@ -129,6 +130,12 @@ export default {
           'Cache-Control': 'no-store, no-cache, must-revalidate'
         }
       });
+    }
+
+    // 0b3. Atomic Server-Side Ticket Transfer API (/api/tickets/transfer)
+    if (url.pathname === '/api/tickets/transfer') {
+      const transferRes = await handleTicketTransferRequest(request, env);
+      if (transferRes) return transferRes;
     }
 
     // 0c. Firebase Cloud Messaging (FCM v1) Web Push API

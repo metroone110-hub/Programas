@@ -14,7 +14,8 @@ import confetti from 'canvas-confetti';
 import { MealTicket, UserProfile } from '../types';
 import {
   transferMealTicketToStudent,
-  lookupStudentByMatricule
+  lookupStudentByMatricule,
+  loginWithGoogleFirebase
 } from '../services/studentAuth';
 import { soundSynthesizer } from '../utils/audioFeedback';
 import { triggerHaptic } from '../utils/haptics';
@@ -45,6 +46,9 @@ export const TicketTransferModal: React.FC<Props> = ({
   const isTransferringRef = useRef(false);
   const wasOpenRef = useRef(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [needsFirebaseAuth, setNeedsFirebaseAuth] = useState(false);
+  const [isReauthenticating, setIsReauthenticating] = useState(false);
+  const [authReadyNotice, setAuthReadyNotice] = useState<string | null>(null);
   const [successInfo, setSuccessInfo] = useState<{
     ticket: MealTicket;
     recipientName: string;
@@ -56,6 +60,9 @@ export const TicketTransferModal: React.FC<Props> = ({
       isTransferringRef.current = false;
       setIsSubmitting(false);
       setErrorMessage(null);
+      setNeedsFirebaseAuth(false);
+      setIsReauthenticating(false);
+      setAuthReadyNotice(null);
       setSuccessInfo(null);
       setRecipientMatricule('');
       setRecipientPreview(null);
@@ -104,6 +111,8 @@ export const TicketTransferModal: React.FC<Props> = ({
   const handleTransfer = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage(null);
+    setNeedsFirebaseAuth(false);
+    setAuthReadyNotice(null);
 
     if (isTransferringRef.current || isSubmitting || successInfo) {
       return;
@@ -146,6 +155,7 @@ export const TicketTransferModal: React.FC<Props> = ({
 
       if (!result.success || !result.updatedSender || !result.transferredTicket) {
         triggerHaptic('error');
+        setNeedsFirebaseAuth(Boolean(result.needsFirebaseAuth));
         setErrorMessage(result.error || 'Erreur lors du transfert du ticket.');
         return;
       }
@@ -173,12 +183,39 @@ export const TicketTransferModal: React.FC<Props> = ({
     }
   };
 
+  const handleGoogleReconnect = async () => {
+    if (isReauthenticating) return;
+    setIsReauthenticating(true);
+    setErrorMessage(null);
+    try {
+      const authRes = await loginWithGoogleFirebase();
+      if (!authRes.success) {
+        triggerHaptic('error');
+        setNeedsFirebaseAuth(true);
+        setErrorMessage(authRes.error || "Impossible de finaliser la connexion Google.");
+        return;
+      }
+      triggerHaptic('success');
+      setNeedsFirebaseAuth(false);
+      setErrorMessage(null);
+      setAuthReadyNotice("Compte Google connecté ! Appuyez sur « Confirmer le transfert ».");
+    } catch (err: any) {
+      triggerHaptic('error');
+      setNeedsFirebaseAuth(true);
+      setErrorMessage(err?.message || "Erreur lors de la reconnexion Google.");
+    } finally {
+      setIsReauthenticating(false);
+    }
+  };
+
   const handleResetAndClose = () => {
     setSuccessInfo(null);
     setRecipientMatricule('');
     setRecipientPreview(null);
     setTransferNote('');
     setErrorMessage(null);
+    setNeedsFirebaseAuth(false);
+    setAuthReadyNotice(null);
     isTransferringRef.current = false;
     onClose();
   };
@@ -357,10 +394,30 @@ export const TicketTransferModal: React.FC<Props> = ({
                     />
                   </div>
 
+                  {authReadyNotice && (
+                    <div className="p-3 bg-emerald-500/10 border border-emerald-500/30 rounded-[16px] text-[14px] text-emerald-700 dark:text-emerald-300 flex items-center gap-2">
+                      <CheckCircle2 className="w-5 h-5 flex-shrink-0" />
+                      <span>{authReadyNotice}</span>
+                    </div>
+                  )}
+
                   {errorMessage && (
-                    <div className="p-3 bg-red-500/10 border border-red-500/30 rounded-[16px] text-[14px] text-red-600 dark:text-red-400 flex items-start gap-2">
-                      <AlertTriangle className="w-5 h-5 flex-shrink-0 mt-0.5" />
-                      <span>{errorMessage}</span>
+                    <div className="p-3.5 bg-red-500/10 border border-red-500/30 rounded-[16px] text-[14px] text-red-600 dark:text-red-400 space-y-3">
+                      <div className="flex items-start gap-2">
+                        <AlertTriangle className="w-5 h-5 flex-shrink-0 mt-0.5" />
+                        <span>{errorMessage}</span>
+                      </div>
+                      {needsFirebaseAuth && (
+                        <button
+                          type="button"
+                          onClick={handleGoogleReconnect}
+                          disabled={isReauthenticating}
+                          className="w-full min-h-[44px] px-4 rounded-[12px] bg-[var(--ios-surface)] border border-[var(--ios-border)] text-[var(--ios-fg)] font-bold text-[14px] flex items-center justify-center gap-2 shadow-sm active:scale-[0.98] transition-transform disabled:opacity-60"
+                        >
+                          <ShieldCheck className="w-4 h-4 text-[#ea580c]" />
+                          <span>{isReauthenticating ? "Connexion Google..." : "Se connecter avec Google (Firebase)"}</span>
+                        </button>
+                      )}
                     </div>
                   )}
 
