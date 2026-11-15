@@ -14,6 +14,7 @@
 
 import { RateLimiter, coarseLimit, rateLimit } from './worker/rateLimit.ts';
 import { QueueRadarRoom, handleQueueRadarRequest } from './worker/queueRadar.ts';
+import { handlePushRequest, handleScheduledPush } from './worker/pushMessaging.ts';
 
 export { RateLimiter, QueueRadarRoom };
 
@@ -116,6 +117,12 @@ export default {
     if (url.pathname.startsWith('/api/queue')) {
       const queueRes = await handleQueueRadarRequest(request, env);
       if (queueRes) return queueRes;
+    }
+
+    // 0c. Firebase Cloud Messaging (FCM v1) Web Push API
+    if (url.pathname.startsWith('/api/push')) {
+      const pushRes = await handlePushRequest(request, env);
+      if (pushRes) return pushRes;
     }
 
     // CORS pre-flight
@@ -603,5 +610,8 @@ export default {
 
     // 7. Default: Serve frontend static assets from ./dist
     return env.ASSETS.fetch(request);
+  },
+  async scheduled(_event, env, ctx) {
+    ctx.waitUntil(handleScheduledPush(env));
   }
 };

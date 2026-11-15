@@ -48,5 +48,10 @@
       "/googlef5fb2eca8803ddec.html",
       "/google503a88ae20d72c39.html"
     ]
+  },
+  "triggers": {
+    "crons": [
+      "30 10 * * 1-6"
+    ]
   }
 }

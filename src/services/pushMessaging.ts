@@ -1,0 +1,395 @@
+import { getMessaging, getToken, onMessage, isSupported, MessagePayload } from 'firebase/messaging';
+import app, { auth } from './firebase';
+import { UserProfile } from '../types';
+import { addNotification } from '../utils/notifications';
+
+export const FCM_VAPID_PUBLIC_KEY =
+  'BM8McC2JkA1OtEKvaP1nUCLnaP_V-8jW0b5ja3txx7BBCs5AxibFknODtxIRZD5tl9ieID0Nj7TQkxbmhPrOh5Q';
+
+const STORAGE_TOKEN_KEY = 'programas_fcm_token';
+const STORAGE_DISMISS_KEY = 'programas_push_banner_dismissed';
+
+export interface PushEnvironmentStatus {
+  supported: boolean;
+  isIOS: boolean;
+  isAndroid: boolean;
+  isStandalone: boolean;
+  requiresIosInstall: boolean;
+  permission: NotificationPermission | 'unsupported';
+  hasSavedToken: boolean;
+}
+
+export interface BadingTemplate {
+  id: string;
+  label: string;
+  title: string;
+  body: string;
+  url: string;
+}
+
+export interface PushAdminStats {
+  activeDevices: number;
+  iosCount: number;
+  androidCount: number;
+  desktopCount: number;
+  autoDailyEnabled: boolean;
+  lastBroadcastAt?: string;
+  lastBroadcastTitle?: string;
+  lastBroadcastBody?: string;
+  lastSentCount?: number;
+  lastFailedCount?: number;
+  templates: BadingTemplate[];
+}
+
+let foregroundUnsubscribe: (() => void) | null = null;
+
+function detectPlatform(): 'ios' | 'android' | 'desktop' {
+  if (typeof navigator === 'undefined') return 'desktop';
+  const ua = navigator.userAgent || '';
+  if (/iPad|iPhone|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)) {
+    return 'ios';
+  }
+  if (/Android/i.test(ua)) {
+    return 'android';
+  }
+  return 'desktop';
+}
+
+export function isStandalonePwa(): boolean {
+  if (typeof window === 'undefined') return false;
+  return (
+    window.matchMedia?.('(display-mode: standalone)')?.matches === true ||
+    (window.navigator as any)?.standalone === true
+  );
+}
+
+export function getPushEnvironmentStatus(): PushEnvironmentStatus {
+  if (typeof window === 'undefined') {
+    return {
+      supported: false,
+      isIOS: false,
+      isAndroid: false,
+      isStandalone: false,
+      requiresIosInstall: false,
+      permission: 'unsupported',
+      hasSavedToken: false,
+    };
+  }
+
+  const platform = detectPlatform();
+  const isIOS = platform === 'ios';
+  const isAndroid = platform === 'android';
+  const standalone = isStandalonePwa();
+  const hasApis =
+    'Notification' in window &&
+    'serviceWorker' in navigator &&
+    'PushManager' in window;
+  const requiresIosInstall = isIOS && !standalone && !hasApis;
+
+  let savedToken = '';
+  try {
+    savedToken = localStorage.getItem(STORAGE_TOKEN_KEY) || '';
+  } catch {
+    savedToken = '';
+  }
+
+  return {
+    supported: hasApis,
+    isIOS,
+    isAndroid,
+    isStandalone: standalone,
+    requiresIosInstall,
+    permission: 'Notification' in window ? Notification.permission : 'unsupported',
+    hasSavedToken: Boolean(savedToken),
+  };
+}
+
+export function isPushBannerDismissed(): boolean {
+  try {
+    return localStorage.getItem(STORAGE_DISMISS_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function dismissPushBanner(): void {
+  try {
+    localStorage.setItem(STORAGE_DISMISS_KEY, '1');
+  } catch {
+    // Ignore storage error
+  }
+}
+
+async function getReadyServiceWorker(): Promise<ServiceWorkerRegistration> {
+  const existing = await navigator.serviceWorker.getRegistration('/');
+  if (existing) {
+    await existing.update().catch(() => {});
+    return navigator.serviceWorker.ready;
+  }
+  await navigator.serviceWorker.register('/sw.js', { scope: '/' });
+  return navigator.serviceWorker.ready;
+}
+
+async function registerTokenWithServer(token: string, user?: UserProfile | null): Promise<void> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  };
+
+  try {
+    const idToken = await auth.currentUser?.getIdToken?.();
+    if (idToken) {
+      headers.Authorization = `Bearer ${idToken}`;
+    }
+  } catch {
+    // Guest registration still supported
+  }
+
+  const res = await fetch('/api/push/register', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      token,
+      uid: user?.uid || auth.currentUser?.uid || '',
+      matricule: user?.matricule || '',
+      displayName: user?.displayName || '',
+      platform: detectPlatform(),
+      standalone: isStandalonePwa(),
+    }),
+  });
+
+  if (!res.ok) {
+    const errData = await res.json().catch(() => ({}));
+    throw new Error(errData?.error || 'Impossible d’enregistrer cet appareil pour les notifications.');
+  }
+}
+
+export function attachForegroundMessageListener(
+  onForegroundPush?: (title: string, body: string) => void
+): void {
+  if (foregroundUnsubscribe) return;
+
+  void isSupported().then((ok) => {
+    if (!ok) return;
+    try {
+      const messaging = getMessaging(app);
+      foregroundUnsubscribe = onMessage(messaging, (payload: MessagePayload) => {
+        const title = payload.notification?.title || payload.data?.title || 'Programas · Resto U CROU';
+        const body =
+          payload.notification?.body ||
+          payload.data?.body ||
+          'Commande ton ticket à 200 F sur Programas !';
+        addNotification(title, body, 'info');
+        if (onForegroundPush) {
+          onForegroundPush(title, body);
+        }
+      });
+    } catch (err) {
+      console.warn('Foreground FCM listener note:', err);
+    }
+  });
+}
+
+export async function enableWebPushNotifications(
+  user?: UserProfile | null,
+  onForegroundPush?: (title: string, body: string) => void
+): Promise<{ ok: boolean; token?: string; error?: string }> {
+  try {
+    const envStatus = getPushEnvironmentStatus();
+    if (envStatus.requiresIosInstall) {
+      return {
+        ok: false,
+        error:
+          "Sur iPhone, ajoute d'abord Programas sur l'écran d'accueil (Partager → Sur l'écran d'accueil), puis active les alertes depuis l'icône.",
+      };
+    }
+
+    const supported = await isSupported();
+    if (!supported || !('Notification' in window) || !('serviceWorker' in navigator)) {
+      return {
+        ok: false,
+        error: 'Les notifications push ne sont pas supportées sur ce navigateur.',
+      };
+    }
+
+    const permission = await Notification.requestPermission();
+    if (permission !== 'granted') {
+      return {
+        ok: false,
+        error:
+          permission === 'denied'
+            ? "Notifications bloquées dans les réglages du navigateur. Autorise-les dans les paramètres de l'app."
+            : "Autorisation non accordée.",
+      };
+    }
+
+    const registration = await getReadyServiceWorker();
+    const messaging = getMessaging(app);
+    const token = await getToken(messaging, {
+      vapidKey: FCM_VAPID_PUBLIC_KEY,
+      serviceWorkerRegistration: registration,
+    });
+
+    if (!token) {
+      return {
+        ok: false,
+        error: 'Impossible de générer le jeton de notification pour cet appareil.',
+      };
+    }
+
+    try {
+      localStorage.setItem(STORAGE_TOKEN_KEY, token);
+    } catch {
+      // Ignore storage error
+    }
+
+    await registerTokenWithServer(token, user);
+    attachForegroundMessageListener(onForegroundPush);
+
+    return { ok: true, token };
+  } catch (err: any) {
+    console.error('enableWebPushNotifications error:', err);
+    return {
+      ok: false,
+      error: err?.message || "Erreur lors de l'activation des notifications.",
+    };
+  }
+}
+
+export async function syncSavedPushTokenOnBoot(
+  user?: UserProfile | null,
+  onForegroundPush?: (title: string, body: string) => void
+): Promise<void> {
+  try {
+    if (typeof window === 'undefined' || !('Notification' in window)) return;
+    if (Notification.permission !== 'granted') return;
+
+    const supported = await isSupported();
+    if (!supported || !('serviceWorker' in navigator)) return;
+
+    const registration = await getReadyServiceWorker();
+    const messaging = getMessaging(app);
+    const token = await getToken(messaging, {
+      vapidKey: FCM_VAPID_PUBLIC_KEY,
+      serviceWorkerRegistration: registration,
+    });
+
+    if (token) {
+      try {
+        localStorage.setItem(STORAGE_TOKEN_KEY, token);
+      } catch {
+        // Ignore
+      }
+      await registerTokenWithServer(token, user);
+    }
+    attachForegroundMessageListener(onForegroundPush);
+  } catch (err) {
+    console.warn('Background push token sync note:', err);
+  }
+}
+
+export async function disableWebPushNotifications(): Promise<void> {
+  let token = '';
+  try {
+    token = localStorage.getItem(STORAGE_TOKEN_KEY) || '';
+    localStorage.removeItem(STORAGE_TOKEN_KEY);
+  } catch {
+    token = '';
+  }
+
+  if (token) {
+    await fetch('/api/push/unregister', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token }),
+    }).catch(() => {});
+  }
+}
+
+export async function sendSelfTestPush(user?: UserProfile | null): Promise<{ ok: boolean; error?: string }> {
+  try {
+    let token = '';
+    try {
+      token = localStorage.getItem(STORAGE_TOKEN_KEY) || '';
+    } catch {
+      token = '';
+    }
+
+    if (!token) {
+      const enabled = await enableWebPushNotifications(user);
+      if (!enabled.ok || !enabled.token) {
+        return { ok: false, error: enabled.error };
+      }
+      token = enabled.token;
+    }
+
+    const res = await fetch('/api/push/test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.success) {
+      return { ok: false, error: data.error || 'Échec du test de notification.' };
+    }
+    return { ok: true };
+  } catch (err: any) {
+    return { ok: false, error: err?.message || 'Erreur réseau lors du test.' };
+  }
+}
+
+async function getAdminBearerToken(): Promise<string> {
+  const token = await auth.currentUser?.getIdToken?.();
+  if (!token) {
+    throw new Error('Connectez d’abord votre compte Google Administrateur.');
+  }
+  return token;
+}
+
+export async function getPushAdminStats(): Promise<PushAdminStats> {
+  const idToken = await getAdminBearerToken();
+  const res = await fetch('/api/push/stats', {
+    headers: { Authorization: `Bearer ${idToken}` },
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data.success) {
+    throw new Error(data.error || 'Impossible de charger les statistiques Push.');
+  }
+  return data as PushAdminStats;
+}
+
+export async function updatePushAutoDailyConfig(autoDailyEnabled: boolean): Promise<void> {
+  const idToken = await getAdminBearerToken();
+  const res = await fetch('/api/push/config', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify({ autoDailyEnabled }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data.success) {
+    throw new Error(data.error || 'Erreur mise à jour programmation.');
+  }
+}
+
+export async function broadcastPushNotification(payload: {
+  title: string;
+  body: string;
+  url?: string;
+}): Promise<{ totalDevices: number; sentCount: number; failedCount: number; cleanedCount: number }> {
+  const idToken = await getAdminBearerToken();
+  const res = await fetch('/api/push/broadcast', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data.success) {
+    throw new Error(data.error || "Échec de l'envoi groupé.");
+  }
+  return data;
+}

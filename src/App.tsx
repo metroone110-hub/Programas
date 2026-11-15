@@ -12,7 +12,8 @@ import {
   Radar,
   Radio,
   AlertTriangle,
-  X
+  X,
+  Bell
 } from 'lucide-react';
 import { AnimatePresence, motion, MotionConfig } from 'framer-motion';
 import confetti from 'canvas-confetti';
@@ -63,6 +64,13 @@ import { QueueConsentModal } from './components/QueueConsentModal';
 import { useQueueLocation } from './hooks/useQueueLocation';
 import { QueueRadarSnapshot, subscribeToQueueRadar } from './services/queueRadar';
 import { checkPaymentStatus, getPendingPayment, clearPendingPayment } from './services/jekoPayment';
+import {
+  syncSavedPushTokenOnBoot,
+  getPushEnvironmentStatus,
+  enableWebPushNotifications,
+  isPushBannerDismissed,
+  dismissPushBanner
+} from './services/pushMessaging';
 import { triggerHaptic } from './utils/haptics';
 
 export const App: React.FC = () => {
@@ -122,8 +130,30 @@ export const App: React.FC = () => {
   const [blockedAlertMessage, setBlockedAlertMessage] = useState<string | null>(null);
 
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [pushBannerHidden, setPushBannerHidden] = useState<boolean>(() => {
+    const env = getPushEnvironmentStatus();
+    return !env.supported || env.permission !== 'default' || isPushBannerDismissed();
+  });
+  const [isEnablingPushBanner, setIsEnablingPushBanner] = useState<boolean>(false);
   const [firebaseUid, setFirebaseUid] = useState<string | null>(null);
-  const [activeBottomTab, setActiveBottomTab] = useState<BottomTabId>('home');
+  const [activeBottomTab, setActiveBottomTab] = useState<BottomTabId>(() => {
+    if (typeof window !== 'undefined') {
+      const h = window.location.hash.replace('#', '');
+      if (h === 'menu' || h === 'radar' || h === 'tickets' || h === 'profile') return h;
+    }
+    return 'home';
+  });
+
+  useEffect(() => {
+    const syncHash = () => {
+      const h = window.location.hash.replace('#', '');
+      if (h === 'home' || h === 'menu' || h === 'radar' || h === 'tickets' || h === 'profile') {
+        setActiveBottomTab(h);
+      }
+    };
+    window.addEventListener('hashchange', syncHash);
+    return () => window.removeEventListener('hashchange', syncHash);
+  }, []);
   const [radarSummary, setRadarSummary] = useState<QueueRadarSnapshot | null>(null);
   const [mapsQuotaExceeded, setMapsQuotaExceeded] = useState<boolean>(false);
   const [introDone, setIntroDone] = useState<boolean>(false);
@@ -153,6 +183,12 @@ export const App: React.FC = () => {
     setToastMsg(msg);
     setTimeout(() => setToastMsg(null), 3200);
   };
+
+  useEffect(() => {
+    void syncSavedPushTokenOnBoot(user, (title) => {
+      showToast(title);
+    });
+  }, [user?.uid]);
 
   // Real-time dishes sync
   useEffect(() => {
@@ -926,6 +962,57 @@ export const App: React.FC = () => {
                     </button>
                   </div>
 
+                  {!pushBannerHidden && (
+                    <div className="mt-3 ios-card p-3.5 flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="w-10 h-10 rounded-[13px] bg-[#ea580c]/12 text-[#ea580c] flex items-center justify-center flex-shrink-0">
+                          <Bell className="w-5 h-5" />
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-[13.5px] font-extrabold text-[var(--ios-fg)] truncate">
+                            Activer les alertes Resto U
+                          </p>
+                          <p className="text-[12px] text-[var(--ios-fg-secondary)] truncate">
+                            Reçois les rappels tickets même hors de l&apos;appli
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 flex-shrink-0">
+                        <button
+                          type="button"
+                          disabled={isEnablingPushBanner}
+                          onClick={async () => {
+                            triggerHaptic('medium');
+                            setIsEnablingPushBanner(true);
+                            const res = await enableWebPushNotifications(user, (title) => showToast(title));
+                            setIsEnablingPushBanner(false);
+                            if (res.ok) {
+                              triggerHaptic('success');
+                              setPushBannerHidden(true);
+                              showToast('Notifications activées sur cet appareil !');
+                            } else if (res.error) {
+                              showToast(res.error);
+                            }
+                          }}
+                          className="touch-manipulation cursor-pointer ios-btn-spring px-3 py-2 rounded-[12px] bg-[#ea580c] text-white text-[12px] font-extrabold disabled:opacity-60"
+                        >
+                          {isEnablingPushBanner ? '...' : 'Activer'}
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="Fermer"
+                          onClick={() => {
+                            dismissPushBanner();
+                            setPushBannerHidden(true);
+                          }}
+                          className="touch-manipulation cursor-pointer w-8 h-8 rounded-[10px] bg-[var(--ios-bg)] text-[var(--ios-fg-secondary)] flex items-center justify-center"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
                   {/* Section d'information publique accessible sans connexion (Conformité Accueil & Google Auth Platform) */}
                   <section
                     aria-label="Présentation de Programas Upgc"
@@ -1257,6 +1344,7 @@ export const App: React.FC = () => {
                       else setShowBlackPortal(true);
                     }}
                     onLogout={handleLogout}
+                    onToast={showToast}
                   />
                 </motion.div>
               )}
