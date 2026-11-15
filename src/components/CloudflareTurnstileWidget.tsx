@@ -123,8 +123,11 @@ export const CloudflareTurnstileWidget: React.FC<Props> = ({
     };
   }, [action]);
 
+  const lastResetSignalRef = useRef(resetSignal);
+
   useEffect(() => {
-    if (resetSignal === 0) return;
+    if (resetSignal === 0 || resetSignal === lastResetSignalRef.current) return;
+    lastResetSignalRef.current = resetSignal;
     if (widgetIdRef.current && window.turnstile?.reset) {
       try {
         window.turnstile.reset(widgetIdRef.current);
@@ -171,7 +174,7 @@ export const CloudflareTurnstileWidget: React.FC<Props> = ({
         <button
           type="button"
           onClick={handleManualReset}
-          className="ios-btn-spring inline-flex items-center gap-1 px-2.5 py-1 rounded-[10px] bg-[var(--ios-surface)] border border-[var(--ios-border)] text-[12px] font-semibold text-[var(--ios-fg-secondary)] hover:text-[var(--ios-fg)] flex-shrink-0"
+          className="touch-manipulation cursor-pointer ios-btn-spring inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[10px] bg-[var(--ios-surface)] border border-[var(--ios-border)] text-[12px] font-semibold text-[var(--ios-fg-secondary)] hover:text-[var(--ios-fg)] flex-shrink-0"
         >
           <RefreshCw className="w-3.5 h-3.5" />
           <span>Actualiser</span>

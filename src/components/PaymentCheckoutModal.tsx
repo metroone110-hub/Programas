@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import {
   ArrowLeft,
   X,
+  Check,
   ChevronDown,
   Loader2,
   AlertCircle,
@@ -90,6 +91,7 @@ export const PaymentCheckoutModal: React.FC<Props> = ({
   const [turnstileResetSignal, setTurnstileResetSignal] = useState<number>(0);
   const stopPollingRef = useRef<(() => void) | null>(null);
   const isConfirmingRef = useRef<boolean>(false);
+  const scrollBodyRef = useRef<HTMLDivElement | null>(null);
 
   const isLocalDevHost =
     typeof window !== 'undefined' &&
@@ -102,8 +104,10 @@ export const PaymentCheckoutModal: React.FC<Props> = ({
     if (!isOpen) return;
     isConfirmingRef.current = false;
     setConfirmedTickets([]);
+    setErrorMessage(null);
+    setTermsAccepted(true);
+    setFlowState('form');
     setTurnstileToken(null);
-    setTurnstileResetSignal((s) => s + 1);
     if (initialPaymentMethod === 'wave') {
       setSelectedMethod('wave');
     } else if (initialPaymentMethod === 'djamo') {
@@ -219,23 +223,42 @@ export const PaymentCheckoutModal: React.FC<Props> = ({
     }
   };
 
+  const showFormError = (msg: string) => {
+    setErrorMessage(msg);
+    scrollBodyRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
   const handleInitiatePayment = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isLoading) return;
     setErrorMessage(null);
 
     if (!termsAccepted) {
-      setErrorMessage('Veuillez accepter les conditions générales de vente pour continuer.');
+      triggerHaptic('error');
+      showFormError('Veuillez cocher la case pour accepter les conditions générales de vente avant de payer.');
       return;
     }
 
     if (currentFinalAmount < 200) {
-      setErrorMessage('Le montant minimum est de 200 FCFA.');
+      triggerHaptic('error');
+      showFormError('Le montant minimum est de 200 FCFA.');
       return;
     }
 
     const cleanPhone = phoneNumber.replace(/\s+/g, '');
     if ((selectedMethod === 'mobile_money' || selectedMethod === 'wave') && cleanPhone && cleanPhone.length !== 10) {
-      setErrorMessage('Le numéro de téléphone ivoirien doit comporter exactement 10 chiffres (ex : 0700000000).');
+      triggerHaptic('error');
+      showFormError('Le numéro de téléphone ivoirien doit comporter exactement 10 chiffres (ex : 0700000000).');
+      return;
+    }
+
+    const resolvedTurnstileToken =
+      turnstileToken ||
+      (typeof window !== 'undefined' ? window.turnstile?.getResponse?.() || null : null);
+
+    if (!isLocalDevHost && !resolvedTurnstileToken) {
+      triggerHaptic('error');
+      showFormError('Vérification de sécurité Cloudflare en cours ou expirée. Patientez un instant ou touchez Actualiser.');
       return;
     }
 
@@ -251,13 +274,6 @@ export const PaymentCheckoutModal: React.FC<Props> = ({
       const t1 = setTimeout(() => setProcessingStep(2), 650);
       const t2 = setTimeout(() => setProcessingStep(3), 1300);
 
-      if (!isLocalDevHost && !turnstileToken) {
-        setFlowState('form');
-        setIsLoading(false);
-        setErrorMessage('Veuillez patienter la validation Cloudflare Turnstile avant de payer.');
-        return;
-      }
-
       const [result] = await Promise.all([
         initiateJekoPayment({
           amount: currentFinalAmount,
@@ -266,7 +282,7 @@ export const PaymentCheckoutModal: React.FC<Props> = ({
           studentPhone: cleanPhone || undefined,
           paymentMethod: jekoMethod,
           customReference,
-          turnstileToken: turnstileToken || undefined
+          turnstileToken: resolvedTurnstileToken || undefined
         }),
         new Promise(resolve => setTimeout(resolve, 1800))
       ]);
@@ -315,7 +331,11 @@ export const PaymentCheckoutModal: React.FC<Props> = ({
       }
 
       if (result.redirectUrl) {
-        window.open(result.redirectUrl, '_blank');
+        try {
+          window.open(result.redirectUrl, '_blank', 'noopener,noreferrer');
+        } catch {
+          // Fallback: user can tap the Jeko link button directly on iOS Safari
+        }
       }
     } catch (err: any) {
       console.error('Payment initiation error:', err);
@@ -424,7 +444,7 @@ export const PaymentCheckoutModal: React.FC<Props> = ({
             </div>
 
             {/* Scrollable Body */}
-            <div className="p-5 sm:p-6 space-y-5 overflow-y-auto flex-1">
+            <div ref={scrollBodyRef} className="p-5 sm:p-6 space-y-5 overflow-y-auto flex-1">
               {errorMessage && (
                 <div className="p-3.5 bg-red-500/10 border border-red-500/30 rounded-[18px] flex items-start gap-2.5 text-[14px] text-red-600 dark:text-red-400">
                   <AlertCircle className="w-5 h-5 flex-shrink-0 mt-0.5" />
@@ -611,22 +631,44 @@ export const PaymentCheckoutModal: React.FC<Props> = ({
                     </div>
                   </div>
 
-                  {/* Checkbox Terms */}
-                  <label className="flex items-start gap-3 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={termsAccepted}
-                      onChange={(e) => setTermsAccepted(e.target.checked)}
-                      className="mt-1 w-5 h-5 rounded-md accent-[#ea580c] cursor-pointer flex-shrink-0"
-                    />
+                  {/* High-contrast accessible Terms checkbox for iOS dark & light modes */}
+                  <button
+                    type="button"
+                    role="checkbox"
+                    aria-checked={termsAccepted}
+                    onClick={() => {
+                      triggerHaptic('light');
+                      setTermsAccepted((prev) => !prev);
+                      if (errorMessage) setErrorMessage(null);
+                    }}
+                    className={`touch-manipulation cursor-pointer w-full p-3.5 rounded-[18px] border text-left flex items-start gap-3 transition-colors ${
+                      termsAccepted
+                        ? 'bg-[var(--ios-bg)] border-[var(--ios-border)]'
+                        : 'bg-red-500/8 border-red-500/45'
+                    }`}
+                  >
+                    <span
+                      className={`mt-0.5 w-6 h-6 rounded-[8px] border-2 flex items-center justify-center flex-shrink-0 transition-colors ${
+                        termsAccepted
+                          ? 'bg-[#ea580c] border-[#ea580c] text-white'
+                          : 'bg-[var(--ios-surface)] border-[var(--ios-fg-secondary)] text-transparent'
+                      }`}
+                    >
+                      <Check className="w-4 h-4 stroke-[3]" />
+                    </span>
                     <span className="text-[13px] text-[var(--ios-fg-secondary)] leading-snug">
                       J'accepte les conditions générales de vente et la politique de confidentialité.
                     </span>
-                  </label>
+                  </button>
 
                   {/* Cloudflare Turnstile Verification */}
                   <CloudflareTurnstileWidget
-                    onTokenChange={setTurnstileToken}
+                    onTokenChange={(tok) => {
+                      setTurnstileToken(tok);
+                      if (tok && errorMessage?.includes('Cloudflare')) {
+                        setErrorMessage(null);
+                      }
+                    }}
                     resetSignal={turnstileResetSignal}
                     action="recharge"
                   />
@@ -634,11 +676,18 @@ export const PaymentCheckoutModal: React.FC<Props> = ({
                   {/* Primary 56px CTA */}
                   <button
                     type="submit"
-                    disabled={isLoading || !termsAccepted || (!isLocalDevHost && !turnstileToken)}
+                    disabled={isLoading}
                     data-loading={isLoading ? 'true' : undefined}
-                    className="ios-btn-spring w-full min-h-[56px] px-6 bg-[#ea580c] hover:bg-[#d94d07] text-white font-bold text-[17px] rounded-[20px] shadow-lg shadow-orange-600/25 flex items-center justify-center gap-2 disabled:opacity-50"
+                    className="touch-manipulation cursor-pointer ios-btn-spring w-full min-h-[56px] px-6 bg-[#ea580c] hover:bg-[#d94d07] text-white font-bold text-[17px] rounded-[20px] shadow-lg shadow-orange-600/25 flex items-center justify-center gap-2 disabled:opacity-60"
                   >
-                    <span>Payer avec {getMethodDisplayName()}</span>
+                    {isLoading ? (
+                      <>
+                        <Loader2 className="w-5 h-5 animate-spin" />
+                        <span>Connexion en cours...</span>
+                      </>
+                    ) : (
+                      <span>Payer avec {getMethodDisplayName()}</span>
+                    )}
                   </button>
 
                   <div className="flex items-center justify-center gap-2 text-[13px] text-[var(--ios-fg-secondary)]">
