@@ -4,16 +4,7 @@ import {
   Search,
   ShieldCheck,
   CheckCircle2,
-  ChefHat,
-  QrCode,
-  Info,
-  ArrowRight,
-  Mail,
-  Radar,
-  Radio,
-  AlertTriangle,
-  X,
-  Bell
+  ChefHat
 } from 'lucide-react';
 import { AnimatePresence, motion, MotionConfig } from 'framer-motion';
 import confetti from 'canvas-confetti';
@@ -36,6 +27,7 @@ import {
   subscribeToStudentProfile,
   subscribeToStudentTickets,
   hydrateOrCreateProfileForFirebaseUser,
+  loginWithGoogleFirebase,
   deduplicateTickets
 } from './services/studentAuth';
 import { subscribeToFirebaseAuthState } from './services/firebaseAuthClient';
@@ -59,18 +51,7 @@ import { TicketTransferModal } from './components/TicketTransferModal';
 import { AndroidApkModal } from './components/AndroidApkModal';
 import { TicketsView } from './components/TicketsView';
 import { ProfileView } from './components/ProfileView';
-import { RadarView } from './components/RadarView';
-import { QueueConsentModal } from './components/QueueConsentModal';
-import { useQueueLocation } from './hooks/useQueueLocation';
-import { QueueRadarSnapshot, subscribeToQueueRadar } from './services/queueRadar';
 import { checkPaymentStatus, getPendingPayment, clearPendingPayment } from './services/jekoPayment';
-import {
-  syncSavedPushTokenOnBoot,
-  getPushEnvironmentStatus,
-  enableWebPushNotifications,
-  isPushBannerDismissed,
-  dismissPushBanner
-} from './services/pushMessaging';
 import { triggerHaptic } from './utils/haptics';
 
 export const App: React.FC = () => {
@@ -130,65 +111,14 @@ export const App: React.FC = () => {
   const [blockedAlertMessage, setBlockedAlertMessage] = useState<string | null>(null);
 
   const [toastMsg, setToastMsg] = useState<string | null>(null);
-  const [pushBannerHidden, setPushBannerHidden] = useState<boolean>(() => {
-    const env = getPushEnvironmentStatus();
-    return !env.supported || env.permission !== 'default' || isPushBannerDismissed();
-  });
-  const [isEnablingPushBanner, setIsEnablingPushBanner] = useState<boolean>(false);
   const [firebaseUid, setFirebaseUid] = useState<string | null>(null);
-  const [activeBottomTab, setActiveBottomTab] = useState<BottomTabId>(() => {
-    if (typeof window !== 'undefined') {
-      const h = window.location.hash.replace('#', '');
-      if (h === 'menu' || h === 'radar' || h === 'tickets' || h === 'profile') return h;
-    }
-    return 'home';
-  });
-
-  useEffect(() => {
-    const syncHash = () => {
-      const h = window.location.hash.replace('#', '');
-      if (h === 'home' || h === 'menu' || h === 'radar' || h === 'tickets' || h === 'profile') {
-        setActiveBottomTab(h);
-      }
-    };
-    window.addEventListener('hashchange', syncHash);
-    return () => window.removeEventListener('hashchange', syncHash);
-  }, []);
-  const [radarSummary, setRadarSummary] = useState<QueueRadarSnapshot | null>(null);
-  const [mapsQuotaExceeded, setMapsQuotaExceeded] = useState<boolean>(false);
-  const [introDone, setIntroDone] = useState<boolean>(false);
-  const [pinUnlocked, setPinUnlocked] = useState<boolean>(false);
+  const [activeBottomTab, setActiveBottomTab] = useState<BottomTabId>('home');
   const recoveringPendingRef = useRef<boolean>(false);
-
-  useEffect(() => {
-    const onQuota = () => setMapsQuotaExceeded(true);
-    window.addEventListener('gmp-quota-exceeded', onQuota);
-    return () => window.removeEventListener('gmp-quota-exceeded', onQuota);
-  }, []);
-
-  useEffect(() => {
-    const unsub = subscribeToQueueRadar(selectedCanteen.id, (snap) => {
-      setRadarSummary(snap);
-    });
-    return unsub;
-  }, [selectedCanteen.id]);
-
-  const queueLocation = useQueueLocation(
-    selectedCanteen.id,
-    introDone && pinUnlocked && !showBlackPortal,
-    setRadarSummary
-  );
 
   const showToast = (msg: string) => {
     setToastMsg(msg);
     setTimeout(() => setToastMsg(null), 3200);
   };
-
-  useEffect(() => {
-    void syncSavedPushTokenOnBoot(user, (title) => {
-      showToast(title);
-    });
-  }, [user?.uid]);
 
   // Real-time dishes sync
   useEffect(() => {
@@ -804,7 +734,6 @@ export const App: React.FC = () => {
         onPinUpdated={(pinSalt, pinHash) => {
           setUser((prev) => (prev ? { ...prev, pinSalt, pinHash, pinFails: 0 } : prev));
         }}
-        onOpenChange={setPinUnlocked}
         onForgot={handleLogout}
         onAccountBlocked={(_mat, reason) => {
           logoutUser().catch(() => {});
@@ -816,50 +745,13 @@ export const App: React.FC = () => {
         }}
       >
         <div className="min-h-screen bg-[var(--ios-bg)] text-[var(--ios-fg)] flex flex-col relative w-full max-w-full">
-          <TicketIntro onDone={() => setIntroDone(true)} />
-          <QueueConsentModal
-            isOpen={queueLocation.showConsentModal}
-            canteenName={selectedCanteen.name}
-            onAccept={queueLocation.acceptLocationPrompt}
-            onDecline={queueLocation.declineLocationPrompt}
-          />
+          <TicketIntro />
 
           <BlackGatewayPortal
             isOpen={showBlackPortal}
             onSuccess={handleUserSuccess}
             onGuestAccess={() => setShowBlackPortal(false)}
           />
-
-          {/* Google Maps Quota Exceeded Banner (Demo Key Tier 1) */}
-          {mapsQuotaExceeded && (
-            <div
-              role="alert"
-              className="sticky top-0 z-50 w-full bg-amber-500 text-[#1d1d1f] px-4 py-2.5 text-[13px] font-bold flex items-center justify-between gap-3 shadow-md"
-            >
-              <div className="flex items-center gap-2 min-w-0">
-                <AlertTriangle className="w-4 h-4 flex-shrink-0" />
-                <span className="truncate sm:whitespace-normal">
-                  Quota Google Maps temporairement dépassé ou domaine non autorisé.{' '}
-                  <a
-                    href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
-                    target="_blank"
-                    rel="noreferrer"
-                    className="underline font-extrabold"
-                  >
-                    Vérifier le quota / facturation
-                  </a>
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setMapsQuotaExceeded(false)}
-                aria-label="Masquer l'alerte quota"
-                className="p-1 rounded-full hover:bg-black/10 flex-shrink-0"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-          )}
 
           {/* Floating Toast */}
           {toastMsg && (
@@ -923,191 +815,6 @@ export const App: React.FC = () => {
                       setShowTransferModal(true);
                     }}
                   />
-
-                  {/* Live 65m Google Maps Queue Radar Strip on Home */}
-                  <div className="mt-4">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        triggerHaptic('light');
-                        handleBottomTabChange('radar');
-                      }}
-                      className="ios-btn-spring w-full ios-card p-4 flex items-center justify-between gap-3 text-left hover:border-[#ea580c]/50"
-                    >
-                      <div className="flex items-center gap-3 min-w-0">
-                        <div className="w-11 h-11 rounded-[15px] bg-[#ea580c]/12 text-[#ea580c] flex items-center justify-center flex-shrink-0 relative">
-                          <Radar className="w-5 h-5" />
-                          <span className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-emerald-500 border-2 border-[var(--ios-surface)]" />
-                        </div>
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2">
-                            <p className="text-[14.5px] font-extrabold text-[var(--ios-fg)] truncate">
-                              Radar File 65 m
-                            </p>
-                            <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-500 text-[10.5px] font-extrabold">
-                              En direct
-                            </span>
-                          </div>
-                          <p className="text-[12.5px] text-[var(--ios-fg-secondary)] truncate mt-0.5">
-                            {radarSummary
-                              ? `${radarSummary.activeCount} en file · ${radarSummary.activeCount === 0 ? 'Fluide' : `~${radarSummary.estimatedWaitMinutes} min`}`
-                              : 'Voir le monde sur la carte'}
-                          </p>
-                        </div>
-                      </div>
-                      <span className="inline-flex items-center gap-1 px-3 py-2 rounded-[13px] bg-[#ea580c] text-white text-[12px] font-extrabold flex-shrink-0">
-                        <Radio className="w-3.5 h-3.5" />
-                        <span>Carte</span>
-                      </span>
-                    </button>
-                  </div>
-
-                  {!pushBannerHidden && (
-                    <div className="mt-3 ios-card p-3.5 flex items-center justify-between gap-3">
-                      <div className="flex items-center gap-3 min-w-0">
-                        <div className="w-10 h-10 rounded-[13px] bg-[#ea580c]/12 text-[#ea580c] flex items-center justify-center flex-shrink-0">
-                          <Bell className="w-5 h-5" />
-                        </div>
-                        <div className="min-w-0">
-                          <p className="text-[13.5px] font-extrabold text-[var(--ios-fg)] truncate">
-                            Activer les alertes Resto U
-                          </p>
-                          <p className="text-[12px] text-[var(--ios-fg-secondary)] truncate">
-                            Reçois les rappels tickets même hors de l&apos;appli
-                          </p>
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-1.5 flex-shrink-0">
-                        <button
-                          type="button"
-                          disabled={isEnablingPushBanner}
-                          onClick={async () => {
-                            triggerHaptic('medium');
-                            setIsEnablingPushBanner(true);
-                            const res = await enableWebPushNotifications(user, (title) => showToast(title));
-                            setIsEnablingPushBanner(false);
-                            if (res.ok) {
-                              triggerHaptic('success');
-                              setPushBannerHidden(true);
-                              showToast('Notifications activées sur cet appareil !');
-                            } else if (res.error) {
-                              showToast(res.error);
-                            }
-                          }}
-                          className="touch-manipulation cursor-pointer ios-btn-spring px-3 py-2 rounded-[12px] bg-[#ea580c] text-white text-[12px] font-extrabold disabled:opacity-60"
-                        >
-                          {isEnablingPushBanner ? '...' : 'Activer'}
-                        </button>
-                        <button
-                          type="button"
-                          aria-label="Fermer"
-                          onClick={() => {
-                            dismissPushBanner();
-                            setPushBannerHidden(true);
-                          }}
-                          className="touch-manipulation cursor-pointer w-8 h-8 rounded-[10px] bg-[var(--ios-bg)] text-[var(--ios-fg-secondary)] flex items-center justify-center"
-                        >
-                          <X className="w-4 h-4" />
-                        </button>
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Section d'information publique accessible sans connexion (Conformité Accueil & Google Auth Platform) */}
-                  <section
-                    aria-label="Présentation de Programas Upgc"
-                    className="mt-6 space-y-4 select-none"
-                  >
-                    <div className="ios-card p-5 sm:p-6 space-y-4">
-                      <div className="flex items-start justify-between gap-3">
-                        <div className="flex items-center gap-3">
-                          <div className="w-10 h-10 rounded-[14px] bg-[#ea580c]/12 text-[#ea580c] flex items-center justify-center flex-shrink-0">
-                            <Info className="w-5 h-5" />
-                          </div>
-                          <div>
-                            <h2 className="text-[18px] font-extrabold text-[var(--ios-fg)] leading-tight">
-                              À propos de Programas Upgc · CROU Korhogo
-                            </h2>
-                            <p className="text-[13px] text-[var(--ios-fg-secondary)] mt-0.5">
-                              Service numérique officiel du Restaurant Universitaire (UPGC)
-                            </p>
-                          </div>
-                        </div>
-                      </div>
-
-                      <p className="text-[14.5px] text-[var(--ios-fg-secondary)] leading-relaxed">
-                        <strong className="text-[var(--ios-fg)]">Programas Upgc</strong> permet aux étudiants de l’Université Peleforo Gon Coulibaly et aux visiteurs de consulter librement les menus du jour du CROU Korhogo sans connexion, d’acheter leurs tickets repas subventionnés à <strong className="text-[var(--ios-fg)]">200 FCFA</strong>, de présenter un QR code sécurisé au tourniquet et d’offrir des tickets à d’autres étudiants.
-                      </p>
-
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                        <div className="p-3.5 rounded-[18px] bg-[var(--ios-bg)] border border-[var(--ios-border)] space-y-1">
-                          <div className="flex items-center gap-2 text-[14px] font-bold text-[var(--ios-fg)]">
-                            <Utensils className="w-4 h-4 text-[#ea580c]" />
-                            <span>Menu libre d’accès</span>
-                          </div>
-                          <p className="text-[12.5px] text-[var(--ios-fg-secondary)] leading-snug">
-                            Consultez les plats du Midi (11h30–14h30) et du Soir (18h30–21h00) sans créer de compte.
-                          </p>
-                        </div>
-
-                        <div className="p-3.5 rounded-[18px] bg-[var(--ios-bg)] border border-[var(--ios-border)] space-y-1">
-                          <div className="flex items-center gap-2 text-[14px] font-bold text-[var(--ios-fg)]">
-                            <QrCode className="w-4 h-4 text-[#ea580c]" />
-                            <span>Pass QR 200 FCFA</span>
-                          </div>
-                          <p className="text-[12.5px] text-[var(--ios-fg-secondary)] leading-snug">
-                            Tickets nominatifs à usage unique générés après confirmation Mobile Money (Wave, Orange, MTN, Moov, Djamo).
-                          </p>
-                        </div>
-
-                        <div className="p-3.5 rounded-[18px] bg-[var(--ios-bg)] border border-[var(--ios-border)] space-y-1">
-                          <div className="flex items-center gap-2 text-[14px] font-bold text-[var(--ios-fg)]">
-                            <ShieldCheck className="w-4 h-4 text-[#ea580c]" />
-                            <span>Données protégées</span>
-                          </div>
-                          <p className="text-[12.5px] text-[var(--ios-fg-secondary)] leading-snug">
-                            La connexion (Google Firebase Auth, E-mail ou Matricule) sert uniquement à sauvegarder et sécuriser vos tickets repas.
-                          </p>
-                        </div>
-                      </div>
-
-                      <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            triggerHaptic('light');
-                            handleBottomTabChange('menu');
-                          }}
-                          className="ios-btn-spring min-h-[46px] px-4 rounded-[16px] bg-[var(--ios-bg)] border border-[var(--ios-border)] text-[14px] font-bold text-[var(--ios-fg)] inline-flex items-center gap-2 hover:border-[#ea580c]/50"
-                        >
-                          <Utensils className="w-4 h-4 text-[#ea580c]" />
-                          <span>Consulter le menu du jour (accès libre)</span>
-                          <ArrowRight className="w-4 h-4 text-[var(--ios-fg-secondary)]" />
-                        </button>
-
-                        <a
-                          href="mailto:metroone110@gmail.com"
-                          className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-[var(--ios-fg-secondary)] hover:text-[#ea580c]"
-                        >
-                          <Mail className="w-4 h-4 text-[#ea580c]" />
-                          <span>metroone110@gmail.com</span>
-                        </a>
-                      </div>
-                    </div>
-
-                    <footer className="px-2 py-2 flex flex-wrap items-center justify-between gap-2 text-[12.5px] text-[var(--ios-fg-secondary)]">
-                      <span>© {new Date().getFullYear()} Programas Upgc · CROU Korhogo (UPGC)</span>
-                      <div className="flex items-center gap-3 font-semibold">
-                        <a href="/privacy" className="text-[#ea580c] hover:underline">
-                          Règles de confidentialité
-                        </a>
-                        <span>·</span>
-                        <a href="/terms" className="text-[#ea580c] hover:underline">
-                          Conditions d’utilisation
-                        </a>
-                      </div>
-                    </footer>
-                  </section>
                 </motion.div>
               )}
 
@@ -1279,24 +986,6 @@ export const App: React.FC = () => {
                 </motion.section>
               )}
 
-              {activeBottomTab === 'radar' && (
-                <motion.div
-                  key="tab-radar"
-                  initial={{ opacity: 0, y: 10 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -6 }}
-                  transition={{ duration: 0.22 }}
-                >
-                  <RadarView
-                    canteens={canteens}
-                    selectedCanteen={selectedCanteen}
-                    onSelectCanteen={setSelectedCanteen}
-                    onSnapshotUpdate={setRadarSummary}
-                    location={queueLocation}
-                  />
-                </motion.div>
-              )}
-
               {activeBottomTab === 'tickets' && (
                 <motion.div
                   key="tab-tickets"
@@ -1328,10 +1017,20 @@ export const App: React.FC = () => {
                 >
                   <ProfileView
                     user={user}
+                    isCloudSynced={Boolean(firebaseUid || (user as any)?.firebaseUid)}
                     canteens={canteens}
                     selectedCanteen={selectedCanteen}
                     onSelectCanteen={setSelectedCanteen}
                     onOpenAuth={() => setShowBlackPortal(true)}
+                    onSyncWithGoogle={async () => {
+                      const res = await loginWithGoogleFirebase();
+                      if (res.success && res.user) {
+                        setUser(res.user);
+                        showToast('Compte synchronisé sur Firebase Cloud !');
+                      } else if (res.error) {
+                        showToast(res.error);
+                      }
+                    }}
                     onOpenMyTickets={() => setActiveBottomTab('tickets')}
                     onOpenTransfer={() => {
                       setTransferModalTicket(null);
@@ -1344,7 +1043,6 @@ export const App: React.FC = () => {
                       else setShowBlackPortal(true);
                     }}
                     onLogout={handleLogout}
-                    onToast={showToast}
                   />
                 </motion.div>
               )}
@@ -1357,7 +1055,6 @@ export const App: React.FC = () => {
             onTabChange={handleBottomTabChange}
             validTicketsCount={validTicketsCount}
             user={user}
-            radarActiveCount={radarSummary?.activeCount}
           />
 
           {/* Interactive Sheets & Modals */}

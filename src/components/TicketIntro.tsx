@@ -381,13 +381,6 @@ export const TicketIntro: React.FC<Props> = ({ onDone, always = false }) => {
   const [phase, setPhase] = useState<Phase>(() => {
     try {
       if (typeof window !== 'undefined') {
-        const ua = navigator.userAgent || '';
-        const path = window.location.pathname || '/';
-        const isAutomated =
-          Boolean((navigator as any).webdriver) ||
-          /bot|google|crawler|spider|headless|lighthouse|pagespeed|inspection|curl|wget|playwright|puppeteer/i.test(ua);
-        const isLegalRoute = path.startsWith('/privacy') || path.startsWith('/terms');
-        if (isAutomated || isLegalRoute) return 'done';
         if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return 'done';
         if (!always && sessionStorage.getItem(KEY)) return 'done';
       }

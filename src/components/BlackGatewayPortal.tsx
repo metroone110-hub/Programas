@@ -17,7 +17,6 @@ import {
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
-  registerStudentWithMatricule,
   loginStudentWithMatricule,
   registerStudentWithEmail,
   loginStudentWithEmail,
@@ -219,61 +218,37 @@ export const BlackGatewayPortal: React.FC<Props> = ({
     setIsLoading(true);
 
     try {
-      if (authMethod === 'email') {
-        const res = await registerStudentWithEmail({
-          email: regEmail,
-          password: regPassword,
-          name: regName,
-          matricule: regMatricule || undefined,
-          ufr: regUfr
-        });
-        if (res.success) {
-          try {
-            localStorage.setItem('crou_remembered_email', regEmail.trim().toLowerCase());
-            setLoginEmail(regEmail.trim().toLowerCase());
-          } catch {}
-          triggerHaptic('success');
-
-          if (res.needsEmailConfirmation || !res.user) {
-            const targetEmail = res.email || regEmail.trim().toLowerCase();
-            setPendingConfirmationEmail(targetEmail);
-            setSuccessNotice(
-              `Un e-mail de vérification Firebase vient d'être envoyé à ${targetEmail}. Cliquez sur le lien reçu puis appuyez sur « J'ai vérifié · Me connecter ».`
-            );
-          } else {
-            setSuccessNotice('Compte créé avec Firebase Auth ! Votre pass repas est activé.');
-            setTimeout(() => {
-              onSuccess(res.user!);
-            }, 700);
-          }
-        } else {
-          triggerHaptic('error');
-          setErrorMsg(res.error || "Erreur lors de l'inscription par e-mail.");
-        }
-        return;
-      }
-
-      const res = await registerStudentWithMatricule({
-        matricule: regMatricule,
+      const res = await registerStudentWithEmail({
+        email: regEmail,
         password: regPassword,
         name: regName,
+        matricule: regMatricule,
         ufr: regUfr
       });
-
-      if (res.success && res.user) {
+      if (res.success) {
         try {
-          localStorage.setItem('crou_remembered_matricule', regMatricule.trim().toUpperCase());
-          localStorage.setItem('crou_remembered_password', regPassword);
+          localStorage.setItem('crou_remembered_email', regEmail.trim().toLowerCase());
+          setLoginEmail(regEmail.trim().toLowerCase());
         } catch {}
         triggerHaptic('success');
-        setSuccessNotice('Compte étudiant créé ! Utilisez Google ou E-mail pour sécuriser vos achats sur le Cloud.');
-        setTimeout(() => {
-          onSuccess(res.user!);
-        }, 700);
+
+        if (res.needsEmailConfirmation || !res.user) {
+          const targetEmail = res.email || regEmail.trim().toLowerCase();
+          setPendingConfirmationEmail(targetEmail);
+          setSuccessNotice(
+            `Un e-mail de vérification Firebase vient d'être envoyé à ${targetEmail}. Cliquez sur le lien reçu puis appuyez sur « J'ai vérifié · Me connecter ».`
+          );
+        } else {
+          setSuccessNotice('Compte créé avec Firebase Auth ! Votre pass repas est activé.');
+          setTimeout(() => {
+            onSuccess(res.user!);
+          }, 700);
+        }
       } else {
         triggerHaptic('error');
-        setErrorMsg(res.error || "Erreur lors de l'inscription.");
+        setErrorMsg(res.error || "Erreur lors de l'inscription par e-mail.");
       }
+      return;
     } catch (err: any) {
       triggerHaptic('error');
       setErrorMsg(err.message || 'Erreur réseau.');
@@ -501,40 +476,46 @@ export const BlackGatewayPortal: React.FC<Props> = ({
                   </div>
 
                   {/* Auth Method Sub-Switch (E-mail Firebase vs Matricule UPGC) */}
-                  <div className="grid grid-cols-2 gap-1.5 p-1 bg-[var(--ios-bg)] rounded-[14px] border border-[var(--ios-border)]">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        triggerHaptic('light');
-                        setAuthMethod('email');
-                        setErrorMsg(null);
-                      }}
-                      className={`ios-btn-spring min-h-[38px] px-3 rounded-[10px] text-[13px] font-semibold flex items-center justify-center gap-1.5 ${
-                        authMethod === 'email'
-                          ? 'bg-[#ea580c] text-white shadow-sm'
-                          : 'text-[var(--ios-fg-secondary)]'
-                      }`}
-                    >
-                      <Mail className="w-3.5 h-3.5 flex-shrink-0" />
-                      <span>Par E-mail</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        triggerHaptic('light');
-                        setAuthMethod('matricule');
-                        setErrorMsg(null);
-                      }}
-                      className={`ios-btn-spring min-h-[38px] px-3 rounded-[10px] text-[13px] font-semibold flex items-center justify-center gap-1.5 ${
-                        authMethod === 'matricule'
-                          ? 'bg-[#ea580c] text-white shadow-sm'
-                          : 'text-[var(--ios-fg-secondary)]'
-                      }`}
-                    >
-                      <GraduationCap className="w-3.5 h-3.5 flex-shrink-0" />
-                      <span>Par Matricule</span>
-                    </button>
-                  </div>
+                  {activeTab === 'login' ? (
+                    <div className="grid grid-cols-2 gap-1.5 p-1 bg-[var(--ios-bg)] rounded-[14px] border border-[var(--ios-border)]">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          triggerHaptic('light');
+                          setAuthMethod('email');
+                          setErrorMsg(null);
+                        }}
+                        className={`ios-btn-spring min-h-[38px] px-3 rounded-[10px] text-[13px] font-semibold flex items-center justify-center gap-1.5 ${
+                          authMethod === 'email'
+                            ? 'bg-[#ea580c] text-white shadow-sm'
+                            : 'text-[var(--ios-fg-secondary)]'
+                        }`}
+                      >
+                        <Mail className="w-3.5 h-3.5 flex-shrink-0" />
+                        <span>Par E-mail</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          triggerHaptic('light');
+                          setAuthMethod('matricule');
+                          setErrorMsg(null);
+                        }}
+                        className={`ios-btn-spring min-h-[38px] px-3 rounded-[10px] text-[13px] font-semibold flex items-center justify-center gap-1.5 ${
+                          authMethod === 'matricule'
+                            ? 'bg-[#ea580c] text-white shadow-sm'
+                            : 'text-[var(--ios-fg-secondary)]'
+                        }`}
+                      >
+                        <GraduationCap className="w-3.5 h-3.5 flex-shrink-0" />
+                        <span>Par Matricule</span>
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="text-[12px] text-[var(--ios-fg-secondary)] text-center">
+                      Inscription synchronisée avec Firebase (Google ou E-mail + Matricule)
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -707,85 +688,52 @@ export const BlackGatewayPortal: React.FC<Props> = ({
                 </form>
               )}
 
-              {/* TAB 2: INSCRIPTION ÉTUDIANT */}
+              {/* TAB 2: INSCRIPTION ÉTUDIANT (100% FIREBASE) */}
               {activeTab === 'register' && (
                 <form onSubmit={handleStudentRegister} className="space-y-3.5">
-                  {authMethod === 'email' ? (
-                    <>
-                      <div>
-                        <label className="block text-[14px] font-semibold mb-1.5">
-                          Adresse e-mail *
-                        </label>
-                        <div className="relative">
-                          <Mail className="w-5 h-5 text-[#ea580c] absolute left-4 top-4" />
-                          <input
-                            type="email"
-                            autoComplete="email"
-                            value={regEmail}
-                            onChange={(e) => setRegEmail(e.target.value)}
-                            placeholder="etudiant@exemple.com"
-                            className="w-full min-h-[54px] pl-11 pr-4 bg-[var(--ios-bg)] border border-[var(--ios-border)] rounded-[18px] text-[16px] focus:outline-none focus:ring-2 focus:ring-[#ea580c]"
-                            required
-                          />
-                        </div>
-                      </div>
-                      <div>
-                        <label className="block text-[14px] font-semibold mb-1.5">
-                          Nom et prénom(s) *
-                        </label>
-                        <input
-                          type="text"
-                          value={regName}
-                          onChange={(e) => setRegName(e.target.value)}
-                          placeholder="Ex : Koffi Kouamé Emmanuel"
-                          className="w-full min-h-[54px] px-4 bg-[var(--ios-bg)] border border-[var(--ios-border)] rounded-[18px] text-[16px] focus:outline-none focus:ring-2 focus:ring-[#ea580c]"
-                          required
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[14px] font-semibold mb-1.5">
-                          Numéro de matricule <span className="text-[12px] font-normal text-[var(--ios-fg-secondary)]">(optionnel)</span>
-                        </label>
-                        <input
-                          type="text"
-                          value={regMatricule}
-                          onChange={(e) => setRegMatricule(e.target.value.toUpperCase())}
-                          placeholder="Ex : UPGC-2026-1102"
-                          className="w-full min-h-[50px] px-4 bg-[var(--ios-bg)] border border-[var(--ios-border)] rounded-[18px] text-[15px] font-mono uppercase tracking-wider focus:outline-none focus:ring-2 focus:ring-[#ea580c]"
-                        />
-                      </div>
-                    </>
-                  ) : (
-                    <>
-                      <div>
-                        <label className="block text-[14px] font-semibold mb-1.5">
-                          Numéro de matricule *
-                        </label>
-                        <input
-                          type="text"
-                          value={regMatricule}
-                          onChange={(e) => setRegMatricule(e.target.value.toUpperCase())}
-                          placeholder="Ex : UPGC-2026-1102"
-                          className="w-full min-h-[54px] px-4 bg-[var(--ios-bg)] border border-[var(--ios-border)] rounded-[18px] text-[16px] font-mono uppercase tracking-wider focus:outline-none focus:ring-2 focus:ring-[#ea580c]"
-                          required
-                        />
-                      </div>
-
-                      <div>
-                        <label className="block text-[14px] font-semibold mb-1.5">
-                          Nom et prénom(s) *
-                        </label>
-                        <input
-                          type="text"
-                          value={regName}
-                          onChange={(e) => setRegName(e.target.value)}
-                          placeholder="Ex : Koffi Kouamé Emmanuel"
-                          className="w-full min-h-[54px] px-4 bg-[var(--ios-bg)] border border-[var(--ios-border)] rounded-[18px] text-[16px] focus:outline-none focus:ring-2 focus:ring-[#ea580c]"
-                          required
-                        />
-                      </div>
-                    </>
-                  )}
+                  <div>
+                    <label className="block text-[14px] font-semibold mb-1.5">
+                      Adresse e-mail *
+                    </label>
+                    <div className="relative">
+                      <Mail className="w-5 h-5 text-[#ea580c] absolute left-4 top-4" />
+                      <input
+                        type="email"
+                        autoComplete="email"
+                        value={regEmail}
+                        onChange={(e) => setRegEmail(e.target.value)}
+                        placeholder="etudiant@exemple.com"
+                        className="w-full min-h-[54px] pl-11 pr-4 bg-[var(--ios-bg)] border border-[var(--ios-border)] rounded-[18px] text-[16px] focus:outline-none focus:ring-2 focus:ring-[#ea580c]"
+                        required
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-[14px] font-semibold mb-1.5">
+                      Nom et prénom(s) *
+                    </label>
+                    <input
+                      type="text"
+                      value={regName}
+                      onChange={(e) => setRegName(e.target.value)}
+                      placeholder="Ex : Koffi Kouamé Emmanuel"
+                      className="w-full min-h-[54px] px-4 bg-[var(--ios-bg)] border border-[var(--ios-border)] rounded-[18px] text-[16px] focus:outline-none focus:ring-2 focus:ring-[#ea580c]"
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[14px] font-semibold mb-1.5">
+                      Numéro de matricule *
+                    </label>
+                    <input
+                      type="text"
+                      value={regMatricule}
+                      onChange={(e) => setRegMatricule(e.target.value.toUpperCase())}
+                      placeholder="Ex : C10525200814 ou UPGC-2026-1102"
+                      className="w-full min-h-[54px] px-4 bg-[var(--ios-bg)] border border-[var(--ios-border)] rounded-[18px] text-[15px] font-mono uppercase tracking-wider focus:outline-none focus:ring-2 focus:ring-[#ea580c]"
+                      required
+                    />
+                  </div>
 
                   <div>
                     <label className="block text-[14px] font-semibold mb-1.5">
@@ -811,10 +759,10 @@ export const BlackGatewayPortal: React.FC<Props> = ({
                       <input
                         type={showPass ? 'text' : 'password'}
                         autoComplete="new-password"
-                        minLength={authMethod === 'email' ? 6 : 4}
+                        minLength={6}
                         value={regPassword}
                         onChange={(e) => setRegPassword(e.target.value)}
-                        placeholder={authMethod === 'email' ? 'Au moins 6 caractères' : 'Au moins 4 caractères'}
+                        placeholder="Au moins 6 caractères"
                         className="w-full min-h-[54px] pl-4 pr-12 bg-[var(--ios-bg)] border border-[var(--ios-border)] rounded-[18px] text-[16px] focus:outline-none focus:ring-2 focus:ring-[#ea580c]"
                         required
                       />
@@ -836,11 +784,7 @@ export const BlackGatewayPortal: React.FC<Props> = ({
                     className="ios-btn-spring w-full min-h-[56px] bg-[#ea580c] hover:bg-[#d94d07] text-white font-bold text-[17px] rounded-[20px] shadow-md flex items-center justify-center gap-2 disabled:opacity-50"
                   >
                     <span>
-                      {isLoading
-                        ? 'Création...'
-                        : authMethod === 'email'
-                        ? "S'inscrire avec Firebase"
-                        : 'Créer mon compte'}
+                      {isLoading ? 'Création...' : "S'inscrire avec Firebase"}
                     </span>
                     <ArrowRight className="w-5 h-5" />
                   </button>

@@ -8,7 +8,8 @@ import {
   signUpWithFirebaseEmail,
   signInWithFirebaseEmail,
   savePendingFirebaseMeta,
-  consumePendingFirebaseMeta,
+  peekPendingFirebaseMeta,
+  clearPendingFirebaseMeta,
   signOutFirebase
 } from './firebaseAuthClient';
 import { 
@@ -1655,6 +1656,10 @@ export async function getAllRegisteredStudents(): Promise<UserProfile[]> {
   const localRegistry = getLocalStudentsRegistry();
   const studentsMap: Record<string, UserProfile> = { ...localRegistry };
 
+  if (!auth.currentUser || !auth.currentUser.emailVerified) {
+    return Object.values(studentsMap);
+  }
+
   try {
     // 1. First trigger background sync of any local accounts that haven't reached Firestore yet
     syncAllLocalAccountsToFirestore().catch(() => {});
@@ -1663,10 +1668,11 @@ export async function getAllRegisteredStudents(): Promise<UserProfile[]> {
     const snap = await getDocs(collection(db, 'students'));
     snap.forEach(docSnap => {
       const data = docSnap.data() as UserProfile;
-      if (data.matricule) {
-        studentsMap[data.matricule.toUpperCase()] = {
+      const matKey = (data.matricule || docSnap.id || '').trim().toUpperCase();
+      if (matKey) {
+        studentsMap[matKey] = {
           ...data,
-          matricule: data.matricule.toUpperCase()
+          matricule: (data.matricule || docSnap.id).toUpperCase()
         };
       }
     });
@@ -1686,7 +1692,20 @@ export async function getAllRegisteredStudents(): Promise<UserProfile[]> {
  * Abonnement en temps réel aux étudiants enregistrés dans Firestore
  * Synchronise tous les comptes créés sur TOUS les appareils avec l'administration CROU
  */
-export function subscribeToStudentsRegistry(onUpdate: (students: UserProfile[]) => void): () => void {
+export function subscribeToStudentsRegistry(
+  onUpdate: (students: UserProfile[]) => void,
+  onError?: (err: any) => void
+): () => void {
+  const emitLocalSnapshot = () => {
+    const local = getLocalStudentsRegistry();
+    onUpdate(Object.values(local));
+  };
+
+  if (!auth.currentUser || !auth.currentUser.emailVerified) {
+    emitLocalSnapshot();
+    return () => {};
+  }
+
   try {
     // Sync any local unpushed accounts in background
     syncAllLocalAccountsToFirestore().catch(() => {});
@@ -1706,10 +1725,11 @@ export function subscribeToStudentsRegistry(onUpdate: (students: UserProfile[]) 
       // Override with real-time cloud data from all devices
       snapshot.forEach(docSnap => {
         const data = docSnap.data() as UserProfile;
-        if (data.matricule) {
-          studentsMap[data.matricule.toUpperCase()] = {
+        const matKey = (data.matricule || docSnap.id || '').trim().toUpperCase();
+        if (matKey) {
+          studentsMap[matKey] = {
             ...data,
-            matricule: data.matricule.toUpperCase()
+            matricule: (data.matricule || docSnap.id).toUpperCase()
           };
         }
       });
@@ -1724,12 +1744,14 @@ export function subscribeToStudentsRegistry(onUpdate: (students: UserProfile[]) 
       onUpdate(studentList);
     }, (error) => {
       console.warn('Firestore students onSnapshot note:', error);
+      if (onError) onError(error);
       getAllRegisteredStudents().then(onUpdate);
     });
 
     return unsubscribe;
   } catch (err) {
     console.warn('Failed to attach students snapshot:', err);
+    if (onError) onError(err);
     getAllRegisteredStudents().then(onUpdate);
     return () => {};
   }
@@ -3128,11 +3150,21 @@ export async function hydrateOrCreateProfileForFirebaseUser(
     authProvider?: string;
   }
 ): Promise<{ success: boolean; user?: UserProfile; error?: string }> {
-  const pendingMeta = consumePendingFirebaseMeta(fbUser.uid) || {};
+  const pendingMeta = peekPendingFirebaseMeta(fbUser.uid) || {};
   const cleanEmail = (fbUser.email || '').trim().toLowerCase();
+  const localCurrent = getLocalUserProfile();
+  const localUnlinkedMat =
+    localCurrent &&
+    localCurrent.role === 'student' &&
+    (!(localCurrent as any).firebaseUid || (localCurrent as any).authProvider === 'matricule_local') &&
+    localCurrent.matricule &&
+    !localCurrent.matricule.toUpperCase().startsWith('FB-')
+      ? localCurrent.matricule.trim().toUpperCase()
+      : '';
   const rawMetaMat = (
     overrideMeta?.matricule ||
     pendingMeta.matricule ||
+    localUnlinkedMat ||
     ''
   ).trim().toUpperCase();
   const fallbackMat = `FB-${fbUser.uid.replace(/[^A-Za-z0-9]/g, '').slice(0, 8).toUpperCase()}`;
@@ -3325,6 +3357,7 @@ export async function hydrateOrCreateProfileForFirebaseUser(
         lastLogin: nowIso,
         lastSync: nowIso
       });
+      clearPendingFirebaseMeta(fbUser.uid);
     } else if (!cloudProfile.firebaseUid) {
       await setDoc(
         studentRef,
@@ -3338,6 +3371,7 @@ export async function hydrateOrCreateProfileForFirebaseUser(
         },
         { merge: true }
       );
+      clearPendingFirebaseMeta(fbUser.uid);
     } else {
       await setDoc(
         studentRef,
@@ -3351,6 +3385,7 @@ export async function hydrateOrCreateProfileForFirebaseUser(
         },
         { merge: true }
       );
+      clearPendingFirebaseMeta(fbUser.uid);
     }
   } catch (fsErr) {
     console.warn('Firestore student hydration write note:', fsErr);

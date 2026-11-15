@@ -7,10 +7,6 @@
       {
         "name": "LIMITER",
         "class_name": "RateLimiter"
-      },
-      {
-        "name": "QUEUE_RADAR",
-        "class_name": "QueueRadarRoom"
       }
     ]
   },
@@ -19,12 +15,6 @@
       "tag": "v1",
       "new_sqlite_classes": [
         "RateLimiter"
-      ]
-    },
-    {
-      "tag": "v2",
-      "new_sqlite_classes": [
-        "QueueRadarRoom"
       ]
     }
   ],
@@ -42,16 +32,6 @@
     "directory": "./dist",
     "binding": "ASSETS",
     "html_handling": "auto-trailing-slash",
-    "not_found_handling": "single-page-application",
-    "run_worker_first": [
-      "/api/*",
-      "/googlef5fb2eca8803ddec.html",
-      "/google503a88ae20d72c39.html"
-    ]
-  },
-  "triggers": {
-    "crons": [
-      "30 10 * * 1-6"
-    ]
+    "not_found_handling": "single-page-application"
   }
 }

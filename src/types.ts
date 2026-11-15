@@ -13,9 +13,6 @@ export interface Canteen {
   openingHoursDejeuner: string;
   openingHoursDiner: string;
   address: string;
-  lat: number;
-  lng: number;
-  placeId?: string;
 }
 
 export interface Dish {

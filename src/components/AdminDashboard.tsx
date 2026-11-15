@@ -33,10 +33,7 @@ import {
   UploadCloud,
   Check,
   KeyRound,
-  Unlock,
-  Bell,
-  Send,
-  Sparkles
+  Unlock
 } from 'lucide-react';
 import { Dish, Canteen, CrowdLevel, UserProfile, MealTicket } from '../types';
 import { ImageWithLoader } from './ImageWithLoader';
@@ -58,13 +55,6 @@ import {
 } from '../services/studentAuth';
 import { auth } from '../services/firebase';
 import { subscribeToFirebaseAuthState } from '../services/firebaseAuthClient';
-import {
-  getPushAdminStats,
-  broadcastPushNotification,
-  updatePushAutoDailyConfig,
-  PushAdminStats,
-  BadingTemplate
-} from '../services/pushMessaging';
 import { 
   DailyLedgerStats,
   getActiveDailyLedger,
@@ -112,15 +102,7 @@ export const AdminDashboard: React.FC<Props> = ({
   onDeleteAllDishes,
   onClose
 }) => {
-  const [adminTab, setAdminTab] = useState<'scanner' | 'dishes' | 'fraud' | 'tickets' | 'drive' | 'push'>('scanner');
-  const [pushStats, setPushStats] = useState<PushAdminStats | null>(null);
-  const [isLoadingPushStats, setIsLoadingPushStats] = useState<boolean>(false);
-  const [pushError, setPushError] = useState<string | null>(null);
-  const [pushTitle, setPushTitle] = useState<string>('Yako le rang, viens prendre ton ticket ! 🔥');
-  const [pushBody, setPushBody] = useState<string>('La marmite du CROU chauffe déjà ! Commande ton ticket à 200 F sur Programas en 2 clics et passe au tourniquet comme un boss 😎🍛');
-  const [pushTargetUrl, setPushTargetUrl] = useState<string>('/');
-  const [isSendingBroadcast, setIsSendingBroadcast] = useState<boolean>(false);
-  const [broadcastResult, setBroadcastResult] = useState<{ sentCount: number; totalDevices: number; failedCount: number } | null>(null);
+  const [adminTab, setAdminTab] = useState<'scanner' | 'dishes' | 'fraud' | 'tickets' | 'drive'>('scanner');
 
   // Daily Ledger State (starts at zero or active day)
   const [dailyLedger, setDailyLedger] = useState<DailyLedgerStats>({
@@ -153,6 +135,7 @@ export const AdminDashboard: React.FC<Props> = ({
   const [matriculeSearch, setMatriculeSearch] = useState('');
   const [fraudLogs, setFraudLogs] = useState<FraudAuditLog[]>([]);
   const [isRefreshingRegistry, setIsRefreshingRegistry] = useState(false);
+  const [registryAuthError, setRegistryAuthError] = useState<string | null>(null);
   const [resettingStudent, setResettingStudent] = useState<UserProfile | null>(null);
   const [newPasswordInput, setNewPasswordInput] = useState('');
   const [resetStatus, setResetStatus] = useState<{ loading: boolean; message?: string; error?: string }>({ loading: false });
@@ -186,26 +169,11 @@ export const AdminDashboard: React.FC<Props> = ({
   const [manualScanResult, setManualScanResult] = useState<{ status: string; message: string; ticket?: MealTicket } | null>(null);
   const [isVerifyingManual, setIsVerifyingManual] = useState(false);
 
-  // Subscribe to real-time student registry, daily ledger, and fraud logs from Firestore (100% synced across phone/PC)
+  // Subscribe to Firebase Auth & Drive Auth once on mount
   useEffect(() => {
     const unsubscribeFbAuth = subscribeToFirebaseAuthState((u) => {
       setFbAuthUser(u);
-      if (u && u.emailVerified) {
-        getAllRegisteredStudents().then(setStudents).catch(() => {});
-        getActiveDailyLedger().then(setDailyLedger).catch(() => {});
-      }
-    });
-
-    const unsubscribeStudents = subscribeToStudentsRegistry((liveStudents) => {
-      setStudents(liveStudents);
-    });
-
-    const unsubscribeLedger = subscribeToActiveDailyLedger((liveLedger) => {
-      setDailyLedger(liveLedger);
-    });
-
-    const unsubscribeFraud = subscribeToFraudAuditLogs((liveLogs) => {
-      setFraudLogs(liveLogs);
+      setRegistryAuthError(null);
     });
 
     // Drive Auth listener
@@ -219,12 +187,46 @@ export const AdminDashboard: React.FC<Props> = ({
 
     return () => {
       unsubscribeFbAuth();
-      unsubscribeStudents();
-      unsubscribeLedger();
-      unsubscribeFraud();
       unsubscribeDrive();
     };
   }, []);
+
+  // Re-attach real-time Firestore listeners whenever Firebase Auth Admin state becomes verified
+  useEffect(() => {
+    if (fbAuthUser && fbAuthUser.emailVerified) {
+      getAllRegisteredStudents().then(setStudents).catch(() => {});
+      getActiveDailyLedger().then(setDailyLedger).catch(() => {});
+    }
+
+    const unsubscribeStudents = subscribeToStudentsRegistry(
+      (liveStudents) => {
+        setStudents(liveStudents);
+        setRegistryAuthError(null);
+      },
+      (err) => {
+        const msg = String(err?.code || err?.message || '');
+        if (msg.includes('permission')) {
+          setRegistryAuthError(
+            "Droits Admin Firebase requis pour lire tous les inscrits Cloud. Connectez-vous avec votre compte Google Admin (metroone110@gmail.com)."
+          );
+        }
+      }
+    );
+
+    const unsubscribeLedger = subscribeToActiveDailyLedger((liveLedger) => {
+      setDailyLedger(liveLedger);
+    });
+
+    const unsubscribeFraud = subscribeToFraudAuditLogs((liveLogs) => {
+      setFraudLogs(liveLogs);
+    });
+
+    return () => {
+      unsubscribeStudents();
+      unsubscribeLedger();
+      unsubscribeFraud();
+    };
+  }, [fbAuthUser?.uid, fbAuthUser?.emailVerified]);
 
   const handleConnectAdminGoogle = async () => {
     setIsConnectingAdminGoogle(true);
@@ -573,58 +575,6 @@ export const AdminDashboard: React.FC<Props> = ({
     return matMatch || nameMatch;
   });
 
-  const loadPushStats = async () => {
-    setIsLoadingPushStats(true);
-    setPushError(null);
-    try {
-      const stats = await getPushAdminStats();
-      setPushStats(stats);
-    } catch (err: any) {
-      setPushError(err?.message || 'Impossible de charger les statistiques notifications.');
-    } finally {
-      setIsLoadingPushStats(false);
-    }
-  };
-
-  const handleToggleAutoDailyPush = async () => {
-    if (!pushStats) return;
-    const nextVal = !pushStats.autoDailyEnabled;
-    try {
-      await updatePushAutoDailyConfig(nextVal);
-      setPushStats({ ...pushStats, autoDailyEnabled: nextVal });
-      setActionSuccessNotice(nextVal ? 'Rappel automatique 10h30 activé.' : 'Rappel automatique mis en pause.');
-      setTimeout(() => setActionSuccessNotice(null), 3000);
-    } catch (err: any) {
-      setPushError(err?.message || 'Erreur lors de la mise à jour.');
-    }
-  };
-
-  const handleSendPushBroadcast = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!pushTitle.trim() || !pushBody.trim()) {
-      setPushError('Renseignez un titre et un message.');
-      return;
-    }
-    setIsSendingBroadcast(true);
-    setPushError(null);
-    setBroadcastResult(null);
-    try {
-      const res = await broadcastPushNotification({
-        title: pushTitle.trim(),
-        body: pushBody.trim(),
-        url: pushTargetUrl,
-      });
-      setBroadcastResult(res);
-      setActionSuccessNotice(`Notification envoyée à ${res.sentCount} appareil(s) !`);
-      setTimeout(() => setActionSuccessNotice(null), 4000);
-      void loadPushStats();
-    } catch (err: any) {
-      setPushError(err?.message || "Erreur lors de l'envoi groupé.");
-    } finally {
-      setIsSendingBroadcast(false);
-    }
-  };
-
   return (
     <div className="min-h-screen bg-slate-100 flex flex-col font-sans">
       {/* Top Header */}
@@ -733,18 +683,6 @@ export const AdminDashboard: React.FC<Props> = ({
             >
               <HardDrive className="w-4 h-4" />
               <span>Google Drive</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => { setAdminTab('push'); void loadPushStats(); }}
-              className={`px-3.5 py-2 rounded-xl transition-all flex items-center space-x-1.5 flex-shrink-0 ${
-                adminTab === 'push'
-                  ? 'bg-[#ea580c] text-white font-black shadow-sm'
-                  : 'text-slate-300 hover:text-white'
-              }`}
-            >
-              <Bell className="w-4 h-4" />
-              <span>Notifications Push</span>
             </button>
           </div>
         </div>
@@ -1339,12 +1277,32 @@ export const AdminDashboard: React.FC<Props> = ({
                 </div>
               </div>
 
+              {(!fbAuthUser || !fbAuthUser.emailVerified || registryAuthError) && (
+                <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-amber-950">
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 text-amber-600 flex-shrink-0 mt-0.5" />
+                    <span>
+                      {registryAuthError ||
+                        "Pour charger les étudiants inscrits depuis tous les téléphones (Firestore Cloud), connectez votre compte Google Admin ci-contre."}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={isConnectingAdminGoogle}
+                    onClick={handleConnectAdminGoogle}
+                    className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl font-bold flex-shrink-0 cursor-pointer disabled:opacity-50"
+                  >
+                    {isConnectingAdminGoogle ? 'Connexion...' : 'Connecter Google Admin'}
+                  </button>
+                </div>
+              )}
+
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs">
                   <thead className="bg-slate-50 text-slate-500 uppercase tracking-wider font-bold border-y border-slate-200">
                     <tr>
                       <th className="py-3 px-4">Matricule Étudiant</th>
-                      <th className="py-3 px-4">Nom et Prénoms</th>
+                      <th className="py-3 px-4">Nom, E-mail & Campus</th>
                       <th className="py-3 px-4">Solde</th>
                       <th className="py-3 px-4">Tickets Actifs</th>
                       <th className="py-3 px-4">Tickets Consommés</th>
@@ -1364,13 +1322,25 @@ export const AdminDashboard: React.FC<Props> = ({
                         const studentUniqueTickets = deduplicateTickets(st.savedTickets || []);
                         const validCount = studentUniqueTickets.filter(t => t.status === 'valid').length;
                         const usedCount = studentUniqueTickets.filter(t => t.status === 'used').length;
+                        const hasRealEmail = Boolean(st.email && !st.email.endsWith('@upgc.ci'));
                         return (
                           <tr key={st.uid || st.matricule} className="hover:bg-slate-50 transition-colors">
                             <td className="py-3 px-4 font-mono font-bold text-orange-600">
-                              {st.matricule || st.uid}
+                              <div>{st.matricule || st.uid}</div>
+                              {(st as any).firebaseUid && (
+                                <span className="inline-block mt-0.5 text-[10px] font-sans font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-1.5 py-0.2 rounded">
+                                  {(st as any).authProvider === 'firebase_google' ? 'Google Firebase' : 'E-mail Firebase'}
+                                </span>
+                              )}
                             </td>
-                            <td className="py-3 px-4 font-bold text-slate-900">
-                              {st.displayName}
+                            <td className="py-3 px-4">
+                              <div className="font-bold text-slate-900">{st.displayName}</div>
+                              {hasRealEmail && (
+                                <div className="text-[11px] text-slate-500">{st.email}</div>
+                              )}
+                              {st.campus && (
+                                <div className="text-[10px] text-slate-400">{st.campus}</div>
+                              )}
                             </td>
                             <td className="py-3 px-4 font-extrabold text-slate-800">
                               {st.balance} FCFA
@@ -1817,208 +1787,6 @@ export const AdminDashboard: React.FC<Props> = ({
               </div>
             )}
 
-          </div>
-        )}
-
-        {/* TAB 6: NOTIFICATIONS PUSH (FCM HTTP V1) */}
-        {adminTab === 'push' && (
-          <div className="space-y-6 animate-fadeIn">
-            <div className="bg-white p-6 rounded-3xl border border-slate-200 shadow-xs space-y-5">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-100">
-                <div className="flex items-center space-x-3.5">
-                  <div className="p-3 bg-orange-50 text-orange-600 rounded-2xl border border-orange-100 flex-shrink-0">
-                    <Bell className="w-6 h-6" />
-                  </div>
-                  <div>
-                    <h3 className="font-black text-base text-slate-900 font-cabinet">
-                      Studio Notifications Push · FCM V1
-                    </h3>
-                    <p className="text-xs text-slate-500 mt-0.5">
-                      Envoie des alertes directement sur le téléphone des étudiants, même quand l&apos;application est fermée.
-                    </p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => void loadPushStats()}
-                  disabled={isLoadingPushStats}
-                  className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold inline-flex items-center space-x-1.5 cursor-pointer disabled:opacity-50"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${isLoadingPushStats ? 'animate-spin' : ''}`} />
-                  <span>Actualiser</span>
-                </button>
-              </div>
-
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200">
-                  <span className="text-[11px] font-bold text-slate-500 uppercase">Appareils abonnés</span>
-                  <p className="text-2xl font-black text-slate-900 mt-1 tabular-nums">
-                    {pushStats ? pushStats.activeDevices : '—'}
-                  </p>
-                </div>
-                <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200">
-                  <span className="text-[11px] font-bold text-slate-500 uppercase">iPhone PWA</span>
-                  <p className="text-2xl font-black text-slate-900 mt-1 tabular-nums">
-                    {pushStats ? pushStats.iosCount : '—'}
-                  </p>
-                </div>
-                <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200">
-                  <span className="text-[11px] font-bold text-slate-500 uppercase">Android</span>
-                  <p className="text-2xl font-black text-slate-900 mt-1 tabular-nums">
-                    {pushStats ? pushStats.androidCount : '—'}
-                  </p>
-                </div>
-                <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200">
-                  <span className="text-[11px] font-bold text-slate-500 uppercase">Rappel auto 10h30</span>
-                  <button
-                    type="button"
-                    onClick={() => void handleToggleAutoDailyPush()}
-                    disabled={!pushStats}
-                    className={`mt-1.5 px-3 py-1 rounded-full text-xs font-black cursor-pointer disabled:opacity-50 ${
-                      pushStats?.autoDailyEnabled
-                        ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
-                        : 'bg-slate-200 text-slate-700'
-                    }`}
-                  >
-                    {pushStats?.autoDailyEnabled ? 'Actif (Lun–Sam)' : 'En pause'}
-                  </button>
-                </div>
-              </div>
-
-              {pushError && (
-                <div className="p-3.5 rounded-2xl bg-red-50 border border-red-200 text-xs font-semibold text-red-700 flex items-start space-x-2">
-                  <AlertTriangle className="w-4 h-4 flex-shrink-0 mt-0.5" />
-                  <span>{pushError}</span>
-                </div>
-              )}
-
-              {broadcastResult && (
-                <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-xs font-bold text-emerald-800 flex items-center space-x-2">
-                  <CheckCircle2 className="w-4 h-4 flex-shrink-0" />
-                  <span>
-                    Campagne envoyée : {broadcastResult.sentCount} reçue(s) sur {broadcastResult.totalDevices} appareil(s).
-                  </span>
-                </div>
-              )}
-
-              <div className="space-y-2.5">
-                <div className="flex items-center space-x-1.5 text-xs font-black text-slate-700 uppercase tracking-wider">
-                  <Sparkles className="w-3.5 h-3.5 text-orange-600" />
-                  <span>Modèles « Ton Bading » prêts à envoyer</span>
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  {(pushStats?.templates || [
-                    {
-                      id: 'bading-midi-boss',
-                      label: 'Coup de chaud Midi',
-                      title: 'Yako le rang, viens prendre ton ticket ! 🔥',
-                      body: 'La marmite du CROU chauffe déjà ! Commande ton ticket à 200 F sur Programas en 2 clics et passe au tourniquet comme un boss 😎🍛',
-                      url: '/',
-                    },
-                    {
-                      id: 'bading-ventre',
-                      label: 'Rappel gourmand',
-                      title: "Ton ventre t'appelle déjà non ? 😋",
-                      body: 'Ne viens pas négocier devant le guichet hein ! Prends ton ticket sur Programas maintenant et sors ton QR code tranquille 🚀',
-                      url: '/',
-                    },
-                    {
-                      id: 'bading-zero-monnaie',
-                      label: 'Zéro galère monnaie',
-                      title: 'Laisse la monnaie derrière nous ! 💳',
-                      body: '200 F + 10 F, zéro souci de jeton ! Wave ou Mobile Money sur Programas et tu manges calé au Resto U 🍽️✨',
-                      url: '/',
-                    },
-                    {
-                      id: 'bading-radar-calme',
-                      label: 'Radar + Ticket',
-                      title: 'Check le Radar et gère ton ticket ! 📍',
-                      body: "Regarde la queue en direct au Resto U sur Programas, commande ton ticket depuis la classe et fonce manger sans stress 🏃‍♂️💨",
-                      url: '/#radar',
-                    },
-                  ] as BadingTemplate[]).map((tpl) => (
-                    <button
-                      key={tpl.id}
-                      type="button"
-                      onClick={() => {
-                        setPushTitle(tpl.title);
-                        setPushBody(tpl.body);
-                        setPushTargetUrl(tpl.url);
-                      }}
-                      className="p-3.5 rounded-2xl border border-slate-200 hover:border-orange-400 bg-slate-50/70 hover:bg-orange-50/50 text-left transition-colors cursor-pointer"
-                    >
-                      <span className="text-[11px] font-black uppercase text-orange-600 block">
-                        {tpl.label}
-                      </span>
-                      <span className="text-xs font-extrabold text-slate-900 block mt-0.5">
-                        {tpl.title}
-                      </span>
-                      <span className="text-[11px] text-slate-600 line-clamp-2 mt-0.5 block">
-                        {tpl.body}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <form onSubmit={handleSendPushBroadcast} className="space-y-4 pt-2">
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Titre de la notification
-                  </label>
-                  <input
-                    type="text"
-                    value={pushTitle}
-                    onChange={(e) => setPushTitle(e.target.value)}
-                    maxLength={120}
-                    className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-orange-500"
-                    placeholder="Ex: Yako le rang, viens prendre ton ticket ! 🔥"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Message motivant (ton bading)
-                  </label>
-                  <textarea
-                    rows={3}
-                    value={pushBody}
-                    onChange={(e) => setPushBody(e.target.value)}
-                    maxLength={320}
-                    className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-orange-500"
-                    placeholder="Écris ton message pour motiver les étudiants..."
-                  />
-                </div>
-
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div className="flex items-center space-x-2">
-                    <span className="text-xs font-bold text-slate-600">Ouverture au clic :</span>
-                    <select
-                      value={pushTargetUrl}
-                      onChange={(e) => setPushTargetUrl(e.target.value)}
-                      className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-800"
-                    >
-                      <option value="/">Accueil / Achat ticket</option>
-                      <option value="/#radar">Radar File 65 m</option>
-                      <option value="/#tickets">Mes Tickets</option>
-                    </select>
-                  </div>
-
-                  <button
-                    type="submit"
-                    disabled={isSendingBroadcast}
-                    className="px-6 py-3 rounded-2xl bg-[#ea580c] hover:bg-[#d94d07] text-white font-black text-xs sm:text-sm inline-flex items-center justify-center space-x-2 shadow-md cursor-pointer disabled:opacity-50"
-                  >
-                    <Send className="w-4 h-4" />
-                    <span>
-                      {isSendingBroadcast
-                        ? 'Envoi en cours...'
-                        : 'Envoyer la notification à tous'}
-                    </span>
-                  </button>
-                </div>
-              </form>
-            </div>
           </div>
         )}
 

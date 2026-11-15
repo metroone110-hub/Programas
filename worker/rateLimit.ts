@@ -53,9 +53,6 @@ export const RULES = {
   ticketView: { limit: 60, windowMs: 60_000 },
   validate: { limit: 60, windowMs: 60_000 },
   admin: { limit: 60, windowMs: 60_000 },
-  pushRegister: { limit: 30, windowMs: 60_000 },
-  pushTest: { limit: 6, windowMs: 60_000 },
-  pushBroadcast: { limit: 10, windowMs: 60_000 },
 } as const;
 
 export type RuleName = keyof typeof RULES;

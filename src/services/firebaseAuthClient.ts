@@ -37,17 +37,29 @@ export function savePendingFirebaseMeta(uid: string, meta: PendingRegistrationMe
   } catch {}
 }
 
-export function consumePendingFirebaseMeta(uid: string): PendingRegistrationMeta | null {
+export function peekPendingFirebaseMeta(uid: string): PendingRegistrationMeta | null {
   if (!uid) return null;
   try {
     const key = `${PENDING_META_PREFIX}${uid}`;
     const raw = localStorage.getItem(key);
     if (!raw) return null;
-    localStorage.removeItem(key);
     return JSON.parse(raw) as PendingRegistrationMeta;
   } catch {
     return null;
   }
+}
+
+export function clearPendingFirebaseMeta(uid: string): void {
+  if (!uid) return;
+  try {
+    localStorage.removeItem(`${PENDING_META_PREFIX}${uid}`);
+  } catch {}
+}
+
+export function consumePendingFirebaseMeta(uid: string): PendingRegistrationMeta | null {
+  const data = peekPendingFirebaseMeta(uid);
+  if (data) clearPendingFirebaseMeta(uid);
+  return data;
 }
 
 export function translateFirebaseAuthError(err: any): string {

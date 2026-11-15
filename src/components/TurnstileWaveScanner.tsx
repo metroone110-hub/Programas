@@ -22,7 +22,6 @@ import jsQR from 'jsqr';
 import { MealTicket } from '../types';
 import { verifyTurnstileTicket } from '../services/studentAuth';
 import { recordMealValidatedInLedger } from '../services/dailyLedger';
-import { sendTurnstileScanPing } from '../services/queueRadar';
 import { soundSynthesizer } from '../utils/audioFeedback';
 import { scanTicketWithGeminiAI } from '../utils/aiTicketScanner';
 
@@ -314,7 +313,6 @@ export const TurnstileWaveScanner: React.FC<Props> = ({
       }
 
       recordMealValidatedInLedger(res.ticket).catch(() => {});
-      sendTurnstileScanPing(res.ticket.canteenId || 'resto-upgc-1').catch(() => {});
       if (onTicketValidated) onTicketValidated(res.ticket);
       if (onRefreshStats) onRefreshStats();
 

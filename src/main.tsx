@@ -63,21 +63,6 @@ class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
   }
 }
 
-// Global Google Maps Platform Demo Key quota & auth failure detection
-if (typeof window !== 'undefined') {
-  (window as any).gm_authFailure = () => {
-    window.dispatchEvent(new CustomEvent('gmp-quota-exceeded', { detail: { reason: 'gm_authFailure' } }));
-  };
-  const origConsoleError = console.error.bind(console);
-  console.error = (...args: unknown[]) => {
-    const joined = args.map((a) => (typeof a === 'string' ? a : String(a))).join(' ');
-    if (joined.includes('OverQuotaMapError') || joined.includes('QuotaExceededError') || joined.includes('RefererNotAllowedMapError')) {
-      window.dispatchEvent(new CustomEvent('gmp-quota-exceeded', { detail: { reason: joined } }));
-    }
-    origConsoleError(...args);
-  };
-}
-
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     <ErrorBoundary>

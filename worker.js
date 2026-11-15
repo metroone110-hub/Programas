@@ -13,10 +13,8 @@
  */
 
 import { RateLimiter, coarseLimit, rateLimit } from './worker/rateLimit.ts';
-import { QueueRadarRoom, handleQueueRadarRequest } from './worker/queueRadar.ts';
-import { handlePushRequest, handleScheduledPush } from './worker/pushMessaging.ts';
 
-export { RateLimiter, QueueRadarRoom };
+export { RateLimiter };
 
 const DEFAULT_JEKO_API_KEY = 'jeko_76053a559816e40d1db0edcf7976413a7aed85fdcc27cc6aadc0f0de9a9a85ec';
 const DEFAULT_JEKO_KEY_ID = '32d9d6ef-d182-47bc-82ba-9c92c41510f3';
@@ -107,23 +105,9 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
 
-    // 0. Coarse Rate Limiting (IP-based, Cloudflare binding — skip WebSocket upgrade)
-    if (url.pathname !== '/api/queue/ws') {
-      const blocked = await coarseLimit(env, request);
-      if (blocked) return blocked;
-    }
-
-    // 0b. Real-Time 65m CROU Queue Radar (WebSockets + GPS Heartbeat + Summary)
-    if (url.pathname.startsWith('/api/queue')) {
-      const queueRes = await handleQueueRadarRequest(request, env);
-      if (queueRes) return queueRes;
-    }
-
-    // 0c. Firebase Cloud Messaging (FCM v1) Web Push API
-    if (url.pathname.startsWith('/api/push')) {
-      const pushRes = await handlePushRequest(request, env);
-      if (pushRes) return pushRes;
-    }
+    // 0. Coarse Rate Limiting (IP-based, Cloudflare binding)
+    const blocked = await coarseLimit(env, request);
+    if (blocked) return blocked;
 
     // CORS pre-flight
     if (request.method === 'OPTIONS') {
@@ -138,18 +122,8 @@ export default {
     }
 
     // Google Search Console verification file (direct 200 OK without .html 307 redirect)
-    if (url.pathname === '/googlef5fb2eca8803ddec.html' && (request.method === 'GET' || request.method === 'HEAD')) {
+    if (url.pathname === '/googlef5fb2eca8803ddec.html' && request.method === 'GET') {
       return new Response('google-site-verification: googlef5fb2eca8803ddec.html', {
-        status: 200,
-        headers: {
-          'Content-Type': 'text/html; charset=utf-8',
-          'Cache-Control': 'no-cache, no-store, must-revalidate'
-        }
-      });
-    }
-
-    if (url.pathname === '/google503a88ae20d72c39.html' && request.method === 'GET') {
-      return new Response('google-site-verification: google503a88ae20d72c39.html', {
         status: 200,
         headers: {
           'Content-Type': 'text/html; charset=utf-8',
@@ -610,8 +584,5 @@ export default {
 
     // 7. Default: Serve frontend static assets from ./dist
     return env.ASSETS.fetch(request);
-  },
-  async scheduled(_event, env, ctx) {
-    ctx.waitUntil(handleScheduledPush(env));
   }
 };
