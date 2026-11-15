@@ -507,8 +507,8 @@ export async function handlePushRequest(request: Request, env: any): Promise<Res
   try {
     // 1. Register or refresh a device FCM token
     if (url.pathname === '/api/push/register' && request.method === 'POST') {
-      const rl = await rateLimit(env, request, 'push-register', 30, 60);
-      if (!rl.allowed) return rl.response;
+      const blocked = await rateLimit(env, request, 'pushRegister');
+      if (blocked) return blocked;
 
       const body: any = await request.json().catch(() => null);
       const token = typeof body?.token === 'string' ? body.token.trim() : '';
@@ -574,8 +574,8 @@ export async function handlePushRequest(request: Request, env: any): Promise<Res
 
     // 3. Send a real self-test push to the caller's own device token
     if (url.pathname === '/api/push/test' && request.method === 'POST') {
-      const rl = await rateLimit(env, request, 'push-test', 6, 60);
-      if (!rl.allowed) return rl.response;
+      const blocked = await rateLimit(env, request, 'pushTest');
+      if (blocked) return blocked;
 
       const body: any = await request.json().catch(() => null);
       const token = typeof body?.token === 'string' ? body.token.trim() : '';
@@ -646,8 +646,8 @@ export async function handlePushRequest(request: Request, env: any): Promise<Res
 
     // 6. Admin Broadcast Push Campaign (FCM HTTP v1)
     if (url.pathname === '/api/push/broadcast' && request.method === 'POST') {
-      const rl = await rateLimit(env, request, 'push-broadcast', 10, 60);
-      if (!rl.allowed) return rl.response;
+      const blocked = await rateLimit(env, request, 'pushBroadcast');
+      if (blocked) return blocked;
 
       const { accessToken, projectId } = await getGoogleServiceAccountAccessToken(env);
       const adminCheck = await verifyAdminFromRequest(request, accessToken);
