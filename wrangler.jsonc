@@ -11,6 +11,10 @@
       {
         "name": "QUEUE_RADAR",
         "class_name": "QueueRadarRoom"
+      },
+      {
+        "name": "VAULT",
+        "class_name": "ProgramasVault"
       }
     ]
   },
@@ -25,6 +29,12 @@
       "tag": "v2",
       "new_sqlite_classes": [
         "QueueRadarRoom"
+      ]
+    },
+    {
+      "tag": "v3",
+      "new_sqlite_classes": [
+        "ProgramasVault"
       ]
     }
   ],
