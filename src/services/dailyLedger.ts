@@ -1,5 +1,5 @@
 import { doc, getDoc, setDoc, collection, getDocs, runTransaction, onSnapshot } from 'firebase/firestore';
-import { db } from './firebase';
+import { auth, db } from './firebase';
 import { MealTicket } from '../types';
 import {
   fetchDailyLedgerRest,
@@ -25,6 +25,20 @@ export interface DailyLedgerStats {
   }>;
   closedAt?: string;
   updatedAt?: string;
+}
+
+
+async function getAdminLedgerHeaders(): Promise<Record<string, string> | null> {
+  const headers: Record<string, string> = {};
+  try {
+    const adminTok = localStorage.getItem('crou_admin_token');
+    if (adminTok) headers['X-Admin-Token'] = adminTok;
+  } catch {}
+  try {
+    const fbTok = await auth.currentUser?.getIdToken?.();
+    if (fbTok) headers['Authorization'] = `Bearer ${fbTok}`;
+  } catch {}
+  return headers['X-Admin-Token'] || headers['Authorization'] ? headers : null;
 }
 
 const ACTIVE_DAY_KEY = 'crou_active_day_stats';
@@ -119,6 +133,25 @@ export async function getActiveDailyLedger(): Promise<DailyLedgerStats> {
 
   let cloudStats: DailyLedgerStats | null = null;
 
+  // 0. Voie serveur Admin (/api/admin/ledger) via Service Account
+  try {
+    const adminHeaders = await getAdminLedgerHeaders();
+    if (adminHeaders) {
+      const apiRes = await fetch(`/api/admin/ledger?date=${encodeURIComponent(todayStr)}`, {
+        headers: adminHeaders,
+        cache: 'no-store'
+      });
+      if (apiRes.ok && (apiRes.headers.get('content-type') || '').includes('application/json')) {
+        const data: any = await apiRes.json();
+        if (data?.success && data?.ledger) {
+          cloudStats = normalizeLedgerStats(data.ledger, todayStr);
+          saveDailyLedgerLocally(cloudStats);
+          return cloudStats;
+        }
+      }
+    }
+  } catch {}
+
   // 1. Lecture Firestore REST (fiable sur tous les réseaux) et SDK en parallèle
   try {
     const [restDoc, sdkSnap] = await Promise.all([
@@ -185,7 +218,17 @@ export function subscribeToActiveDailyLedger(onUpdate: (stats: DailyLedgerStats)
         console.warn('subscribeToActiveDailyLedger snapshot note:', err);
       }
     );
-    return unsub;
+    const pollTimer = window.setInterval(() => {
+      try {
+        if (localStorage.getItem('crou_admin_token')) {
+          getActiveDailyLedger().then(onUpdate).catch(() => {});
+        }
+      } catch {}
+    }, 8000);
+    return () => {
+      window.clearInterval(pollTimer);
+      unsub();
+    };
   } catch (err) {
     console.warn('subscribeToActiveDailyLedger error:', err);
     return () => {};
@@ -328,6 +371,25 @@ export async function recordMealValidatedInLedger(ticket: MealTicket): Promise<D
   };
 
   try {
+    const adminHeaders = await getAdminLedgerHeaders();
+    if (adminHeaders) {
+      const apiRes = await fetch('/api/admin/ledger', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...adminHeaders },
+        body: JSON.stringify({ action: 'record_validation', ticket })
+      });
+      if (apiRes.ok && (apiRes.headers.get('content-type') || '').includes('application/json')) {
+        const data: any = await apiRes.json();
+        if (data?.success && data?.ledger) {
+          const normalized = normalizeLedgerStats(data.ledger, todayStr);
+          saveDailyLedgerLocally(normalized);
+          return normalized;
+        }
+      }
+    }
+  } catch {}
+
+  try {
     const dayRef = doc(db, 'daily_ledgers', todayStr);
     const txStats = await runTransaction(db, async (tx) => {
       const snap = await tx.get(dayRef);
@@ -424,6 +486,25 @@ export async function getAllDailyArchives(): Promise<DailyLedgerStats[]> {
   } catch {
     // Ignore
   }
+
+  // Server Admin endpoint first
+  try {
+    const adminHeaders = await getAdminLedgerHeaders();
+    if (adminHeaders) {
+      const apiRes = await fetch('/api/admin/ledger?archives=1', {
+        headers: adminHeaders,
+        cache: 'no-store'
+      });
+      if (apiRes.ok && (apiRes.headers.get('content-type') || '').includes('application/json')) {
+        const data: any = await apiRes.json();
+        if (data?.success && Array.isArray(data?.archives)) {
+          data.archives.forEach((a: any) => {
+            if (a && a.date) archivesMap[a.date] = normalizeLedgerStats(a, a.date);
+          });
+        }
+      }
+    }
+  } catch {}
 
   // REST + SDK query for all cloud archives
   try {

@@ -54,7 +54,9 @@ import {
   resetStudentPinByAdmin,
   grantTicketsToMatricule,
   deduplicateTickets,
-  loginWithGoogleFirebase
+  loginWithGoogleFirebase,
+  getAdminToken,
+  StudentCoordinates
 } from '../services/studentAuth';
 import { auth } from '../services/firebase';
 import { subscribeToFirebaseAuthState } from '../services/firebaseAuthClient';
@@ -184,7 +186,7 @@ export const AdminDashboard: React.FC<Props> = ({
   // Manual Turnstile check simulation fallback
   const [scanTicketNumber, setScanTicketNumber] = useState('');
   const [scanMatricule, setScanMatricule] = useState('');
-  const [manualScanResult, setManualScanResult] = useState<{ status: string; message: string; ticket?: MealTicket } | null>(null);
+  const [manualScanResult, setManualScanResult] = useState<{ status: string; message: string; ticket?: MealTicket; studentCoordinates?: StudentCoordinates } | null>(null);
   const [isVerifyingManual, setIsVerifyingManual] = useState(false);
 
   // Subscribe to Firebase Auth & Drive Auth once on mount
@@ -779,7 +781,7 @@ export const AdminDashboard: React.FC<Props> = ({
       )}
 
       {/* Firebase Auth Admin Verification Prompt (when logged in locally without Google Firebase Auth) */}
-      {(!fbAuthUser || !fbAuthUser.emailVerified) && (
+      {(!fbAuthUser?.emailVerified && !getAdminToken()) && (
         <div className="bg-amber-50 border-b border-amber-200 px-4 py-3">
           <div className="max-w-6xl mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex items-start sm:items-center gap-2.5 text-xs text-amber-950">
@@ -976,11 +978,19 @@ export const AdminDashboard: React.FC<Props> = ({
                   ) : (
                     <AlertOctagon className="w-4 h-4 text-red-600 flex-shrink-0 mt-0.5" />
                   )}
-                  <div>
+                  <div className="space-y-1">
                     <span className="font-extrabold block">{manualScanResult.message}</span>
                     {manualScanResult.ticket && (
-                      <span className="text-[11px] text-slate-600 font-mono block mt-0.5">
+                      <span className="text-[11px] text-slate-700 font-mono block">
                         {manualScanResult.ticket.ticketNumber} • {manualScanResult.ticket.dishName} • {manualScanResult.ticket.studentName}
+                      </span>
+                    )}
+                    {manualScanResult.studentCoordinates && (
+                      <span className="text-[11px] text-slate-600 block">
+                        Coordonnées : {manualScanResult.studentCoordinates.displayName} ({manualScanResult.studentCoordinates.matricule})
+                        {manualScanResult.studentCoordinates.phone ? ` • Tél: ${manualScanResult.studentCoordinates.phone}` : ''}
+                        {manualScanResult.studentCoordinates.email && !manualScanResult.studentCoordinates.email.endsWith('@upgc.ci') ? ` • ${manualScanResult.studentCoordinates.email}` : ''}
+                        {manualScanResult.studentCoordinates.campus ? ` • ${manualScanResult.studentCoordinates.campus}` : ''}
                       </span>
                     )}
                   </div>
@@ -1419,6 +1429,9 @@ export const AdminDashboard: React.FC<Props> = ({
                               <div className="font-bold text-slate-900">{st.displayName}</div>
                               {hasRealEmail && (
                                 <div className="text-[11px] text-slate-500">{st.email}</div>
+                              )}
+                              {st.phone && (
+                                <div className="text-[11px] font-mono text-slate-600">{st.phone}</div>
                               )}
                               {st.campus && (
                                 <div className="text-[10px] text-slate-400">{st.campus}</div>

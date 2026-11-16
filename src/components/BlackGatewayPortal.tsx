@@ -116,6 +116,7 @@ export const BlackGatewayPortal: React.FC<Props> = ({
   const [regName, setRegName] = useState('');
   const [regPassword, setRegPassword] = useState('');
   const [regUfr, setRegUfr] = useState('UFR Sciences Sociales');
+  const [regPhone, setRegPhone] = useState('');
 
   const [adminUser, setAdminUser] = useState('');
   const [adminPass, setAdminPass] = useState('');
@@ -223,7 +224,8 @@ export const BlackGatewayPortal: React.FC<Props> = ({
         password: regPassword,
         name: regName,
         matricule: regMatricule,
-        ufr: regUfr
+        ufr: regUfr,
+        phone: regPhone.trim() || undefined
       });
       if (res.success) {
         try {
@@ -461,11 +463,11 @@ export const BlackGatewayPortal: React.FC<Props> = ({
                       triggerHaptic('light');
                       handleGoogleLogin(false);
                     }}
-                    className="ios-btn-spring w-full min-h-[56px] px-4 rounded-[20px] bg-white dark:bg-[#1c1c1e] text-[#1d1d1f] dark:text-white border border-[var(--ios-border)] shadow-sm font-bold text-[16px] flex items-center justify-center gap-3 disabled:opacity-50"
+                    className="ios-btn-spring w-full min-h-[58px] px-4 rounded-[20px] bg-white dark:bg-[#1c1c1e] text-[#1d1d1f] dark:text-white border-2 border-[#ea580c]/40 shadow-sm font-bold text-[16px] flex items-center justify-center gap-3 disabled:opacity-50"
                   >
                     <GoogleBadgeIcon />
                     <span>
-                      {isGoogleLoading ? 'Connexion Google en cours...' : 'Continuer avec Google'}
+                      {isGoogleLoading ? 'Connexion Google en cours...' : 'Continuer avec Google (Recommandé · 100% En Ligne)'}
                     </span>
                   </button>
 
@@ -513,7 +515,7 @@ export const BlackGatewayPortal: React.FC<Props> = ({
                     </div>
                   ) : (
                     <div className="text-[12px] text-[var(--ios-fg-secondary)] text-center">
-                      Inscription synchronisée avec Firebase (Google ou E-mail + Matricule)
+                      Inscription 100% en ligne avec Google ou E-mail vérifié + Matricule (aucun compte local)
                     </div>
                   )}
                 </div>
@@ -731,6 +733,20 @@ export const BlackGatewayPortal: React.FC<Props> = ({
                       onChange={(e) => setRegMatricule(e.target.value.toUpperCase())}
                       placeholder="Ex : C10525200814 ou UPGC-2026-1102"
                       className="w-full min-h-[54px] px-4 bg-[var(--ios-bg)] border border-[var(--ios-border)] rounded-[18px] text-[15px] font-mono uppercase tracking-wider focus:outline-none focus:ring-2 focus:ring-[#ea580c]"
+                      required
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[14px] font-semibold mb-1.5">
+                      Téléphone (Wave / Mobile Money) *
+                    </label>
+                    <input
+                      type="tel"
+                      value={regPhone}
+                      onChange={(e) => setRegPhone(e.target.value)}
+                      placeholder="Ex : 0700000000"
+                      className="w-full min-h-[54px] px-4 bg-[var(--ios-bg)] border border-[var(--ios-border)] rounded-[18px] text-[16px] focus:outline-none focus:ring-2 focus:ring-[#ea580c]"
                       required
                     />
                   </div>

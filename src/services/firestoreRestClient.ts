@@ -510,17 +510,31 @@ export async function saveTicketRest(ticket: MealTicket): Promise<boolean> {
  * Récupère tous les plats du menu en temps réel via l'API REST officielle Firestore
  * Utilise runQuery pour récupérer immédiatement tous les documents de crou_dishes.
  */
-export async function fetchDishesRest(): Promise<Dish[]> {
-  // 1. Try local server endpoint /api/dishes if available
+export async function fetchDishesWithStatus(): Promise<{ ok: boolean; dishes: Dish[] }> {
+  // 1. Voie principale : Endpoint Cloudflare Worker /api/dishes (lecture Firestore via Service Account)
   try {
     const apiRes = await fetch('/api/dishes', { method: 'GET', cache: 'no-store' });
-    if (apiRes.ok) {
+    if (apiRes.ok && (apiRes.headers.get('content-type') || '').includes('application/json')) {
       const data = await apiRes.json();
+      if (data?.success === true && Array.isArray(data?.dishes)) {
+        return { ok: true, dishes: data.dishes };
+      }
       if (Array.isArray(data?.dishes) && data.dishes.length > 0) {
-        return data.dishes;
+        return { ok: true, dishes: data.dishes };
       }
     }
   } catch {}
+
+  const restDishes = await fetchDishesDirectFirestoreRest();
+  return { ok: restDishes.length > 0, dishes: restDishes };
+}
+
+export async function fetchDishesRest(): Promise<Dish[]> {
+  const res = await fetchDishesWithStatus();
+  return res.dishes;
+}
+
+async function fetchDishesDirectFirestoreRest(): Promise<Dish[]> {
 
   // 2. Direct Firestore HTTPS REST API
   const url = `${BASE_URL}:runQuery?key=${API_KEY}`;
@@ -582,23 +596,34 @@ export async function fetchDishesRest(): Promise<Dish[]> {
 /**
  * Sauvegarde un plat dans Firestore via REST (garantie instantanée tous appareils)
  */
+function getStoredAdminTokenHeader(): Record<string, string> {
+  try {
+    const tok = localStorage.getItem('crou_admin_token');
+    return tok ? { 'X-Admin-Token': tok } : {};
+  } catch {
+    return {};
+  }
+}
+
 export async function saveDishRest(dish: Dish): Promise<boolean> {
   if (!dish || !dish.id) return false;
   const docId = dish.id.trim();
 
-  const headers = await buildRestHeaders(true);
+  const baseHeaders = await buildRestHeaders(true);
+  const apiHeaders = { ...baseHeaders, ...getStoredAdminTokenHeader() };
 
-  // 1. Try /api/dishes endpoint if available (requires verified Firebase Admin Bearer token)
+  // 1. Voie principale : Worker /api/dishes (authentifié par X-Admin-Token ou Firebase Admin Bearer)
   try {
     const apiRes = await fetch('/api/dishes', {
       method: 'POST',
-      headers,
+      headers: apiHeaders,
       body: JSON.stringify(dish)
     });
     if (apiRes.ok) {
       return true;
     }
   } catch {}
+  const headers = baseHeaders;
 
   // 2. Direct Firestore HTTPS REST API
   const url = `${BASE_URL}/crou_dishes/${encodeURIComponent(docId)}?key=${API_KEY}`;
@@ -644,13 +669,15 @@ export async function saveDishRest(dish: Dish): Promise<boolean> {
 export async function deleteDishRest(dishId: string): Promise<boolean> {
   if (!dishId) return false;
   const headers = await buildRestHeaders(false);
+  const apiHeaders = { ...headers, ...getStoredAdminTokenHeader() };
 
-  // 1. Try /api/dishes/:id
+  // 1. Voie principale : Worker /api/dishes/:id
   try {
-    await fetch(`/api/dishes/${encodeURIComponent(dishId.trim())}`, {
+    const apiRes = await fetch(`/api/dishes/${encodeURIComponent(dishId.trim())}`, {
       method: 'DELETE',
-      headers
+      headers: apiHeaders
     });
+    if (apiRes.ok) return true;
   } catch {}
 
   // 2. Direct Firestore REST

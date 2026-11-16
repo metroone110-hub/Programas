@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   QrCode,
   Send,
@@ -9,13 +9,17 @@ import {
   LogOut,
   LogIn,
   ChevronRight,
-  GraduationCap
+  GraduationCap,
+  Edit3,
+  Check,
+  Phone
 } from 'lucide-react';
 import { Canteen, UserProfile } from '../types';
 import { lockAppNow } from './PinLock';
 import { CroukOfficialGalleryAndAbout } from './CroukOfficialGalleryAndAbout';
 import { triggerHaptic } from '../utils/haptics';
 import { PushNotificationsCard } from './PushNotificationsCard';
+import { updateStudentCoordinatesOnServer } from '../services/studentAuth';
 
 interface Props {
   user: UserProfile | null;
@@ -31,6 +35,7 @@ interface Props {
   onOpenApkModal: () => void;
   onOpenAdmin: () => void;
   onLogout: () => void;
+  onUpdateUser?: (user: UserProfile) => void;
   onToast?: (msg: string) => void;
 }
 
@@ -48,10 +53,57 @@ export const ProfileView: React.FC<Props> = ({
   onOpenApkModal,
   onOpenAdmin,
   onLogout,
+  onUpdateUser,
   onToast
 }) => {
+  const [isEditingCoords, setIsEditingCoords] = useState(false);
+  const [coordName, setCoordName] = useState(user?.displayName || '');
+  const [coordMatricule, setCoordMatricule] = useState(user?.matricule || '');
+  const [coordPhone, setCoordPhone] = useState(user?.phone || '');
+  const [coordCampus, setCoordCampus] = useState(user?.campus || 'Campus UPGC Korhogo');
+  const [isSavingCoords, setIsSavingCoords] = useState(false);
+  const [coordError, setCoordError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setCoordName(user?.displayName || '');
+    setCoordMatricule(user?.matricule || '');
+    setCoordPhone(user?.phone || '');
+    setCoordCampus(user?.campus || 'Campus UPGC Korhogo');
+  }, [user?.displayName, user?.matricule, user?.phone, user?.campus]);
+
+  const handleSaveCoords = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user || isSavingCoords) return;
+    setCoordError(null);
+    setIsSavingCoords(true);
+    try {
+      const res = await updateStudentCoordinatesOnServer({
+        displayName: coordName.trim(),
+        matricule: coordMatricule.trim().toUpperCase(),
+        phone: coordPhone.trim(),
+        campus: coordCampus.trim(),
+        currentProfile: user
+      });
+      if (res.success && res.user) {
+        triggerHaptic('success');
+        onUpdateUser?.(res.user);
+        setIsEditingCoords(false);
+        onToast?.('Coordonnées UPGC mises à jour sur le serveur.');
+      } else {
+        triggerHaptic('error');
+        setCoordError(res.error || 'Impossible de mettre à jour vos coordonnées.');
+      }
+    } catch (err: any) {
+      setCoordError(err?.message || 'Erreur réseau.');
+    } finally {
+      setIsSavingCoords(false);
+    }
+  };
   const validCount = user?.savedTickets?.filter(t => t.status === 'valid').length || 0;
   const needsCloudSync = Boolean(user && user.role === 'student' && !isCloudSynced && !(user as any).firebaseUid);
+  const needsCoordinates = Boolean(
+    user && user.role === 'student' && (!user.matricule || user.matricule.toUpperCase().startsWith('FB-') || !user.phone)
+  );
 
   return (
     <section className="space-y-6 select-none">
@@ -86,11 +138,120 @@ export const ProfileView: React.FC<Props> = ({
                   {user.email}
                 </p>
               )}
+              {user.phone && (
+                <p className="text-[13px] font-mono text-[var(--ios-fg-secondary)] flex items-center gap-1 mt-0.5">
+                  <Phone className="w-3.5 h-3.5 text-[#ea580c]" />
+                  <span>{user.phone}</span>
+                </p>
+              )}
               <p className="text-[13px] font-bold text-[#ea580c] mt-1">
                 {validCount} ticket{validCount > 1 ? 's' : ''} actif{validCount > 1 ? 's' : ''}
               </p>
             </div>
           </div>
+
+          {needsCoordinates && !isEditingCoords && (
+            <div className="ios-card p-4 border-[#ea580c]/35 bg-[#ea580c]/10 space-y-2.5">
+              <p className="text-[13px] font-semibold text-[var(--ios-fg)] leading-snug">
+                Complétez votre <strong>Matricule UPGC</strong> et votre <strong>Numéro de téléphone</strong> pour recevoir/offrir des tickets facilement et afficher vos vraies coordonnées chez l'Administration.
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic('light');
+                  setIsEditingCoords(true);
+                }}
+                className="ios-btn-spring w-full min-h-[44px] bg-[#ea580c] text-white font-bold text-[14px] rounded-[14px] flex items-center justify-center gap-2 shadow-sm"
+              >
+                <Edit3 className="w-4 h-4" />
+                <span>Compléter mes coordonnées UPGC</span>
+              </button>
+            </div>
+          )}
+
+          {user.role === 'student' && (
+            <div className="ios-card p-4 sm:p-5 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-[15px] font-extrabold">Mes coordonnées UPGC</h3>
+                  <p className="text-[12px] text-[var(--ios-fg-secondary)]">
+                    Synchronisées en ligne pour les transferts et le scanner CROU
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic('light');
+                    setCoordError(null);
+                    setIsEditingCoords(!isEditingCoords);
+                  }}
+                  className="px-3 py-1.5 rounded-[12px] bg-[var(--ios-bg)] border border-[var(--ios-border)] text-[12px] font-bold flex items-center gap-1.5"
+                >
+                  <Edit3 className="w-3.5 h-3.5 text-[#ea580c]" />
+                  <span>{isEditingCoords ? 'Fermer' : 'Modifier'}</span>
+                </button>
+              </div>
+
+              {isEditingCoords && (
+                <form onSubmit={handleSaveCoords} className="space-y-3 pt-1">
+                  {coordError && (
+                    <div className="p-2.5 rounded-[12px] bg-red-500/10 border border-red-500/30 text-[12px] text-red-600 dark:text-red-400">
+                      {coordError}
+                    </div>
+                  )}
+                  <div>
+                    <label className="block text-[12px] font-semibold mb-1">Nom & Prénom(s)</label>
+                    <input
+                      type="text"
+                      value={coordName}
+                      onChange={(e) => setCoordName(e.target.value)}
+                      className="w-full min-h-[44px] px-3.5 bg-[var(--ios-bg)] border border-[var(--ios-border)] rounded-[14px] text-[14px]"
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[12px] font-semibold mb-1">Matricule UPGC</label>
+                    <input
+                      type="text"
+                      value={coordMatricule}
+                      onChange={(e) => setCoordMatricule(e.target.value.toUpperCase())}
+                      placeholder="Ex : C10525200814"
+                      className="w-full min-h-[44px] px-3.5 bg-[var(--ios-bg)] border border-[var(--ios-border)] rounded-[14px] text-[14px] font-mono uppercase"
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[12px] font-semibold mb-1">Téléphone (Mobile Money / Contact)</label>
+                    <input
+                      type="tel"
+                      value={coordPhone}
+                      onChange={(e) => setCoordPhone(e.target.value)}
+                      placeholder="Ex : 0700000000"
+                      className="w-full min-h-[44px] px-3.5 bg-[var(--ios-bg)] border border-[var(--ios-border)] rounded-[14px] text-[14px]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[12px] font-semibold mb-1">UFR / Campus</label>
+                    <input
+                      type="text"
+                      value={coordCampus}
+                      onChange={(e) => setCoordCampus(e.target.value)}
+                      placeholder="Ex : UPGC Korhogo - UFR Sciences Sociales"
+                      className="w-full min-h-[44px] px-3.5 bg-[var(--ios-bg)] border border-[var(--ios-border)] rounded-[14px] text-[14px]"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={isSavingCoords}
+                    className="ios-btn-spring w-full min-h-[46px] bg-[#ea580c] text-white font-bold text-[14px] rounded-[14px] flex items-center justify-center gap-2 disabled:opacity-50"
+                  >
+                    <Check className="w-4 h-4" />
+                    <span>{isSavingCoords ? 'Enregistrement en ligne...' : 'Enregistrer sur le serveur'}</span>
+                  </button>
+                </form>
+              )}
+            </div>
+          )}
 
           {needsCloudSync && (
             <div className="ios-card p-4 border-amber-500/40 bg-amber-500/10 space-y-3">

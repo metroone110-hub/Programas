@@ -42,7 +42,7 @@ interface Props {
     canteenId: string;
     canteenName: string;
   }>;
-  onSuccess: (updatedUser: UserProfile, newTickets?: MealTicket[]) => void;
+  onSuccess: (updatedUser: UserProfile, newTickets?: MealTicket[], serverRecorded?: boolean) => void;
 }
 
 type MainPaymentMethod = 'wave' | 'mobile_money' | 'djamo' | 'carte';
@@ -178,9 +178,9 @@ export const PaymentCheckoutModal: React.FC<Props> = ({
 
       if (claimRes.alreadyClaimed) {
         clearPendingPayment();
-        const synced = await syncStudentTicketsWithFirestore(currentUser).catch(() => currentUser);
+        const synced = claimRes.updatedUser || (await syncStudentTicketsWithFirestore(currentUser).catch(() => currentUser));
         setFlowState('success');
-        onSuccess(synced || currentUser);
+        onSuccess(synced || currentUser, undefined, true);
         return;
       }
 
@@ -202,7 +202,7 @@ export const PaymentCheckoutModal: React.FC<Props> = ({
       }
 
       setFlowState('success');
-      onSuccess(claimRes.updatedUser, claimRes.generatedTickets);
+      onSuccess(claimRes.updatedUser, claimRes.generatedTickets, claimRes.serverRecorded);
 
       triggerHaptic('success');
       try {
@@ -279,7 +279,9 @@ export const PaymentCheckoutModal: React.FC<Props> = ({
           amount: currentFinalAmount,
           studentMatricule: user.matricule || user.uid,
           studentName: user.displayName || 'Étudiant UPGC',
+          firebaseUid: (user as any).firebaseUid || undefined,
           studentPhone: cleanPhone || undefined,
+          items,
           paymentMethod: jekoMethod,
           customReference,
           turnstileToken: resolvedTurnstileToken || undefined

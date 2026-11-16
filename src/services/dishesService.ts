@@ -11,7 +11,8 @@ import { auth, db, OperationType, handleFirestoreError } from './firebase';
 import { Dish } from '../types';
 import { compressImage } from '../utils/imageCompressor';
 import { 
-  fetchDishesRest, 
+  fetchDishesRest,
+  fetchDishesWithStatus, 
   saveDishRest, 
   deleteDishRest 
 } from './firestoreRestClient';
@@ -57,12 +58,12 @@ export function subscribeToDishes(onUpdate: (dishes: Dish[]) => void): () => voi
     onUpdate(initialCache);
   }
 
-  // 2. Immediate direct cloud fetch via HTTPS REST
-  fetchDishesRest().then((remoteDishes) => {
-    if (remoteDishes && remoteDishes.length > 0) {
-      remoteDishes.sort((a, b) => (b.isAvailable ? 1 : 0) - (a.isAvailable ? 1 : 0));
-      setLocalCachedDishes(remoteDishes);
-      onUpdate(remoteDishes);
+  // 2. Immediate direct cloud fetch via Worker /api/dishes & Firestore REST
+  fetchDishesWithStatus().then((res) => {
+    if (res.ok) {
+      const sorted = [...res.dishes].sort((a, b) => (b.isAvailable ? 1 : 0) - (a.isAvailable ? 1 : 0));
+      setLocalCachedDishes(sorted);
+      onUpdate(sorted);
     }
   }).catch((err) => {
     console.warn('Initial REST fetch dishes notice:', err);
@@ -112,13 +113,13 @@ export function subscribeToDishes(onUpdate: (dishes: Dish[]) => void): () => voi
   // 4. Background heartbeat poll (every 3.5s) to guarantee zero desync between phone and PC
   const intervalId = setInterval(async () => {
     try {
-      const remoteDishes = await fetchDishesRest();
-      if (remoteDishes && remoteDishes.length > 0) {
-        remoteDishes.sort((a, b) => (b.isAvailable ? 1 : 0) - (a.isAvailable ? 1 : 0));
+      const res = await fetchDishesWithStatus();
+      if (res.ok) {
+        const sorted = [...res.dishes].sort((a, b) => (b.isAvailable ? 1 : 0) - (a.isAvailable ? 1 : 0));
         const currentCache = getLocalCachedDishes();
-        if (JSON.stringify(remoteDishes) !== JSON.stringify(currentCache)) {
-          setLocalCachedDishes(remoteDishes);
-          onUpdate(remoteDishes);
+        if (JSON.stringify(sorted) !== JSON.stringify(currentCache)) {
+          setLocalCachedDishes(sorted);
+          onUpdate(sorted);
         }
       }
     } catch {}
@@ -156,36 +157,22 @@ export async function publishDishToFirestore(dish: Dish): Promise<{ success: boo
 
     const restOk = await saveDishRest(finalDish);
     let sdkOk = false;
-    let sdkPermDenied = false;
 
-    try {
-      const dishRef = doc(db, DISHES_COLLECTION, finalDish.id);
-      await setDoc(dishRef, finalDish, { merge: true });
-      sdkOk = true;
-    } catch (sdkErr: any) {
-      const msg = String(sdkErr?.code || sdkErr?.message || '').toLowerCase();
-      if (msg.includes('permission') || msg.includes('missing or insufficient')) {
-        sdkPermDenied = true;
-      } else {
+    if (!restOk) {
+      try {
+        const dishRef = doc(db, DISHES_COLLECTION, finalDish.id);
+        await setDoc(dishRef, finalDish, { merge: true });
+        sdkOk = true;
+      } catch (sdkErr: any) {
         console.warn('Firestore SDK setDoc dish note:', sdkErr);
       }
     }
 
     if (!restOk && !sdkOk) {
-      if (sdkPermDenied || !auth.currentUser) {
-        try {
-          handleFirestoreError(
-            new Error('Missing or insufficient permissions'),
-            OperationType.WRITE,
-            `${DISHES_COLLECTION}/${finalDish.id}`
-          );
-        } catch {}
-        return {
-          success: false,
-          error: 'Connectez-vous avec votre compte Google Administrateur (Firebase Auth) pour publier un plat.'
-        };
-      }
-      return { success: false, error: 'Impossible de publier le plat sur Firestore.' };
+      return {
+        success: false,
+        error: 'Authentification Administrateur requise pour publier un plat sur le serveur.'
+      };
     }
 
     const current = getLocalCachedDishes();
@@ -244,6 +231,12 @@ export async function removeDishFromFirestore(dishId: string): Promise<void> {
 export async function clearAllDishesFromFirestore(): Promise<void> {
   setLocalCachedDishes([]);
   try {
+    const cloudDishes = await fetchDishesRest().catch(() => []);
+    for (const d of cloudDishes) {
+      if (d?.id) {
+        await deleteDishRest(d.id).catch(() => {});
+      }
+    }
     const dishesCol = collection(db, DISHES_COLLECTION);
     const snap = await getDocs(dishesCol);
     for (const docSnap of snap.docs) {

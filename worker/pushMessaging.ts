@@ -1,4 +1,5 @@
 import { rateLimit } from './rateLimit.ts';
+import { verifyAdminAuth } from './ticketTransfer.ts';
 
 const FIREBASE_PROJECT_ID = 'gen-lang-client-0578572037';
 const FIRESTORE_DB_ID = 'ai-studio-croumenurestou-b39ac6a3-5006-4e33-b867-e7ef5f24a19c';
@@ -67,7 +68,7 @@ function jsonResponse(body: unknown, status = 200) {
       'Content-Type': 'application/json',
       'Access-Control-Allow-Origin': '*',
       'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Admin-Token',
       'Cache-Control': 'no-cache, no-store',
     },
   });
@@ -201,30 +202,10 @@ async function lookupFirebaseUser(idToken: string): Promise<{ uid: string; email
 
 async function verifyAdminFromRequest(
   request: Request,
+  env: any,
   oauthToken: string
-): Promise<{ ok: boolean; email?: string; uid?: string; status?: number; message?: string }> {
-  const authHeader = request.headers.get('Authorization') || '';
-  if (!authHeader.startsWith('Bearer ')) {
-    return { ok: false, status: 401, message: 'Authentification Firebase Admin requise.' };
-  }
-  const idToken = authHeader.slice(7).trim();
-  const fbUser = await lookupFirebaseUser(idToken);
-  if (!fbUser || !fbUser.emailVerified) {
-    return { ok: false, status: 403, message: 'Compte Google vérifié requis pour envoyer des notifications.' };
-  }
-  if (fbUser.email === BOOTSTRAPPED_ADMIN_EMAIL) {
-    return { ok: true, email: fbUser.email, uid: fbUser.uid };
-  }
-
-  // Check admins/{uid} document in Firestore via Service Account
-  const adminDocRes = await fetch(`${FIRESTORE_BASE}/admins/${encodeURIComponent(fbUser.uid)}`, {
-    headers: { Authorization: `Bearer ${oauthToken}` },
-  });
-  if (adminDocRes.ok) {
-    return { ok: true, email: fbUser.email, uid: fbUser.uid };
-  }
-
-  return { ok: false, status: 403, message: 'Accès réservé aux administrateurs CROU Korhogo.' };
+): Promise<{ ok: boolean; email?: string; uid?: string; username?: string; status?: number; message?: string }> {
+  return verifyAdminAuth(request, env, oauthToken);
 }
 
 interface StoredTokenDoc {
@@ -605,7 +586,7 @@ export async function handlePushRequest(request: Request, env: any): Promise<Res
     // 4. Admin Stats & Templates
     if (url.pathname === '/api/push/stats' && request.method === 'GET') {
       const { accessToken } = await getGoogleServiceAccountAccessToken(env);
-      const adminCheck = await verifyAdminFromRequest(request, accessToken);
+      const adminCheck = await verifyAdminFromRequest(request, env, accessToken);
       if (!adminCheck.ok) {
         return jsonResponse({ success: false, error: adminCheck.message }, adminCheck.status || 403);
       }
@@ -633,7 +614,7 @@ export async function handlePushRequest(request: Request, env: any): Promise<Res
     // 5. Admin Toggle Auto-Daily Reminder
     if (url.pathname === '/api/push/config' && request.method === 'POST') {
       const { accessToken } = await getGoogleServiceAccountAccessToken(env);
-      const adminCheck = await verifyAdminFromRequest(request, accessToken);
+      const adminCheck = await verifyAdminFromRequest(request, env, accessToken);
       if (!adminCheck.ok) {
         return jsonResponse({ success: false, error: adminCheck.message }, adminCheck.status || 403);
       }
@@ -650,7 +631,7 @@ export async function handlePushRequest(request: Request, env: any): Promise<Res
       if (blocked) return blocked;
 
       const { accessToken, projectId } = await getGoogleServiceAccountAccessToken(env);
-      const adminCheck = await verifyAdminFromRequest(request, accessToken);
+      const adminCheck = await verifyAdminFromRequest(request, env, accessToken);
       if (!adminCheck.ok) {
         return jsonResponse({ success: false, error: adminCheck.message }, adminCheck.status || 403);
       }

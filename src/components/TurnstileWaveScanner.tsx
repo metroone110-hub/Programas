@@ -20,7 +20,7 @@ import {
 } from 'lucide-react';
 import jsQR from 'jsqr';
 import { MealTicket } from '../types';
-import { verifyTurnstileTicket } from '../services/studentAuth';
+import { verifyTurnstileTicket, StudentCoordinates } from '../services/studentAuth';
 import { recordMealValidatedInLedger } from '../services/dailyLedger';
 import { sendTurnstileScanPing } from '../services/queueRadar';
 import { soundSynthesizer } from '../utils/audioFeedback';
@@ -62,6 +62,7 @@ export const TurnstileWaveScanner: React.FC<Props> = ({
     status: 'idle' | 'valid' | 'used' | 'invalid' | 'fraud_detected';
     message: string;
     ticket?: MealTicket;
+    studentCoordinates?: StudentCoordinates;
     time?: string;
   }>({
     status: 'idle',
@@ -322,6 +323,7 @@ export const TurnstileWaveScanner: React.FC<Props> = ({
         status: 'valid',
         message: res.message,
         ticket: res.ticket,
+        studentCoordinates: res.studentCoordinates,
         time: nowStr
       });
     } else {
@@ -338,6 +340,7 @@ export const TurnstileWaveScanner: React.FC<Props> = ({
         status: res.status,
         message: res.message,
         ticket: res.ticket,
+        studentCoordinates: res.studentCoordinates,
         time: nowStr
       });
     }
@@ -784,15 +787,35 @@ export const TurnstileWaveScanner: React.FC<Props> = ({
                   </p>
                 </div>
 
-                {/* Ticket Details */}
-                {verdict.ticket && (
+                {/* Ticket Details + Full Student Coordinates */}
+                {(verdict.ticket || verdict.studentCoordinates) && (
                   <div className="w-full bg-slate-50 rounded-2xl p-4 border border-slate-200 text-left space-y-2 text-xs">
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between gap-2">
                       <span className="text-slate-500 font-medium">Étudiant</span>
-                      <span className="font-bold text-slate-900">
-                        {verdict.ticket.studentName} ({verdict.ticket.studentMatricule})
+                      <span className="font-bold text-slate-900 text-right">
+                        {verdict.studentCoordinates?.displayName || verdict.ticket?.studentName} ({verdict.studentCoordinates?.matricule || verdict.ticket?.studentMatricule})
                       </span>
                     </div>
+                    {verdict.studentCoordinates?.phone && (
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-slate-500 font-medium">Téléphone</span>
+                        <span className="font-mono font-bold text-slate-800">{verdict.studentCoordinates.phone}</span>
+                      </div>
+                    )}
+                    {verdict.studentCoordinates?.email && !verdict.studentCoordinates.email.endsWith('@upgc.ci') && (
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-slate-500 font-medium">E-mail</span>
+                        <span className="text-slate-700 truncate max-w-[190px]">{verdict.studentCoordinates.email}</span>
+                      </div>
+                    )}
+                    {verdict.studentCoordinates?.campus && (
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-slate-500 font-medium">Campus / UFR</span>
+                        <span className="text-slate-700 text-right truncate max-w-[190px]">{verdict.studentCoordinates.campus}</span>
+                      </div>
+                    )}
+                    {verdict.ticket && (
+                      <>
                     <div className="flex items-center justify-between">
                       <span className="text-slate-500 font-medium">Plat Servi</span>
                       <span className="font-extrabold text-orange-600">
@@ -811,6 +834,8 @@ export const TurnstileWaveScanner: React.FC<Props> = ({
                         {verdict.time || new Date().toLocaleTimeString('fr-FR')}
                       </span>
                     </div>
+                      </>
+                    )}
                   </div>
                 )}
 

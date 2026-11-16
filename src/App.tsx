@@ -466,10 +466,10 @@ export const App: React.FC = () => {
 
           if (claimRes.alreadyClaimed) {
             clearPendingPayment();
-            const synced = await syncStudentTicketsWithFirestore(currentUser).catch(() => currentUser);
+            const synced = claimRes.updatedUser || (await syncStudentTicketsWithFirestore(currentUser).catch(() => currentUser));
             if (synced) setUser(synced);
           } else if (claimRes.success && claimRes.updatedUser) {
-            if (claimRes.generatedTickets && claimRes.generatedTickets.length > 0) {
+            if (!claimRes.serverRecorded && claimRes.generatedTickets && claimRes.generatedTickets.length > 0) {
               await recordTicketsSaleInLedger(claimRes.generatedTickets.length, 200);
             }
             setUser(claimRes.updatedUser);
@@ -511,19 +511,19 @@ export const App: React.FC = () => {
         checkPaymentStatus(verificationId).then(async (status) => {
           if (status === 'success') {
             const currentUser = getLocalUserProfile() || user;
-            if (pending && currentUser) {
+            if (currentUser) {
               try {
                 const claimRes = await claimPaymentAndIssueTickets({
                   paymentId: verificationId,
-                  reference: pending.reference || reference,
-                  expectedAmount: pending.amount || 200,
+                  reference: pending?.reference || reference,
+                  expectedAmount: pending?.amount || 200,
                   student: currentUser,
-                  items: pending.items
+                  items: pending?.items
                 });
 
                 if (claimRes.alreadyClaimed) {
                   clearPendingPayment();
-                  const synced = await syncStudentTicketsWithFirestore(currentUser).catch(() => currentUser);
+                  const synced = claimRes.updatedUser || (await syncStudentTicketsWithFirestore(currentUser).catch(() => currentUser));
                   if (synced) setUser(synced);
                   showToast('Paiement déjà confirmé ! Vos tickets sont synchronisés.');
                   setActiveBottomTab('tickets');
@@ -531,7 +531,7 @@ export const App: React.FC = () => {
                 }
 
                 if (claimRes.success && claimRes.updatedUser) {
-                  if (claimRes.generatedTickets && claimRes.generatedTickets.length > 0) {
+                  if (!claimRes.serverRecorded && claimRes.generatedTickets && claimRes.generatedTickets.length > 0) {
                     await recordTicketsSaleInLedger(claimRes.generatedTickets.length, 200);
                   }
                   setUser(claimRes.updatedUser);
@@ -681,14 +681,16 @@ export const App: React.FC = () => {
     }
   };
 
-  const handlePaymentSuccess = async (updatedUser: UserProfile, newTickets?: MealTicket[]) => {
+  const handlePaymentSuccess = async (updatedUser: UserProfile, newTickets?: MealTicket[], serverRecorded?: boolean) => {
     setUser(updatedUser);
     setCart([]);
     if (newTickets && newTickets.length > 0) {
-      await recordTicketsSaleInLedger(newTickets.length, 200);
+      if (!serverRecorded) {
+        await recordTicketsSaleInLedger(newTickets.length, 200);
+      }
       showToast(`${newTickets.length} ticket(s) validé(s) dans Mes tickets.`);
     } else {
-      showToast('Recharge effectuée avec succès !');
+      showToast('Vos tickets sont synchronisés sur votre compte !');
     }
   };
 
@@ -1393,6 +1395,7 @@ export const App: React.FC = () => {
                 >
                   <ProfileView
                     user={user}
+                    onUpdateUser={(updatedUser) => setUser(updatedUser)}
                     isCloudSynced={Boolean(firebaseUid || (user as any)?.firebaseUid)}
                     canteens={canteens}
                     selectedCanteen={selectedCanteen}

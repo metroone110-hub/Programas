@@ -337,18 +337,26 @@ export async function sendSelfTestPush(user?: UserProfile | null): Promise<{ ok:
   }
 }
 
-async function getAdminBearerToken(): Promise<string> {
-  const token = await auth.currentUser?.getIdToken?.();
-  if (!token) {
-    throw new Error('Connectez d’abord votre compte Google Administrateur.');
+async function getAdminAuthHeaders(): Promise<Record<string, string>> {
+  const headers: Record<string, string> = {};
+  try {
+    const adminToken = localStorage.getItem('crou_admin_token');
+    if (adminToken) headers['X-Admin-Token'] = adminToken;
+  } catch {}
+  try {
+    const fbToken = await auth.currentUser?.getIdToken?.();
+    if (fbToken) headers['Authorization'] = `Bearer ${fbToken}`;
+  } catch {}
+  if (!headers['X-Admin-Token'] && !headers['Authorization']) {
+    throw new Error('Connectez-vous en tant qu’administrateur CROU pour gérer les notifications.');
   }
-  return token;
+  return headers;
 }
 
 export async function getPushAdminStats(): Promise<PushAdminStats> {
-  const idToken = await getAdminBearerToken();
+  const authHeaders = await getAdminAuthHeaders();
   const res = await fetch('/api/push/stats', {
-    headers: { Authorization: `Bearer ${idToken}` },
+    headers: authHeaders,
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok || !data.success) {
@@ -358,12 +366,12 @@ export async function getPushAdminStats(): Promise<PushAdminStats> {
 }
 
 export async function updatePushAutoDailyConfig(autoDailyEnabled: boolean): Promise<void> {
-  const idToken = await getAdminBearerToken();
+  const authHeaders = await getAdminAuthHeaders();
   const res = await fetch('/api/push/config', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${idToken}`,
+      ...authHeaders,
     },
     body: JSON.stringify({ autoDailyEnabled }),
   });
@@ -378,12 +386,12 @@ export async function broadcastPushNotification(payload: {
   body: string;
   url?: string;
 }): Promise<{ totalDevices: number; sentCount: number; failedCount: number; cleanedCount: number }> {
-  const idToken = await getAdminBearerToken();
+  const authHeaders = await getAdminAuthHeaders();
   const res = await fetch('/api/push/broadcast', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${idToken}`,
+      ...authHeaders,
     },
     body: JSON.stringify(payload),
   });

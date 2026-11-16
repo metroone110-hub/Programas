@@ -44,7 +44,16 @@ export interface InitiatePaymentParams {
   amount: number; // In FCFA, e.g. 200, 400, 2000 FCFA
   studentMatricule?: string;
   studentName?: string;
+  firebaseUid?: string;
   studentPhone?: string;
+  items?: Array<{
+    dishId: string;
+    dishName: string;
+    quantity: number;
+    mealType: 'dejeuner' | 'diner';
+    canteenId: string;
+    canteenName: string;
+  }>;
   orderDescription?: string;
   ticketQuantity?: number;
   paymentMethod?: string;
@@ -139,7 +148,13 @@ export async function createDirectPayment(
   methodName: string = 'wave',
   payerPhone?: string,
   attempt: number = 1,
-  turnstileToken?: string
+  turnstileToken?: string,
+  metadata?: {
+    studentMatricule?: string;
+    studentName?: string;
+    firebaseUid?: string;
+    items?: InitiatePaymentParams['items'];
+  }
 ): Promise<JekoPaymentRequestResponse> {
   const reference = generateCrouReference(orderId, attempt);
   const amountCents = Math.round(amountFCFA * 100);
@@ -154,8 +169,15 @@ export async function createDirectPayment(
   const requestBody = {
     storeId: JEKO_CONFIG.storeId,
     amountCents,
+    amount: amountFCFA,
     currency: JEKO_CONFIG.currency,
     reference,
+    orderId,
+    paymentMethod,
+    ...(metadata?.studentMatricule ? { studentMatricule: metadata.studentMatricule } : {}),
+    ...(metadata?.studentName ? { studentName: metadata.studentName } : {}),
+    ...(metadata?.firebaseUid ? { firebaseUid: metadata.firebaseUid } : {}),
+    ...(metadata?.items && metadata.items.length > 0 ? { items: metadata.items } : {}),
     ...(turnstileToken ? { 'cf-turnstile-response': turnstileToken } : {}),
     paymentDetails: {
       type: 'redirect',
@@ -373,7 +395,13 @@ export async function initiateJekoPayment(
     params.paymentMethod,
     params.studentPhone,
     1,
-    params.turnstileToken
+    params.turnstileToken,
+    {
+      studentMatricule: params.studentMatricule,
+      studentName: params.studentName,
+      firebaseUid: params.firebaseUid,
+      items: params.items
+    }
   );
 
   return {
