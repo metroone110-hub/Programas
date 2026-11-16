@@ -7,14 +7,30 @@
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <link rel="manifest" href="/manifest.json" />
 
-    <meta name="theme-color" content="#f2f2f7" media="(prefers-color-scheme: light)" />
-    <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#f2f2f7" id="programas-theme-color" />
     <meta name="color-scheme" content="light dark" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="Programas" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover, shrink-to-fit=no" />
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem('programas_theme_mode');
+          var mode = (saved === 'dark' || saved === 'light')
+            ? saved
+            : (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+          var root = document.documentElement;
+          if (mode === 'dark') root.classList.add('dark');
+          else root.classList.remove('dark');
+          root.setAttribute('data-theme', mode);
+          root.style.colorScheme = mode;
+          var meta = document.getElementById('programas-theme-color');
+          if (meta) meta.setAttribute('content', mode === 'dark' ? '#000000' : '#f2f2f7');
+        } catch (e) {}
+      })();
+    </script>
     <script>
       // Empêcher tout zoom gestuel involontaire sur mobile (pinch-to-zoom et double-tap)
       document.addEventListener('gesturestart', function (e) { e.preventDefault(); }, { passive: false });
@@ -51,9 +67,7 @@
 
     <style>
       :root { --bg: #f2f2f7; --fg: #1d1d1f; --muted: #6e6e73; --accent: #ea580c; }
-      @media (prefers-color-scheme: dark) {
-        :root { --bg: #000000; --fg: #f5f5f7; --muted: #98989d; }
-      }
+      :root.dark { --bg: #000000; --fg: #f5f5f7; --muted: #98989d; }
       html { -webkit-text-size-adjust: 100%; background: var(--bg); }
       body {
         margin: 0;

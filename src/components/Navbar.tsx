@@ -5,11 +5,14 @@ import {
   Lock,
   User,
   ShieldCheck,
-  Smartphone
+  Smartphone,
+  Sun,
+  Moon
 } from 'lucide-react';
 import { Canteen, UserProfile } from '../types';
 import { lockAppNow } from './PinLock';
 import { triggerHaptic } from '../utils/haptics';
+import { ThemeMode } from '../utils/theme';
 
 interface Props {
   canteens: Canteen[];
@@ -28,6 +31,8 @@ interface Props {
   onOpenGemini?: () => void;
   onOpenSupport?: () => void;
   onOpenApkModal?: () => void;
+  theme?: ThemeMode;
+  onToggleTheme?: () => void;
 }
 
 export const Navbar: React.FC<Props> = ({
@@ -39,7 +44,9 @@ export const Navbar: React.FC<Props> = ({
   onOpenAdmin,
   onOpenGemini,
   onOpenSupport,
-  onOpenApkModal
+  onOpenApkModal,
+  theme = 'light',
+  onToggleTheme
 }) => {
   const handleOpenSupport = onOpenSupport || onOpenGemini;
 
@@ -107,6 +114,25 @@ export const Navbar: React.FC<Props> = ({
             >
               <ShieldCheck className="w-4 h-4 text-[#ea580c]" />
               <span>Admin</span>
+            </button>
+          )}
+
+          {onToggleTheme && (
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic('light');
+                onToggleTheme();
+              }}
+              aria-label={theme === 'dark' ? 'Passer en mode blanc (clair)' : 'Passer en mode noir (sombre)'}
+              title={theme === 'dark' ? 'Mode Blanc (Clair)' : 'Mode Noir (Sombre)'}
+              className="ios-btn-spring w-10 h-10 rounded-full bg-[var(--ios-surface)] border border-[var(--ios-border)] text-[var(--ios-fg)] flex items-center justify-center shadow-2xs"
+            >
+              {theme === 'dark' ? (
+                <Sun className="w-[18px] h-[18px] text-amber-400" />
+              ) : (
+                <Moon className="w-[18px] h-[18px] text-[var(--ios-fg)]" />
+              )}
             </button>
           )}
 

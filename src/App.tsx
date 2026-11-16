@@ -73,6 +73,13 @@ import {
   dismissPushBanner
 } from './services/pushMessaging';
 import { triggerHaptic } from './utils/haptics';
+import {
+  ThemeMode,
+  getSavedTheme,
+  applyTheme,
+  toggleThemeMode,
+  THEME_CHANGE_EVENT
+} from './utils/theme';
 
 export const App: React.FC = () => {
   const [canteens, setCanteens] = useState<Canteen[]>(INITIAL_CANTEENS);
@@ -160,6 +167,31 @@ export const App: React.FC = () => {
   const [introDone, setIntroDone] = useState<boolean>(false);
   const [pinUnlocked, setPinUnlocked] = useState<boolean>(false);
   const recoveringPendingRef = useRef<boolean>(false);
+  const [theme, setTheme] = useState<ThemeMode>(() => getSavedTheme());
+
+  useEffect(() => {
+    applyTheme(theme, false);
+    const onThemeEvent = (e: Event) => {
+      const detail = (e as CustomEvent<ThemeMode>).detail;
+      if (detail === 'dark' || detail === 'light') {
+        setTheme(detail);
+      }
+    };
+    window.addEventListener(THEME_CHANGE_EVENT, onThemeEvent);
+    return () => window.removeEventListener(THEME_CHANGE_EVENT, onThemeEvent);
+  }, []);
+
+  const handleChangeTheme = (mode: ThemeMode) => {
+    setTheme(mode);
+    applyTheme(mode, true);
+    showToast(mode === 'dark' ? 'Thème Noir activé.' : 'Thème Blanc activé.');
+  };
+
+  const handleToggleTheme = () => {
+    const next = toggleThemeMode(theme);
+    setTheme(next);
+    showToast(next === 'dark' ? 'Thème Noir activé.' : 'Thème Blanc activé.');
+  };
 
   useEffect(() => {
     const onQuota = () => setMapsQuotaExceeded(true);
@@ -956,6 +988,8 @@ export const App: React.FC = () => {
             onOpenNotifications={() => setActiveBottomTab('tickets')}
             onOpenGemini={() => setShowGeminiModal(true)}
             onOpenApkModal={() => setShowApkModal(true)}
+            theme={theme}
+            onToggleTheme={handleToggleTheme}
           />
 
           {/* Main Tabbed Screens */}
@@ -1433,6 +1467,8 @@ export const App: React.FC = () => {
                     }}
                     onLogout={handleLogout}
                     onToast={showToast}
+                    theme={theme}
+                    onChangeTheme={handleChangeTheme}
                   />
                 </motion.div>
               )}

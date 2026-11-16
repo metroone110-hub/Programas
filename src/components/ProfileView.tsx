@@ -12,7 +12,9 @@ import {
   GraduationCap,
   Edit3,
   Check,
-  Phone
+  Phone,
+  Sun,
+  Moon
 } from 'lucide-react';
 import { Canteen, UserProfile } from '../types';
 import { lockAppNow } from './PinLock';
@@ -20,6 +22,7 @@ import { CroukOfficialGalleryAndAbout } from './CroukOfficialGalleryAndAbout';
 import { triggerHaptic } from '../utils/haptics';
 import { PushNotificationsCard } from './PushNotificationsCard';
 import { updateStudentCoordinatesOnServer } from '../services/studentAuth';
+import { ThemeMode } from '../utils/theme';
 
 interface Props {
   user: UserProfile | null;
@@ -37,6 +40,8 @@ interface Props {
   onLogout: () => void;
   onUpdateUser?: (user: UserProfile) => void;
   onToast?: (msg: string) => void;
+  theme?: ThemeMode;
+  onChangeTheme?: (mode: ThemeMode) => void;
 }
 
 export const ProfileView: React.FC<Props> = ({
@@ -54,7 +59,9 @@ export const ProfileView: React.FC<Props> = ({
   onOpenAdmin,
   onLogout,
   onUpdateUser,
-  onToast
+  onToast,
+  theme = 'light',
+  onChangeTheme
 }) => {
   const [isEditingCoords, setIsEditingCoords] = useState(false);
   const [coordName, setCoordName] = useState(user?.displayName || '');
@@ -322,6 +329,62 @@ export const ProfileView: React.FC<Props> = ({
 
       {/* Grouped iOS Action Rows */}
       <div className="ios-card overflow-hidden divide-y divide-[var(--ios-border)]">
+        {onChangeTheme && (
+          <div className="w-full min-h-[64px] px-5 py-3 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3.5 min-w-0">
+              <div className="w-9 h-9 rounded-[11px] bg-[#ea580c]/12 text-[#ea580c] flex items-center justify-center flex-shrink-0">
+                {theme === 'dark' ? <Moon className="w-5 h-5" /> : <Sun className="w-5 h-5" />}
+              </div>
+              <div className="min-w-0">
+                <span className="block text-[16px] font-semibold text-[var(--ios-fg)] truncate">
+                  Apparence
+                </span>
+                <span className="block text-[12px] text-[var(--ios-fg-secondary)] truncate">
+                  {theme === 'dark' ? 'Mode Noir activé' : 'Mode Blanc activé'}
+                </span>
+              </div>
+            </div>
+
+            <div
+              role="group"
+              aria-label="Choisir la couleur de l'application"
+              className="flex items-center p-1 rounded-[12px] bg-[var(--ios-bg)] border border-[var(--ios-border)] flex-shrink-0"
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic('light');
+                  onChangeTheme('light');
+                }}
+                aria-pressed={theme === 'light'}
+                className={`ios-btn-spring min-h-[36px] px-3 rounded-[9px] text-[13px] font-bold flex items-center gap-1.5 transition-colors ${
+                  theme === 'light'
+                    ? 'bg-white text-[#1d1d1f] shadow-xs'
+                    : 'text-[var(--ios-fg-secondary)] hover:text-[var(--ios-fg)]'
+                }`}
+              >
+                <Sun className="w-3.5 h-3.5 text-amber-500" />
+                <span>Blanc</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic('light');
+                  onChangeTheme('dark');
+                }}
+                aria-pressed={theme === 'dark'}
+                className={`ios-btn-spring min-h-[36px] px-3 rounded-[9px] text-[13px] font-bold flex items-center gap-1.5 transition-colors ${
+                  theme === 'dark'
+                    ? 'bg-[#1c1c1e] text-white shadow-xs border border-white/10'
+                    : 'text-[var(--ios-fg-secondary)] hover:text-[var(--ios-fg)]'
+                }`}
+              >
+                <Moon className="w-3.5 h-3.5 text-[#ea580c]" />
+                <span>Noir</span>
+              </button>
+            </div>
+          </div>
+        )}
         {user && (
           <>
             <ProfileRow
