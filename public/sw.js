@@ -1,5 +1,5 @@
 // Service Worker for Programas - CROU Resto U PWA + Web Push (FCM v1)
-const CACHE_NAME = 'crou-resto-u-v4';
+const CACHE_NAME = 'crou-resto-u-v5';
 const CORE_ASSETS = [
   '/',
   '/index.html',
@@ -44,6 +44,8 @@ self.addEventListener('fetch', (event) => {
     req.method !== 'GET' ||
     !url.protocol.startsWith('http') ||
     url.pathname.startsWith('/api/') ||
+    url.pathname.startsWith('/downloads/') ||
+    url.pathname.endsWith('.apk') ||
     url.hostname.endsWith('googleapis.com') ||
     url.hostname.endsWith('gstatic.com') ||
     url.hostname.endsWith('google.com')
