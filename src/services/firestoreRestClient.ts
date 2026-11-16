@@ -6,6 +6,34 @@ const config = firebaseConfig as any;
 const BASE_URL = `https://firestore.googleapis.com/v1/projects/${config.projectId}/databases/${config.firestoreDatabaseId || '(default)'}/documents`;
 const API_KEY = config.apiKey;
 
+export class FirestoreQuotaError extends Error {
+  status = 429;
+  constructor(message = 'Quota quotidien de lecture Firestore atteint (429 RESOURCE_EXHAUSTED).') {
+    super(message);
+    this.name = 'FirestoreQuotaError';
+  }
+}
+
+let lastQuotaExceededAt: number | null = null;
+
+export function markFirestoreQuotaExceeded(source = 'firestore'): void {
+  lastQuotaExceededAt = Date.now();
+  try {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('crou:firestore-quota', { detail: { source, at: lastQuotaExceededAt } }));
+    }
+  } catch {}
+}
+
+export function getLastQuotaExceededAt(): number | null {
+  return lastQuotaExceededAt;
+}
+
+export function isQuotaExceededResponse(status: number, text = ''): boolean {
+  const up = (text || '').toUpperCase();
+  return status === 429 || up.includes('RESOURCE_EXHAUSTED') || up.includes('QUOTA EXCEEDED');
+}
+
 async function buildRestHeaders(includeJsonContentType: boolean = true): Promise<Record<string, string>> {
   const headers: Record<string, string> = {};
   if (includeJsonContentType) {
@@ -111,6 +139,10 @@ export async function fetchStudentRest(matricule: string): Promise<(UserProfile 
     try {
       const url = `${BASE_URL}/students/${encodeURIComponent(cand)}?key=${API_KEY}`;
       const res = await fetch(url, { method: 'GET', cache: 'no-store', headers: await buildRestHeaders(false) });
+      if (res.status === 429) {
+        markFirestoreQuotaExceeded('student');
+        throw new FirestoreQuotaError();
+      }
       if (res.ok) {
         const docJson = await res.json();
         const data = fromFirestoreRestDoc(docJson);
@@ -140,6 +172,7 @@ export async function fetchStudentRest(matricule: string): Promise<(UserProfile 
         }
       }
     } catch (err) {
+      if (err instanceof FirestoreQuotaError) throw err;
       console.warn('REST fetch student attempt failed for cand:', cand, err);
     }
   }
@@ -256,7 +289,7 @@ export async function fetchStudentTicketsRest(matricule: string, uid?: string): 
 
   const headers = await buildRestHeaders(true);
 
-  for (const matVal of variants) {
+  if (variants.length > 0) {
     try {
       const queryPayload = {
         structuredQuery: {
@@ -264,8 +297,11 @@ export async function fetchStudentTicketsRest(matricule: string, uid?: string): 
           where: {
             fieldFilter: {
               field: { fieldPath: 'studentMatricule' },
-              op: 'EQUAL',
-              value: { stringValue: matVal }
+              op: variants.length > 1 ? 'IN' : 'EQUAL',
+              value:
+                variants.length > 1
+                  ? { arrayValue: { values: variants.slice(0, 10).map((v) => ({ stringValue: v })) } }
+                  : { stringValue: variants[0] }
             }
           }
         }
@@ -277,6 +313,10 @@ export async function fetchStudentTicketsRest(matricule: string, uid?: string): 
         body: JSON.stringify(queryPayload)
       });
 
+      if (res.status === 429) {
+        markFirestoreQuotaExceeded('tickets');
+        throw new FirestoreQuotaError();
+      }
       if (res.ok) {
         const rows = await res.json();
         if (Array.isArray(rows)) {
@@ -291,7 +331,8 @@ export async function fetchStudentTicketsRest(matricule: string, uid?: string): 
         }
       }
     } catch (err) {
-      console.warn('REST fetch tickets error for variant:', matVal, err);
+      if (err instanceof FirestoreQuotaError) throw err;
+      console.warn('REST fetch tickets error:', err);
     }
   }
 
@@ -318,6 +359,10 @@ export async function fetchStudentTicketsRest(matricule: string, uid?: string): 
           body: JSON.stringify(queryPayload)
         });
 
+        if (res.status === 429) {
+          markFirestoreQuotaExceeded('tickets');
+          throw new FirestoreQuotaError();
+        }
         if (res.ok) {
           const rows = await res.json();
           if (Array.isArray(rows)) {
@@ -331,7 +376,9 @@ export async function fetchStudentTicketsRest(matricule: string, uid?: string): 
             });
           }
         }
-      } catch {}
+      } catch (err) {
+        if (err instanceof FirestoreQuotaError) throw err;
+      }
     }
   }
 
@@ -510,23 +557,51 @@ export async function saveTicketRest(ticket: MealTicket): Promise<boolean> {
  * Récupère tous les plats du menu en temps réel via l'API REST officielle Firestore
  * Utilise runQuery pour récupérer immédiatement tous les documents de crou_dishes.
  */
-export async function fetchDishesWithStatus(): Promise<{ ok: boolean; dishes: Dish[] }> {
-  // 1. Voie principale : Endpoint Cloudflare Worker /api/dishes (lecture Firestore via Service Account)
+export async function fetchDishesWithStatus(): Promise<{ ok: boolean; quotaExceeded?: boolean; dishes: Dish[] }> {
+  // 1. Voie principale : Endpoint Cloudflare Worker /api/dishes (SQLite VAULT + cache Edge 120s)
+  let workerUnavailable = false;
   try {
-    const apiRes = await fetch('/api/dishes', { method: 'GET', cache: 'no-store' });
-    if (apiRes.ok && (apiRes.headers.get('content-type') || '').includes('application/json')) {
-      const data = await apiRes.json();
-      if (data?.success === true && Array.isArray(data?.dishes)) {
-        return { ok: true, dishes: data.dishes };
-      }
-      if (Array.isArray(data?.dishes) && data.dishes.length > 0) {
-        return { ok: true, dishes: data.dishes };
-      }
+    const apiRes = await fetch('/api/dishes', { method: 'GET' });
+    const ct = apiRes.headers.get('content-type') || '';
+    if (apiRes.status === 429) {
+      markFirestoreQuotaExceeded('dishes');
+      return { ok: false, quotaExceeded: true, dishes: [] };
     }
-  } catch {}
+    if (apiRes.status === 404) {
+      workerUnavailable = true;
+    } else if (ct.includes('application/json')) {
+      const data = await apiRes.json();
+      if (data?.quotaExceeded) {
+        markFirestoreQuotaExceeded('dishes');
+        return { ok: false, quotaExceeded: true, dishes: [] };
+      }
+      if (apiRes.ok && data?.success === true && Array.isArray(data?.dishes)) {
+        return { ok: true, dishes: data.dishes };
+      }
+      if (apiRes.ok && Array.isArray(data?.dishes)) {
+        return { ok: true, dishes: data.dishes };
+      }
+      return { ok: false, dishes: [] };
+    } else {
+      workerUnavailable = true;
+    }
+  } catch {
+    workerUnavailable = true;
+  }
 
-  const restDishes = await fetchDishesDirectFirestoreRest();
-  return { ok: restDishes.length > 0, dishes: restDishes };
+  if (!workerUnavailable) {
+    return { ok: false, dishes: [] };
+  }
+
+  try {
+    const restDishes = await fetchDishesDirectFirestoreRest();
+    return { ok: restDishes.length > 0, dishes: restDishes };
+  } catch (err) {
+    if (err instanceof FirestoreQuotaError) {
+      return { ok: false, quotaExceeded: true, dishes: [] };
+    }
+    return { ok: false, dishes: [] };
+  }
 }
 
 export async function fetchDishesRest(): Promise<Dish[]> {
@@ -550,6 +625,11 @@ async function fetchDishesDirectFirestoreRest(): Promise<Dish[]> {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(queryPayload)
     });
+
+    if (res.status === 429) {
+      markFirestoreQuotaExceeded('dishes');
+      throw new FirestoreQuotaError();
+    }
 
     if (res.ok) {
       const rows = await res.json();
@@ -588,6 +668,7 @@ async function fetchDishesDirectFirestoreRest(): Promise<Dish[]> {
       return dishes;
     }
   } catch (err) {
+    if (err instanceof FirestoreQuotaError) throw err;
     console.warn('REST fetch dishes error:', err);
   }
   return [];
@@ -612,7 +693,8 @@ export async function saveDishRest(dish: Dish): Promise<boolean> {
   const baseHeaders = await buildRestHeaders(true);
   const apiHeaders = { ...baseHeaders, ...getStoredAdminTokenHeader() };
 
-  // 1. Voie principale : Worker /api/dishes (authentifié par X-Admin-Token ou Firebase Admin Bearer)
+  // 1. Voie principale : Worker /api/dishes (SQLite VAULT, authentifié par X-Admin-Token ou Firebase Admin Bearer)
+  let workerUnavailable = false;
   try {
     const apiRes = await fetch('/api/dishes', {
       method: 'POST',
@@ -622,10 +704,24 @@ export async function saveDishRest(dish: Dish): Promise<boolean> {
     if (apiRes.ok) {
       return true;
     }
-  } catch {}
+    const ct = apiRes.headers.get('content-type') || '';
+    if (apiRes.status === 404 || !ct.includes('application/json')) {
+      workerUnavailable = true;
+    } else {
+      // Autorité Worker (ex: 401/403/409/400/500) : ne pas retomber sur Firestore
+      return false;
+    }
+  } catch {
+    workerUnavailable = true;
+  }
+
+  if (!workerUnavailable) {
+    return false;
+  }
+
   const headers = baseHeaders;
 
-  // 2. Direct Firestore HTTPS REST API
+  // 2. Fallback dev local sans Worker : Direct Firestore HTTPS REST API
   const url = `${BASE_URL}/crou_dishes/${encodeURIComponent(docId)}?key=${API_KEY}`;
 
   const cleanMeal = ((dish.mealType as string) === 'diner' || (dish.mealType as string) === 'soir') ? 'diner' : 'dejeuner';
@@ -671,16 +767,29 @@ export async function deleteDishRest(dishId: string): Promise<boolean> {
   const headers = await buildRestHeaders(false);
   const apiHeaders = { ...headers, ...getStoredAdminTokenHeader() };
 
-  // 1. Voie principale : Worker /api/dishes/:id
+  // 1. Voie principale : Worker /api/dishes/:id (SQLite VAULT)
+  let workerUnavailable = false;
   try {
     const apiRes = await fetch(`/api/dishes/${encodeURIComponent(dishId.trim())}`, {
       method: 'DELETE',
       headers: apiHeaders
     });
     if (apiRes.ok) return true;
-  } catch {}
+    const ct = apiRes.headers.get('content-type') || '';
+    if (apiRes.status === 404 || !ct.includes('application/json')) {
+      workerUnavailable = true;
+    } else {
+      return false;
+    }
+  } catch {
+    workerUnavailable = true;
+  }
 
-  // 2. Direct Firestore REST
+  if (!workerUnavailable) {
+    return false;
+  }
+
+  // 2. Fallback dev local sans Worker : Direct Firestore REST
   const url = `${BASE_URL}/crou_dishes/${encodeURIComponent(dishId.trim())}?key=${API_KEY}`;
 
   try {
@@ -700,6 +809,10 @@ export async function fetchDailyLedgerRest(dateStr: string): Promise<any | null>
   const url = `${BASE_URL}/daily_ledgers/${encodeURIComponent(dateStr)}?key=${API_KEY}`;
   try {
     const res = await fetch(url, { method: 'GET', cache: 'no-store', headers: await buildRestHeaders(false) });
+    if (res.status === 429) {
+      markFirestoreQuotaExceeded('ledger');
+      throw new FirestoreQuotaError();
+    }
     if (res.ok) {
       const docJson = await res.json();
       const data = fromFirestoreRestDoc(docJson);
@@ -715,6 +828,7 @@ export async function fetchDailyLedgerRest(dateStr: string): Promise<any | null>
       }
     }
   } catch (err) {
+    if (err instanceof FirestoreQuotaError) throw err;
     console.warn('REST fetch daily ledger failed:', err);
   }
   return null;
@@ -754,6 +868,10 @@ export async function fetchDailyArchivesRest(): Promise<any[]> {
         }
       })
     });
+    if (res.status === 429) {
+      markFirestoreQuotaExceeded('archives');
+      throw new FirestoreQuotaError();
+    }
     if (res.ok) {
       const rows = await res.json();
       const list: any[] = [];
@@ -777,6 +895,7 @@ export async function fetchDailyArchivesRest(): Promise<any[]> {
       return list;
     }
   } catch (err) {
+    if (err instanceof FirestoreQuotaError) throw err;
     console.warn('REST fetch daily archives failed:', err);
   }
   return [];
@@ -835,6 +954,10 @@ export async function fetchFraudLogsRest(): Promise<any[]> {
         }
       })
     });
+    if (res.status === 429) {
+      markFirestoreQuotaExceeded('fraud_logs');
+      throw new FirestoreQuotaError();
+    }
     if (res.ok) {
       const rows = await res.json();
       const logs: any[] = [];
@@ -849,6 +972,7 @@ export async function fetchFraudLogsRest(): Promise<any[]> {
       return logs;
     }
   } catch (err) {
+    if (err instanceof FirestoreQuotaError) throw err;
     console.warn('REST fetch fraud logs failed:', err);
   }
   return [];

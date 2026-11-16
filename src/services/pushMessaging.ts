@@ -7,7 +7,10 @@ export const FCM_VAPID_PUBLIC_KEY =
   'BM8McC2JkA1OtEKvaP1nUCLnaP_V-8jW0b5ja3txx7BBCs5AxibFknODtxIRZD5tl9ieID0Nj7TQkxbmhPrOh5Q';
 
 const STORAGE_TOKEN_KEY = 'programas_fcm_token';
+const STORAGE_SYNCED_META_KEY = 'programas_push_synced_meta';
+const STORAGE_ADMIN_STATS_KEY = 'programas_push_admin_stats_cache';
 const STORAGE_DISMISS_KEY = 'programas_push_banner_dismissed';
+const TOKEN_RESYNC_TTL_MS = 12 * 60 * 60 * 1000; // 12 heures
 
 export interface PushEnvironmentStatus {
   supported: boolean;
@@ -28,16 +31,19 @@ export interface BadingTemplate {
 }
 
 export interface PushAdminStats {
-  activeDevices: number;
-  iosCount: number;
-  androidCount: number;
-  desktopCount: number;
+  activeDevices: number | null;
+  iosCount: number | null;
+  androidCount: number | null;
+  desktopCount: number | null;
   autoDailyEnabled: boolean;
   lastBroadcastAt?: string;
   lastBroadcastTitle?: string;
   lastBroadcastBody?: string;
   lastSentCount?: number;
   lastFailedCount?: number;
+  quotaExceeded?: boolean;
+  stale?: boolean;
+  warning?: string;
   templates: BadingTemplate[];
 }
 
@@ -243,6 +249,17 @@ export async function enableWebPushNotifications(
     }
 
     await registerTokenWithServer(token, user);
+    try {
+      localStorage.setItem(
+        STORAGE_SYNCED_META_KEY,
+        JSON.stringify({
+          token,
+          uid: user?.uid || auth.currentUser?.uid || '',
+          matricule: user?.matricule || '',
+          syncedAt: Date.now(),
+        })
+      );
+    } catch {}
     attachForegroundMessageListener(onForegroundPush);
 
     return { ok: true, token };
@@ -274,12 +291,36 @@ export async function syncSavedPushTokenOnBoot(
     });
 
     if (token) {
+      const uid = user?.uid || auth.currentUser?.uid || '';
+      const matricule = user?.matricule || '';
+      let shouldRegister = true;
       try {
         localStorage.setItem(STORAGE_TOKEN_KEY, token);
+        const rawMeta = localStorage.getItem(STORAGE_SYNCED_META_KEY);
+        if (rawMeta) {
+          const meta = JSON.parse(rawMeta);
+          if (
+            meta?.token === token &&
+            (meta?.uid || '') === uid &&
+            (meta?.matricule || '') === matricule &&
+            Date.now() - Number(meta?.syncedAt || 0) < TOKEN_RESYNC_TTL_MS
+          ) {
+            shouldRegister = false;
+          }
+        }
       } catch {
         // Ignore
       }
-      await registerTokenWithServer(token, user);
+
+      if (shouldRegister) {
+        await registerTokenWithServer(token, user);
+        try {
+          localStorage.setItem(
+            STORAGE_SYNCED_META_KEY,
+            JSON.stringify({ token, uid, matricule, syncedAt: Date.now() })
+          );
+        } catch {}
+      }
     }
     attachForegroundMessageListener(onForegroundPush);
   } catch (err) {
@@ -353,16 +394,56 @@ async function getAdminAuthHeaders(): Promise<Record<string, string>> {
   return headers;
 }
 
-export async function getPushAdminStats(): Promise<PushAdminStats> {
+export function getCachedPushAdminStats(): PushAdminStats | null {
+  try {
+    const raw = localStorage.getItem(STORAGE_ADMIN_STATS_KEY);
+    if (!raw) return null;
+    return JSON.parse(raw) as PushAdminStats;
+  } catch {
+    return null;
+  }
+}
+
+export async function getPushAdminStats(force = false): Promise<PushAdminStats> {
   const authHeaders = await getAdminAuthHeaders();
-  const res = await fetch('/api/push/stats', {
+  const cached = getCachedPushAdminStats();
+  const url = force ? '/api/push/stats?force=1' : '/api/push/stats';
+  const res = await fetch(url, {
     headers: authHeaders,
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok || !data.success) {
+    if (cached && (res.status === 429 || data?.quotaExceeded)) {
+      return {
+        ...cached,
+        quotaExceeded: true,
+        stale: true,
+        warning: data?.error || 'Quota quotidien Firestore atteint (429). Affichage des dernières valeurs connues.',
+      };
+    }
     throw new Error(data.error || 'Impossible de charger les statistiques Push.');
   }
-  return data as PushAdminStats;
+
+  const merged: PushAdminStats = {
+    ...data,
+    activeDevices:
+      typeof data.activeDevices === 'number'
+        ? data.activeDevices
+        : cached?.activeDevices ?? null,
+    iosCount: typeof data.iosCount === 'number' ? data.iosCount : cached?.iosCount ?? null,
+    androidCount:
+      typeof data.androidCount === 'number' ? data.androidCount : cached?.androidCount ?? null,
+    desktopCount:
+      typeof data.desktopCount === 'number' ? data.desktopCount : cached?.desktopCount ?? null,
+  };
+
+  if (!data.stale && typeof data.activeDevices === 'number') {
+    try {
+      localStorage.setItem(STORAGE_ADMIN_STATS_KEY, JSON.stringify(merged));
+    } catch {}
+  }
+
+  return merged;
 }
 
 export async function updatePushAutoDailyConfig(autoDailyEnabled: boolean): Promise<void> {

@@ -30,8 +30,8 @@ export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
 export const AUTH_DOMAIN = firebaseConfig.authDomain;
 
 // Preview & production domains reference
-export const DEV_DOMAIN = 'ais-dev-s7jmfetse63yx36zu3eo4z-327586051225.europe-west1.run.app';
-export const SHARED_DOMAIN = 'ais-pre-s7jmfetse63yx36zu3eo4z-327586051225.europe-west1.run.app';
+export const DEV_DOMAIN = 'ais-dev-webflvf4nd32nuymhsipti-159174689532.europe-west2.run.app';
+export const SHARED_DOMAIN = 'ais-pre-webflvf4nd32nuymhsipti-159174689532.europe-west2.run.app';
 
 export enum OperationType {
   CREATE = 'create',

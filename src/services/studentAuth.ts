@@ -25,7 +25,10 @@ import {
   saveFraudLogRest,
   fetchFraudLogsRest,
   fetchStudentDirectoryRest,
-  saveStudentDirectoryRest
+  saveStudentDirectoryRest,
+  FirestoreQuotaError,
+  markFirestoreQuotaExceeded,
+  isQuotaExceededResponse
 } from './firestoreRestClient';
 
 const STORAGE_KEY = 'crou_user_profile';
@@ -282,42 +285,9 @@ export async function registerStudentWithMatricule(_data: {
  * GARANTIE ANTI-FRAUDE : N'écrase JAMAIS savedTickets dans Firestore depuis le cache local d'un appareil !
  */
 export async function syncAllLocalAccountsToFirestore(): Promise<void> {
-  try {
-    const local = getLocalStudentsRegistry();
-    const promises: Promise<any>[] = [];
-    for (const [mat, student] of Object.entries(local)) {
-      if (mat && student) {
-        const safeId = sanitizeMatriculeId(mat);
-        const sRef = doc(db, 'students', safeId);
-
-        promises.push(
-          getDoc(sRef).then((snap) => {
-            if (snap.exists()) {
-              // Le compte existe déjà dans Firestore : ne JAMAIS réécraser savedTickets depuis le localStorage !
-              return null;
-            }
-            return setDoc(sRef, {
-              uid: student.uid || mat,
-              matricule: mat,
-              displayName: student.displayName || 'Étudiant UPGC',
-              email: student.email || `${mat.toLowerCase()}@upgc.ci`,
-              role: student.role || 'student',
-              balance: typeof student.balance === 'number' ? student.balance : 0,
-              university: student.university || 'Université Peleforo Gbon Coulibaly (UPGC)',
-              campus: student.campus || 'Campus UPGC Korhogo',
-              phone: student.phone || '',
-              passwordHash: student.passwordHash || 'upgc2026',
-              savedTickets: Array.isArray(student.savedTickets) ? student.savedTickets : [],
-              lastSync: new Date().toISOString()
-            }, { merge: true });
-          }).catch(() => null)
-        );
-      }
-    }
-    await Promise.allSettled(promises);
-  } catch (err) {
-    console.warn('Error syncing local accounts to Firestore:', err);
-  }
+  // Les comptes sont désormais stockés de façon illimitée sur Cloudflare SQLite (ProgramasVault).
+  // Cette fonction est conservée uniquement pour compatibilité ascendante.
+  return;
 }
 
 export interface RecoveryAccountInfo {
@@ -360,6 +330,40 @@ export async function lookupStudentForRecovery(matricule: string): Promise<{
     return { success: false, message: 'Veuillez saisir un numéro de matricule valide (ex: UPGC-2026-XXXX ou 32165498).' };
   }
 
+  // 0. Voie principale serveur Cloudflare SQLite (/api/student/recovery-lookup)
+  let workerUnavailable = false;
+  try {
+    const apiRes = await fetch('/api/student/recovery-lookup', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ matricule: cleanMatricule })
+    });
+    const ct = apiRes.headers.get('content-type') || '';
+    if (ct.includes('application/json')) {
+      const data: any = await apiRes.json().catch(() => null);
+      if (apiRes.ok && data?.success && data?.account) {
+        return { success: true, account: data.account as RecoveryAccountInfo };
+      }
+      if (data && typeof data.success === 'boolean') {
+        return {
+          success: false,
+          message: data.message || `Aucun compte étudiant trouvé pour le matricule "${cleanMatricule}".`
+        };
+      }
+    } else {
+      workerUnavailable = true;
+    }
+  } catch {
+    workerUnavailable = true;
+  }
+
+  if (!workerUnavailable) {
+    return {
+      success: false,
+      message: `Aucun compte étudiant trouvé pour le matricule "${cleanMatricule}".`
+    };
+  }
+
   const safeId = sanitizeMatriculeId(cleanMatricule);
   let studentData: any = null;
 
@@ -369,7 +373,7 @@ export async function lookupStudentForRecovery(matricule: string): Promise<{
     studentData = registry[cleanMatricule];
   }
 
-  // 2. Check Firestore via SDK
+  // 2. Check Firestore via SDK (fallback dev local sans Worker)
   if (!studentData) {
     try {
       const sRef = doc(db, 'students', safeId);
@@ -438,13 +442,6 @@ export async function verifyAndResetStudentPassword(params: {
     return { success: false, message: 'Le mot de passe doit comporter au moins 4 caractères.' };
   }
 
-  const lookup = await lookupStudentForRecovery(cleanMatricule);
-  if (!lookup.success || !lookup.account) {
-    return { success: false, message: lookup.message || 'Compte introuvable.' };
-  }
-
-  const account = lookup.account;
-
   // 1. Vérification du code de sécurité CROU à 6 chiffres
   if (params.expectedSecurityCode) {
     const inputCode = (params.securityCodeInput || '').replace(/\D/g, '');
@@ -454,12 +451,69 @@ export async function verifyAndResetStudentPassword(params: {
     }
   }
 
-  // 2. Vérification d'identité : Téléphone ou Nom complet
+  // 2. Voie principale serveur Cloudflare SQLite (/api/student/recovery-reset)
+  let workerUnavailable = false;
+  try {
+    const apiRes = await fetch('/api/student/recovery-reset', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        matricule: cleanMatricule,
+        phoneInput: params.phoneInput,
+        nameInput: params.nameInput,
+        newPass: cleanNewPass
+      })
+    });
+    const ct = apiRes.headers.get('content-type') || '';
+    if (ct.includes('application/json')) {
+      const data: any = await apiRes.json().catch(() => null);
+      if (apiRes.ok && data?.success && data?.user) {
+        const nextUser: UserProfile = {
+          ...data.user,
+          matricule: String(data.user.matricule || cleanMatricule).toUpperCase(),
+          savedTickets: deduplicateTickets(Array.isArray(data.user.savedTickets) ? data.user.savedTickets : [])
+        };
+        if (data.syncToken) {
+          saveSyncToken(nextUser.matricule || cleanMatricule, String(data.syncToken));
+        }
+        updateStudentInLocalRegistry(nextUser, cleanNewPass);
+        saveLocalUserProfile(nextUser);
+        return {
+          success: true,
+          message: data.message || 'Mot de passe sécurisé et réinitialisé avec succès ! Connexion immédiate...',
+          user: nextUser
+        };
+      }
+      if (data && typeof data.success === 'boolean') {
+        return {
+          success: false,
+          message: data.message || 'Impossible de réinitialiser le mot de passe.'
+        };
+      }
+    } else {
+      workerUnavailable = true;
+    }
+  } catch {
+    workerUnavailable = true;
+  }
+
+  if (!workerUnavailable) {
+    return { success: false, message: 'Réponse serveur invalide lors de la réinitialisation.' };
+  }
+
+  // Fallback dev local sans Worker
+  const lookup = await lookupStudentForRecovery(cleanMatricule);
+  if (!lookup.success || !lookup.account) {
+    return { success: false, message: lookup.message || 'Compte introuvable.' };
+  }
+
+  const account = lookup.account;
+
+  // Vérification d'identité : Téléphone ou Nom complet
   if (account.hasPhone && account.rawPhone) {
     const regDigits = account.rawPhone.replace(/\D/g, '').slice(-8);
     const inDigits = (params.phoneInput || '').replace(/\D/g, '').slice(-8);
     if (!inDigits || inDigits.length < 8 || inDigits !== regDigits) {
-      // Fallback au nom complet si le téléphone a changé
       const cleanInputName = (params.nameInput || '').trim().toLowerCase();
       const cleanAccountName = (account.rawDisplayName || '').trim().toLowerCase();
       const nameMatch = cleanInputName && cleanAccountName && (
@@ -473,7 +527,6 @@ export async function verifyAndResetStudentPassword(params: {
       }
     }
   } else {
-    // Si aucun téléphone n'était pré-enregistré : vérification obligatoire du nom complet enregistré
     const cleanInputName = (params.nameInput || '').trim().toLowerCase();
     const cleanAccountName = (account.rawDisplayName || '').trim().toLowerCase();
     if (!cleanInputName || cleanInputName.length < 2) {
@@ -495,11 +548,9 @@ export async function verifyAndResetStudentPassword(params: {
     }
   }
 
-  // Identité confirmée ! Mise à jour du mot de passe
   const safeId = sanitizeMatriculeId(cleanMatricule);
   const updatedPhone = params.phoneInput?.trim() || account.rawPhone || '';
 
-  // 1. Update Firestore
   try {
     const sRef = doc(db, 'students', safeId);
     await setDoc(sRef, {
@@ -511,7 +562,6 @@ export async function verifyAndResetStudentPassword(params: {
     console.warn('Firestore password reset note:', err);
   }
 
-  // 2. Update Local Registry
   const registry = getLocalStudentsRegistry();
   const existing = registry[cleanMatricule] || {};
   registry[cleanMatricule] = {
@@ -681,7 +731,7 @@ export async function loginStudentWithMatricule(
         } catch {}
         return { success: true, user: studentProfile };
       }
-      if (apiRes.status === 401 || apiRes.status === 403) {
+      if (apiData && typeof apiData.success === 'boolean') {
         return { success: false, error: apiData?.error || 'Identifiants invalides.' };
       }
     }
@@ -1509,6 +1559,7 @@ export async function grantTicketsToMatricule(
   const cleanMat = (matricule || '').trim().toUpperCase();
   const safeId = sanitizeMatriculeId(cleanMat);
 
+  let workerUnavailable = false;
   try {
     const adminHeaders = await buildAdminHeaders();
     if (adminHeaders) {
@@ -1522,25 +1573,44 @@ export async function grantTicketsToMatricule(
           dishName
         })
       });
-      if ((apiRes.headers.get('content-type') || '').includes('application/json')) {
-        const data: any = await apiRes.json();
+      const ct = apiRes.headers.get('content-type') || '';
+      if (ct.includes('application/json')) {
+        const data: any = await apiRes.json().catch(() => null);
         if (apiRes.ok && data?.success) {
+          const issued = Array.isArray(data.generatedTickets)
+            ? data.generatedTickets
+            : Array.isArray(data.tickets)
+            ? data.tickets
+            : [];
           const active = getLocalUserProfile();
-          if (active && active.matricule?.toUpperCase() === cleanMat && Array.isArray(data.savedTickets)) {
-            saveLocalUserProfile({ ...active, savedTickets: deduplicateTickets(data.savedTickets) });
+          if (active && active.matricule?.toUpperCase() === cleanMat) {
+            const nextTickets = Array.isArray(data.savedTickets)
+              ? deduplicateTickets(data.savedTickets)
+              : deduplicateTickets([...issued, ...(active.savedTickets || [])]);
+            saveLocalUserProfile({ ...active, savedTickets: nextTickets });
           }
           return {
             success: true,
             message: data.message || `${quantity} ticket(s) attribué(s) avec succès à ${cleanMat} !`,
-            tickets: Array.isArray(data.tickets) ? data.tickets : []
+            tickets: issued
           };
         }
-        if (apiRes.status !== 404) {
+        if (apiRes.status === 404 && !data) {
+          workerUnavailable = true;
+        } else {
           return { success: false, message: data?.error || "Échec de l'attribution.", tickets: [] };
         }
+      } else {
+        workerUnavailable = true;
       }
     }
-  } catch {}
+  } catch {
+    workerUnavailable = true;
+  }
+
+  if (!workerUnavailable) {
+    return { success: false, message: "Session Administrateur CROU requise pour attribuer des tickets.", tickets: [] };
+  }
 
   // 1. Récupérer l'étudiant (serveur en priorité)
   let student: UserProfile | null = await fetchStudentRest(cleanMat).catch(() => null);
@@ -1623,64 +1693,110 @@ export async function grantTicketsToMatricule(
   };
 }
 
+const inFlightTicketSyncMap = new Map<string, Promise<UserProfile>>();
+const lastTicketSyncAtMap = new Map<string, number>();
+const TICKET_SYNC_COOLDOWN_MS = 45_000;
+
+function isQuotaErrLike(err: any): boolean {
+  if (!err) return false;
+  if (err instanceof FirestoreQuotaError || err?.status === 429) return true;
+  const code = String(err?.code || '').toLowerCase();
+  const msg = String(err?.message || '').toUpperCase();
+  return code === 'resource-exhausted' || msg.includes('RESOURCE_EXHAUSTED') || msg.includes('QUOTA');
+}
+
 /**
  * Synchronisation en arrière-plan des tickets depuis Firestore
- * RÈGLE : Ne réinjecte JAMAIS un ticket qui a été transféré hors du compte ou déjà scanné.
+ * RÈGLE : Ne réinjecte JAMAIS un ticket qui a été transféré hors du compte ou déjà scanné,
+ * et ne vide JAMAIS les tickets locaux en cas d'erreur quota (429 RESOURCE_EXHAUSTED).
  */
-export async function syncStudentTicketsWithFirestore(user: UserProfile): Promise<UserProfile> {
+export async function syncStudentTicketsWithFirestore(
+  user: UserProfile,
+  options?: { force?: boolean }
+): Promise<UserProfile> {
   if (!user.matricule) return user;
   const cleanMatricule = user.matricule.toUpperCase();
-  const unpaddedMatricule = cleanMatricule.replace(/^0+/, '');
-  const zeroPaddedMatricule = '0' + unpaddedMatricule;
-  const safeId = sanitizeMatriculeId(cleanMatricule);
 
-  try {
-    try {
-      await (auth as any).authStateReady?.();
-    } catch {}
+  if (!options?.force) {
+    const existingPromise = inFlightTicketSyncMap.get(cleanMatricule);
+    if (existingPromise) return existingPromise;
 
-    let idToken: string | null = null;
-    if (auth.currentUser && auth.currentUser.emailVerified) {
-      idToken = await auth.currentUser.getIdToken().catch(() => null);
+    const lastAt = lastTicketSyncAtMap.get(cleanMatricule) || 0;
+    if (lastAt && Date.now() - lastAt < TICKET_SYNC_COOLDOWN_MS) {
+      return user;
     }
+  }
 
-    let syncToken = !idToken ? getSavedSyncToken(cleanMatricule) : null;
-    if (!idToken && !syncToken) {
+  const task = (async (): Promise<UserProfile> => {
+    const unpaddedMatricule = cleanMatricule.replace(/^0+/, '');
+    const zeroPaddedMatricule = '0' + unpaddedMatricule;
+    const safeId = sanitizeMatriculeId(cleanMatricule);
+
+    try {
       try {
-        const remMat = (localStorage.getItem('crou_remembered_matricule') || '').trim().toUpperCase();
-        const remPass = (localStorage.getItem('crou_remembered_password') || '').trim();
-        if (remMat && remPass && remMat.replace(/^0+/, '') === unpaddedMatricule) {
-          const mRes = await fetch('/api/student/matricule-login', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ matricule: cleanMatricule, password: remPass })
-          });
-          if (mRes.ok && (mRes.headers.get('content-type') || '').includes('application/json')) {
-            const mData: any = await mRes.json().catch(() => null);
-            if (mData?.success && mData?.syncToken) {
-              syncToken = String(mData.syncToken);
-              saveSyncToken(cleanMatricule, syncToken);
+        await (auth as any).authStateReady?.();
+      } catch {}
+
+      let idToken: string | null = null;
+      if (auth.currentUser && auth.currentUser.emailVerified) {
+        idToken = await auth.currentUser.getIdToken().catch(() => null);
+      }
+
+      let syncToken = !idToken ? getSavedSyncToken(cleanMatricule) : null;
+      if (!idToken && !syncToken) {
+        try {
+          const remMat = (localStorage.getItem('crou_remembered_matricule') || '').trim().toUpperCase();
+          const remPass = (localStorage.getItem('crou_remembered_password') || '').trim();
+          if (remMat && remPass && remMat.replace(/^0+/, '') === unpaddedMatricule) {
+            const mRes = await fetch('/api/student/matricule-login', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ matricule: cleanMatricule, password: remPass })
+            });
+            if (mRes.status === 429) {
+              markFirestoreQuotaExceeded('matricule_login');
+              return user;
+            }
+            if (mRes.ok && (mRes.headers.get('content-type') || '').includes('application/json')) {
+              const mData: any = await mRes.json().catch(() => null);
+              if (mData?.success && mData?.syncToken) {
+                syncToken = String(mData.syncToken);
+                saveSyncToken(cleanMatricule, syncToken);
+              }
             }
           }
-        }
-      } catch {}
-    }
+        } catch {}
+      }
 
-    if (idToken || syncToken) {
-      try {
-        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-        if (idToken) headers['Authorization'] = `Bearer ${idToken}`;
-        const syncRes = await fetch('/api/tickets/sync', {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({
-            matricule: cleanMatricule,
-            ...(syncToken ? { syncToken } : {})
-          })
-        });
-        if (syncRes.ok && (syncRes.headers.get('content-type') || '').includes('application/json')) {
-          const sData: any = await syncRes.json().catch(() => null);
-          if (sData?.success && Array.isArray(sData.savedTickets)) {
+      let workerUnavailable = false;
+      if (idToken || syncToken) {
+        try {
+          const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+          if (idToken) headers['Authorization'] = `Bearer ${idToken}`;
+          const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+          const timer = ctrl ? setTimeout(() => ctrl.abort(), 12_000) : null;
+          let syncRes: Response;
+          try {
+            syncRes = await fetch('/api/tickets/sync', {
+              method: 'POST',
+              headers,
+              body: JSON.stringify({
+                matricule: cleanMatricule,
+                ...(syncToken ? { syncToken } : {})
+              }),
+              ...(ctrl ? { signal: ctrl.signal } : {})
+            });
+          } finally {
+            if (timer) clearTimeout(timer);
+          }
+
+          const ct = syncRes.headers.get('content-type') || '';
+          const sData: any = ct.includes('application/json') ? await syncRes.json().catch(() => null) : null;
+          if (syncRes.status === 429 || sData?.quotaExceeded || isQuotaExceededResponse(syncRes.status, sData?.error || '')) {
+            markFirestoreQuotaExceeded('tickets_sync');
+            return user;
+          }
+          if (syncRes.ok && sData?.success && Array.isArray(sData.savedTickets)) {
             const localUsedMap = new Map<string, string>();
             (user.savedTickets || []).forEach(lt => {
               if (lt.status === 'used') {
@@ -1727,37 +1843,64 @@ export async function syncStudentTicketsWithFirestore(user: UserProfile): Promis
             } catch {}
             return syncedUser;
           }
+          if (ct.includes('application/json') && sData) {
+            return user;
+          }
+          workerUnavailable = true;
+        } catch (apiSyncErr) {
+          console.warn('Worker /api/tickets/sync fallback:', apiSyncErr);
+          workerUnavailable = true;
         }
-      } catch (apiSyncErr) {
-        console.warn('Worker /api/tickets/sync fallback:', apiSyncErr);
       }
-    }
 
-    const restStudent = await fetchStudentRest(cleanMatricule).catch(() => null);
-    let restTickets: MealTicket[] = [];
-    try {
-      restTickets = await fetchStudentTicketsRest(cleanMatricule, auth.currentUser?.uid || (user as any).firebaseUid || user.uid);
-    } catch {}
+      if (!workerUnavailable) {
+        return user;
+      }
 
-    let studentDocExists = Boolean(restStudent);
-    let studentDocData: any = restStudent;
-    let studentDocTickets: MealTicket[] = Array.isArray(restStudent?.savedTickets)
-      ? restStudent!.savedTickets
-      : [];
-
-    const canonicalSafeId = sanitizeMatriculeId(studentDocData?.matricule || cleanMatricule);
-    if (!studentDocData) {
+      let restStudent: UserProfile | null = null;
       try {
-        const sSnap = await getDocFromServer(doc(db, 'students', canonicalSafeId));
-        if (sSnap.exists()) {
-          studentDocExists = true;
-          studentDocData = sSnap.data() as UserProfile;
-          if (Array.isArray(studentDocData.savedTickets)) {
-            studentDocTickets = studentDocData.savedTickets;
+        restStudent = await fetchStudentRest(cleanMatricule);
+      } catch (err: any) {
+        if (isQuotaErrLike(err)) {
+          markFirestoreQuotaExceeded('tickets_sync_rest_student');
+          return user;
+        }
+      }
+
+      let restTickets: MealTicket[] = [];
+      try {
+        restTickets = await fetchStudentTicketsRest(cleanMatricule, auth.currentUser?.uid || (user as any).firebaseUid || user.uid);
+      } catch (err: any) {
+        if (isQuotaErrLike(err)) {
+          markFirestoreQuotaExceeded('tickets_sync_rest_tickets');
+          return user;
+        }
+      }
+
+      let studentDocExists = Boolean(restStudent);
+      let studentDocData: any = restStudent;
+      let studentDocTickets: MealTicket[] = Array.isArray(restStudent?.savedTickets)
+        ? restStudent!.savedTickets
+        : [];
+
+      const canonicalSafeId = sanitizeMatriculeId(studentDocData?.matricule || cleanMatricule);
+      if (!studentDocData) {
+        try {
+          const sSnap = await getDocFromServer(doc(db, 'students', canonicalSafeId));
+          if (sSnap.exists()) {
+            studentDocExists = true;
+            studentDocData = sSnap.data() as UserProfile;
+            if (Array.isArray(studentDocData.savedTickets)) {
+              studentDocTickets = studentDocData.savedTickets;
+            }
+          }
+        } catch (err: any) {
+          if (isQuotaErrLike(err)) {
+            markFirestoreQuotaExceeded('tickets_sync_sdk_student');
+            return user;
           }
         }
-      } catch {}
-    }
+      }
 
     const cloudTransferredOutSet = new Set<string>(
       Array.isArray(studentDocData?.transferredOutSerials)
@@ -1880,17 +2023,29 @@ export async function syncStudentTicketsWithFirestore(user: UserProfile): Promis
       savedTickets: deduped
     };
 
-    saveLocalUserProfile(updatedUser);
-    try {
-      localStorage.setItem(`crou_student_vault_${cleanMatricule}`, JSON.stringify(deduped));
-    } catch {}
+      saveLocalUserProfile(updatedUser);
+      try {
+        localStorage.setItem(`crou_student_vault_${cleanMatricule}`, JSON.stringify(deduped));
+      } catch {}
 
-    return updatedUser;
-  } catch (err) {
-    console.warn('Sync tickets note:', err);
+      return updatedUser;
+    } catch (err) {
+      if (isQuotaErrLike(err)) {
+        markFirestoreQuotaExceeded('tickets_sync_outer');
+      }
+      console.warn('Sync tickets note:', err);
+    }
+
+    return user;
+  })();
+
+  inFlightTicketSyncMap.set(cleanMatricule, task);
+  try {
+    return await task;
+  } finally {
+    inFlightTicketSyncMap.delete(cleanMatricule);
+    lastTicketSyncAtMap.set(cleanMatricule, Date.now());
   }
-
-  return user;
 }
 
 /**
@@ -1951,25 +2106,43 @@ export async function addMealTicket(profile: UserProfile, ticket: MealTicket): P
   return updated;
 }
 
+let inFlightStudentsPromise: Promise<UserProfile[]> | null = null;
+let lastStudentsFetchAt = 0;
+const STUDENTS_FETCH_COOLDOWN_MS = 30_000;
+
 /**
  * Récupérer tous les étudiants enregistrés avec leurs matricules pour l'Administration CROU
  */
-export async function getAllRegisteredStudents(): Promise<UserProfile[]> {
-  const localRegistry = getLocalStudentsRegistry();
-  const studentsMap: Record<string, UserProfile> = { ...localRegistry };
+export async function getAllRegisteredStudents(options?: { force?: boolean }): Promise<UserProfile[]> {
+  if (!options?.force && inFlightStudentsPromise) {
+    return inFlightStudentsPromise;
+  }
+  if (!options?.force && lastStudentsFetchAt && Date.now() - lastStudentsFetchAt < STUDENTS_FETCH_COOLDOWN_MS) {
+    const cached = Object.values(getLocalStudentsRegistry());
+    if (cached.length > 0) return cached;
+  }
 
-  // 1. Voie serveur Admin (/api/admin/students via Service Account Firestore)
-  try {
-    const adminHeaders = await buildAdminHeaders();
-    if (adminHeaders) {
-      const apiRes = await fetch('/api/admin/students', {
-        method: 'GET',
-        headers: adminHeaders,
-        cache: 'no-store'
-      });
-      if (apiRes.ok && (apiRes.headers.get('content-type') || '').includes('application/json')) {
-        const data: any = await apiRes.json();
-        if (data?.success && Array.isArray(data.students)) {
+  const task = (async (): Promise<UserProfile[]> => {
+    const localRegistry = getLocalStudentsRegistry();
+    const studentsMap: Record<string, UserProfile> = { ...localRegistry };
+
+    // 1. Voie serveur Admin (/api/admin/students -> Cloudflare SQLite VAULT)
+    let workerUnavailable = false;
+    try {
+      const adminHeaders = await buildAdminHeaders();
+      if (adminHeaders) {
+        const apiRes = await fetch('/api/admin/students', {
+          method: 'GET',
+          headers: adminHeaders,
+          cache: 'no-store'
+        });
+        const ct = apiRes.headers.get('content-type') || '';
+        const data: any = ct.includes('application/json') ? await apiRes.json().catch(() => null) : null;
+        if (apiRes.status === 429 || data?.quotaExceeded || isQuotaExceededResponse(apiRes.status, data?.error || '')) {
+          markFirestoreQuotaExceeded('admin_students');
+          return Object.values(studentsMap);
+        }
+        if (apiRes.ok && data?.success && Array.isArray(data.students)) {
           const cloudMap: Record<string, UserProfile> = {};
           data.students.forEach((st: UserProfile) => {
             const matKey = (st.matricule || st.uid || '').trim().toUpperCase();
@@ -1980,121 +2153,95 @@ export async function getAllRegisteredStudents(): Promise<UserProfile[]> {
           } catch {}
           return Object.values(cloudMap);
         }
+        if (apiRes.status === 404 || !ct.includes('application/json')) {
+          workerUnavailable = true;
+        } else {
+          return Object.values(studentsMap);
+        }
       }
+    } catch (err) {
+      console.warn('Worker /api/admin/students fallback:', err);
+      workerUnavailable = true;
     }
-  } catch (err) {
-    console.warn('Worker /api/admin/students fallback:', err);
-  }
 
-  if (!auth.currentUser || !auth.currentUser.emailVerified) {
-    return Object.values(studentsMap);
-  }
-
-  try {
-    syncAllLocalAccountsToFirestore().catch(() => {});
-
-    const snap = await getDocs(collection(db, 'students'));
-    snap.forEach(docSnap => {
-      const data = docSnap.data() as UserProfile;
-      const matKey = (data.matricule || docSnap.id || '').trim().toUpperCase();
-      if (matKey) {
-        studentsMap[matKey] = {
-          ...data,
-          matricule: (data.matricule || docSnap.id).toUpperCase()
-        };
-      }
-    });
+    if (!workerUnavailable || !auth.currentUser || !auth.currentUser.emailVerified) {
+      return Object.values(studentsMap);
+    }
 
     try {
-      localStorage.setItem(REGISTRY_STORAGE_KEY, JSON.stringify(studentsMap));
-    } catch {}
-  } catch (err) {
-    console.warn('Firestore getAllStudents note:', err);
-  }
+      const snap = await getDocs(collection(db, 'students'));
+      snap.forEach(docSnap => {
+        const data = docSnap.data() as UserProfile;
+        const matKey = (data.matricule || docSnap.id || '').trim().toUpperCase();
+        if (matKey) {
+          studentsMap[matKey] = {
+            ...data,
+            matricule: (data.matricule || docSnap.id).toUpperCase()
+          };
+        }
+      });
 
-  return Object.values(studentsMap);
+      try {
+        localStorage.setItem(REGISTRY_STORAGE_KEY, JSON.stringify(studentsMap));
+      } catch {}
+    } catch (err) {
+      if (isQuotaErrLike(err)) {
+        markFirestoreQuotaExceeded('admin_students_sdk');
+      }
+      console.warn('Firestore getAllStudents note:', err);
+    }
+
+    return Object.values(studentsMap);
+  })();
+
+  inFlightStudentsPromise = task;
+  try {
+    return await task;
+  } finally {
+    inFlightStudentsPromise = null;
+    lastStudentsFetchAt = Date.now();
+  }
 }
 
 export function subscribeToStudentsRegistry(
   onUpdate: (students: UserProfile[]) => void,
-  onError?: (err: any) => void
+  _onError?: (err: any) => void
 ): () => void {
+  let stopped = false;
   const emitLocalSnapshot = () => {
     const local = getLocalStudentsRegistry();
-    onUpdate(Object.values(local));
+    const list = Object.values(local);
+    if (list.length > 0) {
+      onUpdate(list);
+    }
   };
 
+  emitLocalSnapshot();
   getAllRegisteredStudents()
-    .then(onUpdate)
+    .then((list) => {
+      if (!stopped) onUpdate(list);
+    })
     .catch(() => {
-      emitLocalSnapshot();
+      if (!stopped) emitLocalSnapshot();
     });
 
-  const adminToken = getAdminToken();
-  const pollInterval = adminToken
+  const intervalId = typeof window !== 'undefined'
     ? window.setInterval(() => {
-        getAllRegisteredStudents().then(onUpdate).catch(() => {});
-      }, 10000)
+        if (stopped || (typeof document !== 'undefined' && document.hidden)) return;
+        getAllRegisteredStudents({ force: true })
+          .then((list) => {
+            if (!stopped) onUpdate(list);
+          })
+          .catch(() => {});
+      }, 45_000)
     : null;
 
-  if (!auth.currentUser || !auth.currentUser.emailVerified) {
-    return () => {
-      if (pollInterval) window.clearInterval(pollInterval);
-    };
-  }
-
-  try {
-    syncAllLocalAccountsToFirestore().catch(() => {});
-
-    const studentsCol = collection(db, 'students');
-    const unsubscribe = onSnapshot(
-      studentsCol,
-      (snapshot) => {
-        const studentsMap: Record<string, UserProfile> = {};
-        const local = getLocalStudentsRegistry();
-        Object.values(local).forEach(s => {
-          if (s.matricule) {
-            studentsMap[s.matricule.toUpperCase()] = s;
-          }
-        });
-
-        snapshot.forEach(docSnap => {
-          const data = docSnap.data() as UserProfile;
-          const matKey = (data.matricule || docSnap.id || '').trim().toUpperCase();
-          if (matKey) {
-            studentsMap[matKey] = {
-              ...data,
-              matricule: (data.matricule || docSnap.id).toUpperCase()
-            };
-          }
-        });
-
-        const studentList = Object.values(studentsMap);
-        try {
-          localStorage.setItem(REGISTRY_STORAGE_KEY, JSON.stringify(studentsMap));
-        } catch {}
-
-        onUpdate(studentList);
-      },
-      (error) => {
-        console.warn('Firestore students onSnapshot note:', error);
-        if (onError) onError(error);
-        getAllRegisteredStudents().then(onUpdate);
-      }
-    );
-
-    return () => {
-      if (pollInterval) window.clearInterval(pollInterval);
-      unsubscribe();
-    };
-  } catch (err) {
-    console.warn('Failed to attach students snapshot:', err);
-    if (onError) onError(err);
-    getAllRegisteredStudents().then(onUpdate);
-    return () => {
-      if (pollInterval) window.clearInterval(pollInterval);
-    };
-  }
+  return () => {
+    stopped = true;
+    if (intervalId !== null && typeof window !== 'undefined') {
+      window.clearInterval(intervalId);
+    }
+  };
 }
 
 /**
@@ -2152,7 +2299,8 @@ export async function verifyTurnstileTicket(
 
   const qrMat = cleanMat || (parsedPayload?.mat ? String(parsedPayload.mat).toUpperCase() : '');
 
-  // 0. Voie principale 100% Backend : POST /api/tickets/validate (Service Account Firestore)
+  // 0. Voie principale 100% Backend : POST /api/tickets/validate (Cloudflare SQLite VAULT)
+  let workerUnavailable = false;
   try {
     const adminHeaders = await buildAdminHeaders();
     if (adminHeaders) {
@@ -2164,7 +2312,8 @@ export async function verifyTurnstileTicket(
           matricule: cleanMat || qrMat
         })
       });
-      if ((apiRes.headers.get('content-type') || '').includes('application/json')) {
+      const ct = apiRes.headers.get('content-type') || '';
+      if (ct.includes('application/json')) {
         const data: any = await apiRes.json().catch(() => null);
         if (apiRes.ok && data && data.status) {
           return {
@@ -2177,13 +2326,26 @@ export async function verifyTurnstileTicket(
         if (apiRes.status === 401 || apiRes.status === 403) {
           return {
             status: 'invalid',
-            message: data?.error || 'Session Administrateur requise pour valider ce ticket.'
+            message: data?.error || data?.message || 'Session Administrateur requise pour valider ce ticket.'
           };
         }
+        return {
+          status: 'invalid',
+          message: data?.error || data?.message || 'Impossible de valider ce ticket sur le serveur.'
+        };
       }
+      workerUnavailable = true;
     }
   } catch (apiErr) {
     console.warn('Worker /api/tickets/validate fallback:', apiErr);
+    workerUnavailable = true;
+  }
+
+  if (!workerUnavailable) {
+    return {
+      status: 'invalid',
+      message: 'Session Administrateur requise pour valider ce ticket.'
+    };
   }
 
   // A. Rejet immédiat si déjà vu 'used' dans le cache local ou dans ticket_scans serveur
@@ -2513,9 +2675,28 @@ export function recordFraudLog(log: Omit<FraudAuditLog, 'id' | 'timestamp'>): vo
     logs.unshift(newLog);
     localStorage.setItem(FRAUD_LOGS_STORAGE_KEY, JSON.stringify(logs.slice(0, 80)));
 
-    // Firestore log (SDK + REST pour visibilité multi-appareils immédiate)
-    setDoc(doc(db, 'fraud_logs', newLog.id), newLog).catch(() => {});
-    saveFraudLogRest(newLog).catch(() => {});
+    void (async () => {
+      let workerUnavailable = false;
+      try {
+        const apiRes = await fetch('/api/admin/fraud-logs', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(newLog)
+        });
+        const ct = apiRes.headers.get('content-type') || '';
+        if (apiRes.ok) return;
+        if (apiRes.status === 404 || !ct.includes('application/json')) {
+          workerUnavailable = true;
+        }
+      } catch {
+        workerUnavailable = true;
+      }
+
+      if (workerUnavailable) {
+        setDoc(doc(db, 'fraud_logs', newLog.id), newLog).catch(() => {});
+        saveFraudLogRest(newLog).catch(() => {});
+      }
+    })();
   } catch {
     // Ignore
   }
@@ -2531,22 +2712,39 @@ export function getFraudAuditLogs(): FraudAuditLog[] {
   }
 }
 
-/**
- * Récupérer les alertes de fraude depuis Cloud Firestore (tous appareils)
- */
-export async function fetchFraudAuditLogsFromCloud(): Promise<FraudAuditLog[]> {
-  const logsMap = new Map<string, FraudAuditLog>();
-  getFraudAuditLogs().forEach(l => {
-    if (l && l.id) logsMap.set(l.id, l);
-  });
+let inFlightFraudPromise: Promise<FraudAuditLog[]> | null = null;
+let lastFraudFetchAt = 0;
+const FRAUD_FETCH_COOLDOWN_MS = 30_000;
 
-  try {
-    const adminHeaders = await buildAdminHeaders();
-    if (adminHeaders) {
-      const apiRes = await fetch('/api/admin/fraud-logs', { headers: adminHeaders, cache: 'no-store' });
-      if (apiRes.ok && (apiRes.headers.get('content-type') || '').includes('application/json')) {
-        const data: any = await apiRes.json();
-        if (data?.success && Array.isArray(data.logs)) {
+/**
+ * Récupérer les alertes de fraude depuis Cloudflare SQLite (tous appareils)
+ */
+export async function fetchFraudAuditLogsFromCloud(options?: { force?: boolean }): Promise<FraudAuditLog[]> {
+  if (!options?.force && inFlightFraudPromise) {
+    return inFlightFraudPromise;
+  }
+  if (!options?.force && lastFraudFetchAt && Date.now() - lastFraudFetchAt < FRAUD_FETCH_COOLDOWN_MS) {
+    return getFraudAuditLogs();
+  }
+
+  const task = (async (): Promise<FraudAuditLog[]> => {
+    const logsMap = new Map<string, FraudAuditLog>();
+    getFraudAuditLogs().forEach(l => {
+      if (l && l.id) logsMap.set(l.id, l);
+    });
+
+    let workerUnavailable = false;
+    try {
+      const adminHeaders = await buildAdminHeaders();
+      if (adminHeaders) {
+        const apiRes = await fetch('/api/admin/fraud-logs', { headers: adminHeaders, cache: 'no-store' });
+        const ct = apiRes.headers.get('content-type') || '';
+        const data: any = ct.includes('application/json') ? await apiRes.json().catch(() => null) : null;
+        if (apiRes.status === 429 || data?.quotaExceeded || isQuotaExceededResponse(apiRes.status, data?.error || '')) {
+          markFirestoreQuotaExceeded('fraud_logs');
+          return Array.from(logsMap.values()).slice(0, 100);
+        }
+        if (apiRes.ok && data?.success && Array.isArray(data.logs)) {
           data.logs.forEach((l: FraudAuditLog) => {
             if (l && l.id) logsMap.set(l.id, l);
           });
@@ -2556,73 +2754,93 @@ export async function fetchFraudAuditLogsFromCloud(): Promise<FraudAuditLog[]> {
           } catch {}
           return list;
         }
+        if (apiRes.status === 404 || !ct.includes('application/json')) {
+          workerUnavailable = true;
+        } else {
+          return Array.from(logsMap.values()).slice(0, 100);
+        }
       }
+    } catch {
+      workerUnavailable = true;
     }
-  } catch {}
 
-  try {
-    const [restLogs, sdkSnap] = await Promise.all([
-      fetchFraudLogsRest().catch(() => []),
-      getDocs(collection(db, 'fraud_logs')).catch(() => null)
-    ]);
+    if (!workerUnavailable) {
+      return Array.from(logsMap.values()).slice(0, 100);
+    }
 
-    restLogs.forEach((l: FraudAuditLog) => {
-      if (l && l.id) logsMap.set(l.id, l);
-    });
+    try {
+      const restLogs = await fetchFraudLogsRest().catch((err) => {
+        if (isQuotaErrLike(err)) {
+          markFirestoreQuotaExceeded('fraud_logs_rest');
+          throw err;
+        }
+        return [] as FraudAuditLog[];
+      });
 
-    if (sdkSnap) {
-      sdkSnap.forEach(d => {
-        const l = d.data() as FraudAuditLog;
+      restLogs.forEach((l: FraudAuditLog) => {
         if (l && l.id) logsMap.set(l.id, l);
       });
-    }
-  } catch {}
 
-  const list = Array.from(logsMap.values()).slice(0, 100);
+      if (auth.currentUser && auth.currentUser.emailVerified && restLogs.length === 0) {
+        const sdkSnap = await getDocs(collection(db, 'fraud_logs')).catch((err) => {
+          if (isQuotaErrLike(err)) markFirestoreQuotaExceeded('fraud_logs_sdk');
+          return null;
+        });
+        if (sdkSnap) {
+          sdkSnap.forEach(d => {
+            const l = d.data() as FraudAuditLog;
+            if (l && l.id) logsMap.set(l.id, l);
+          });
+        }
+      }
+    } catch {}
+
+    const list = Array.from(logsMap.values()).slice(0, 100);
+    try {
+      localStorage.setItem(FRAUD_LOGS_STORAGE_KEY, JSON.stringify(list));
+    } catch {}
+    return list;
+  })();
+
+  inFlightFraudPromise = task;
   try {
-    localStorage.setItem(FRAUD_LOGS_STORAGE_KEY, JSON.stringify(list));
-  } catch {}
-  return list;
+    return await task;
+  } finally {
+    inFlightFraudPromise = null;
+    lastFraudFetchAt = Date.now();
+  }
 }
 
 /**
- * Abonnement temps réel aux alertes de fraude sur tous les appareils Admin
+ * Abonnement aux alertes de fraude via Cloudflare SQLite (sans onSnapshot Firestore 429)
  */
 export function subscribeToFraudAuditLogs(onUpdate: (logs: FraudAuditLog[]) => void): () => void {
-  fetchFraudAuditLogsFromCloud().then(onUpdate).catch(() => {});
-  const adminPoll = getAdminToken()
+  let stopped = false;
+  const localInitial = getFraudAuditLogs();
+  if (localInitial.length > 0) {
+    onUpdate(localInitial);
+  }
+  fetchFraudAuditLogsFromCloud().then((list) => {
+    if (!stopped) onUpdate(list);
+  }).catch(() => {});
+
+  const intervalId = typeof window !== 'undefined'
     ? window.setInterval(() => {
-        fetchFraudAuditLogsFromCloud().then(onUpdate).catch(() => {});
-      }, 10000)
+        if (stopped || (typeof document !== 'undefined' && document.hidden)) return;
+        fetchFraudAuditLogsFromCloud({ force: true })
+          .then((list) => {
+            if (!stopped) onUpdate(list);
+          })
+          .catch(() => {});
+      }, 60_000)
     : null;
 
-  try {
-    const unsub = onSnapshot(collection(db, 'fraud_logs'), (snap) => {
-      const logsMap = new Map<string, FraudAuditLog>();
-      getFraudAuditLogs().forEach(l => {
-        if (l && l.id) logsMap.set(l.id, l);
-      });
-      snap.forEach(d => {
-        const l = d.data() as FraudAuditLog;
-        if (l && l.id) logsMap.set(l.id, l);
-      });
-      const list = Array.from(logsMap.values()).slice(0, 100);
-      try {
-        localStorage.setItem(FRAUD_LOGS_STORAGE_KEY, JSON.stringify(list));
-      } catch {}
-      onUpdate(list);
-    }, () => {
-      fetchFraudAuditLogsFromCloud().then(onUpdate).catch(() => {});
-    });
-    return () => {
-      if (adminPoll) window.clearInterval(adminPoll);
-      unsub();
-    };
-  } catch {
-    return () => {
-      if (adminPoll) window.clearInterval(adminPoll);
-    };
-  }
+  return () => {
+    stopped = true;
+    if (intervalId !== null && typeof window !== 'undefined') {
+      window.clearInterval(intervalId);
+    }
+  };
 }
 
 export async function logoutUser(): Promise<void> {
@@ -2691,6 +2909,48 @@ export function verifyAdminPassword(password: string): boolean {
 /**
  * Enregistrer le code PIN (sel + empreinte PBKDF2) directement sur le compte Firestore de l'étudiant
  */
+async function sendPinActionToServer(
+  matricule: string,
+  payload: Record<string, any>
+): Promise<{ handled: boolean; ok: boolean }> {
+  let idToken: string | null = null;
+  try {
+    await (auth as any).authStateReady?.();
+  } catch {}
+  try {
+    if (auth.currentUser) {
+      idToken = await auth.currentUser.getIdToken().catch(() => null);
+    }
+  } catch {}
+  const syncTok = getSavedSyncToken(matricule);
+  if (!idToken && !syncTok) {
+    return { handled: true, ok: false };
+  }
+  try {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (idToken) headers['Authorization'] = `Bearer ${idToken}`;
+    const apiRes = await fetch('/api/student/pin', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        matricule,
+        ...(syncTok ? { syncToken: syncTok } : {}),
+        ...payload
+      })
+    });
+    const ct = apiRes.headers.get('content-type') || '';
+    if (apiRes.status === 404 && !ct.includes('application/json')) {
+      return { handled: false, ok: false };
+    }
+    if (!ct.includes('application/json')) {
+      return { handled: false, ok: false };
+    }
+    return { handled: true, ok: apiRes.ok };
+  } catch {
+    return { handled: false, ok: false };
+  }
+}
+
 export async function saveStudentPinToAccount(
   matricule: string,
   pinSalt: string,
@@ -2722,7 +2982,15 @@ export async function saveStudentPinToAccount(
     }
   } catch {}
 
-  // 2. Cloud Firestore (REST + SDK)
+  // 2. Voie principale Cloudflare SQLite (/api/student/pin)
+  const serverRes = await sendPinActionToServer(cleanMat, {
+    action: 'save_pin',
+    pinSalt,
+    pinHash
+  });
+  if (serverRes.handled) return;
+
+  // 3. Fallback dev local sans Worker
   patchStudentFieldsRest(cleanMat, { pinSalt, pinHash, pinFails: 0 }).catch(() => {});
   try {
     await setDoc(doc(db, 'students', safeId), {
@@ -2736,7 +3004,7 @@ export async function saveStudentPinToAccount(
 }
 
 /**
- * Mettre à jour le compteur d'erreurs PIN sur le compte Firestore (anti-reset par rechargement / changement d'appareil)
+ * Mettre à jour le compteur d'erreurs PIN sur le serveur (anti-reset par rechargement / changement d'appareil)
  */
 export async function updateStudentPinFails(matricule: string, pinFails: number): Promise<void> {
   const cleanMat = (matricule || '').trim().toUpperCase();
@@ -2760,6 +3028,12 @@ export async function updateStudentPinFails(matricule: string, pinFails: number)
     }
   } catch {}
 
+  const serverRes = await sendPinActionToServer(cleanMat, {
+    action: 'update_fails',
+    pinFails
+  });
+  if (serverRes.handled) return;
+
   patchStudentFieldsRest(cleanMat, { pinFails }).catch(() => {});
   try {
     await setDoc(doc(db, 'students', safeId), { pinFails }, { merge: true });
@@ -2768,7 +3042,7 @@ export async function updateStudentPinFails(matricule: string, pinFails: number)
 
 /**
  * Verrouiller définitivement le compte d'un étudiant suite à 5 tentatives de code PIN erronées.
- * EFFACE les identifiants mémorisés sur l'appareil tout en conservant le PIN et le blocage dans le cloud.
+ * EFFACE les identifiants mémorisés sur l'appareil tout en conservant le PIN et le blocage sur le serveur.
  * Seul l'administrateur CROU peut débloquer ce compte.
  */
 export async function blockStudentAccount(
@@ -2780,6 +3054,18 @@ export async function blockStudentAccount(
 
   const safeId = sanitizeMatriculeId(cleanMat);
   const now = new Date().toISOString();
+
+  // Récupérer les jetons AVANT de nettoyer localStorage
+  let preIdToken: string | null = null;
+  try {
+    await (auth as any).authStateReady?.();
+  } catch {}
+  try {
+    if (auth.currentUser) {
+      preIdToken = await auth.currentUser.getIdToken().catch(() => null);
+    }
+  } catch {}
+  const preSyncToken = getSavedSyncToken(cleanMat);
 
   // 1. Mettre à jour le profil dans le registre local
   const registry = getLocalStudentsRegistry();
@@ -2814,26 +3100,52 @@ export async function blockStudentAccount(
     }
   } catch {}
 
-  // 3. Persister le blocage dans Firestore (PATCH strict sans écraser les tickets/solde/PIN!)
-  try {
-    await patchStudentFieldsRest(cleanMat, {
-      isBlocked: true,
-      blockedReason: reason,
-      blockedAt: now,
-      pinFails: 5
-    });
-  } catch {}
+  // 3. Persister le blocage via /api/student/pin (Cloudflare SQLite)
+  let workerHandled = false;
+  if (preIdToken || preSyncToken) {
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (preIdToken) headers['Authorization'] = `Bearer ${preIdToken}`;
+      const apiRes = await fetch('/api/student/pin', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          action: 'block',
+          matricule: cleanMat,
+          reason,
+          ...(preSyncToken ? { syncToken: preSyncToken } : {})
+        })
+      });
+      const ct = apiRes.headers.get('content-type') || '';
+      if (ct.includes('application/json')) {
+        workerHandled = true;
+      }
+    } catch {}
+  } else {
+    workerHandled = true;
+  }
 
-  try {
-    const sRef = doc(db, 'students', safeId);
-    await setDoc(sRef, {
-      isBlocked: true,
-      blockedReason: reason,
-      blockedAt: now,
-      pinFails: 5
-    }, { merge: true });
-  } catch (err) {
-    console.warn('blockStudentAccount Firestore SDK note:', err);
+  if (!workerHandled) {
+    try {
+      await patchStudentFieldsRest(cleanMat, {
+        isBlocked: true,
+        blockedReason: reason,
+        blockedAt: now,
+        pinFails: 5
+      });
+    } catch {}
+
+    try {
+      const sRef = doc(db, 'students', safeId);
+      await setDoc(sRef, {
+        isBlocked: true,
+        blockedReason: reason,
+        blockedAt: now,
+        pinFails: 5
+      }, { merge: true });
+    } catch (err) {
+      console.warn('blockStudentAccount Firestore SDK note:', err);
+    }
   }
 
   // 4. Enregistrer un rapport d'alerte critique dans les logs de fraude (visible par Admin sur tous appareils)
@@ -2998,6 +3310,57 @@ export async function resetStudentPinByAdmin(matricule: string): Promise<{ succe
  * Recherche un étudiant par son numéro de matricule (via l'annuaire non-PII student_directory)
  * pour prévisualiser le destinataire sans exposer ses données personnelles (email, solde, téléphone).
  */
+function formatNetworkUpdateError(err: any): string {
+  const raw = String(err?.message || err || '').trim();
+  const low = raw.toLowerCase();
+  if (
+    err?.name === 'AbortError' ||
+    low.includes('load failed') ||
+    low.includes('failed to fetch') ||
+    low.includes('networkerror') ||
+    low.includes('network request failed') ||
+    low.includes('the internet connection appears to be offline')
+  ) {
+    return 'Connexion réseau instable (3G/Safari). Vérifiez votre connexion internet et réessayez.';
+  }
+  if (isQuotaErrLike(err) || raw.includes('429')) {
+    return 'Serveur temporairement saturé (quota Firebase 429). Réessayez dans quelques instants.';
+  }
+  return raw || 'Erreur réseau lors de la mise à jour.';
+}
+
+async function fetchProfileUpdateWithRetry(
+  headers: Record<string, string>,
+  payload: Record<string, any>
+): Promise<{ res: Response | null; networkError: any }> {
+  let lastErr: any = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), 12_000) : null;
+    try {
+      const res = await fetch('/api/student/update-profile', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload),
+        ...(ctrl ? { signal: ctrl.signal } : {})
+      });
+      if (timer) clearTimeout(timer);
+      if (res.status >= 500 && attempt === 0) {
+        await new Promise((r) => setTimeout(r, 500));
+        continue;
+      }
+      return { res, networkError: null };
+    } catch (err) {
+      if (timer) clearTimeout(timer);
+      lastErr = err;
+      if (attempt === 0) {
+        await new Promise((r) => setTimeout(r, 500));
+      }
+    }
+  }
+  return { res: null, networkError: lastErr };
+}
+
 export async function updateStudentCoordinatesOnServer(params: {
   displayName?: string;
   matricule?: string;
@@ -3016,38 +3379,171 @@ export async function updateStudentCoordinatesOnServer(params: {
     }
     const oldMat = (params.currentProfile.matricule || '').trim().toUpperCase();
     const syncTok = getSavedSyncToken(oldMat);
-    const res = await fetch('/api/student/update-profile', {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        displayName: params.displayName,
-        matricule: params.matricule,
-        phone: params.phone,
-        campus: params.campus,
-        ...(syncTok ? { syncToken: syncTok } : {})
-      })
-    });
-    const ct = res.headers.get('content-type') || '';
-    if (!ct.includes('application/json')) {
-      return { success: false, error: 'Serveur de mise à jour indisponible.' };
-    }
-    const data: any = await res.json();
-    if (!res.ok || !data?.success || !data?.user) {
-      return { success: false, error: data?.error || 'Impossible de mettre à jour vos coordonnées.' };
-    }
-    const updated: UserProfile = {
-      ...params.currentProfile,
-      ...data.user,
-      savedTickets: deduplicateTickets(data.user.savedTickets || params.currentProfile.savedTickets || [])
+    const payload = {
+      displayName: params.displayName,
+      matricule: params.matricule,
+      phone: params.phone,
+      campus: params.campus,
+      ...(syncTok ? { syncToken: syncTok } : {})
     };
-    saveLocalUserProfile(updated);
-    updateStudentInLocalRegistry(updated);
-    if (updated.matricule && syncTok) {
-      saveSyncToken(updated.matricule, syncTok);
+
+    const { res, networkError } = await fetchProfileUpdateWithRetry(headers, payload);
+
+    if (res) {
+      const ct = res.headers.get('content-type') || '';
+      if (res.status === 429) {
+        markFirestoreQuotaExceeded('update_profile');
+        return {
+          success: false,
+          error: 'Quota Firebase temporairement atteint (429). Vos données sont en sécurité — réessayez plus tard.'
+        };
+      }
+      if (ct.includes('application/json')) {
+        const data: any = await res.json().catch(() => null);
+        if (data?.quotaExceeded) {
+          markFirestoreQuotaExceeded('update_profile');
+          return {
+            success: false,
+            error: data?.error || 'Quota Firebase temporairement atteint (429). Réessayez plus tard.'
+          };
+        }
+        if (res.ok && data?.success && data?.user) {
+          const updated: UserProfile = {
+            ...params.currentProfile,
+            ...data.user,
+            savedTickets: deduplicateTickets(data.user.savedTickets || params.currentProfile.savedTickets || [])
+          };
+          saveLocalUserProfile(updated);
+          updateStudentInLocalRegistry(updated);
+          if (updated.matricule && syncTok) {
+            saveSyncToken(updated.matricule, syncTok);
+          }
+          return { success: true, user: updated };
+        }
+        if (res.status < 500) {
+          return { success: false, error: data?.error || 'Impossible de mettre à jour vos coordonnées.' };
+        }
+      }
     }
-    return { success: true, user: updated };
+
+    // Secours direct Firestore Client si la requête Worker a échoué (réseau 3G Safari / prévisualisation)
+    if (auth.currentUser && auth.currentUser.emailVerified) {
+      try {
+        const fbUid = auth.currentUser.uid;
+        const cleanMat = (params.matricule || params.currentProfile.matricule || '').trim().toUpperCase();
+        const cleanName = (params.displayName || params.currentProfile.displayName || '').trim() || cleanMat;
+        const cleanPhone = params.phone !== undefined ? params.phone.trim() : (params.currentProfile.phone || '');
+        const cleanCampus = (params.campus !== undefined ? params.campus : (params.currentProfile.campus || 'Campus UPGC Korhogo')).trim();
+
+        const qSnap = await getDocs(query(collection(db, 'students'), where('firebaseUid', '==', fbUid), limit(1)));
+        const nowIso = new Date().toISOString();
+
+        if (!qSnap.empty) {
+          const existingDoc = qSnap.docs[0];
+          const existingData = existingDoc.data() as UserProfile;
+          const finalMat = cleanMat || existingData.matricule || oldMat;
+          await setDoc(
+            existingDoc.ref,
+            {
+              matricule: finalMat,
+              displayName: cleanName,
+              phone: cleanPhone,
+              campus: cleanCampus,
+              university: 'UPGC Korhogo',
+              lastSync: nowIso
+            },
+            { merge: true }
+          );
+
+          if (finalMat) {
+            const dirId = sanitizeMatriculeId(finalMat);
+            await setDoc(
+              doc(db, 'student_directory', dirId),
+              {
+                matricule: finalMat,
+                displayName: cleanName,
+                campus: cleanCampus,
+                firebaseUid: fbUid,
+                updatedAt: nowIso
+              },
+              { merge: true }
+            ).catch(() => {});
+          }
+
+          const updated: UserProfile = {
+            ...params.currentProfile,
+            ...existingData,
+            matricule: finalMat,
+            displayName: cleanName,
+            phone: cleanPhone,
+            campus: cleanCampus,
+            university: 'UPGC Korhogo',
+            savedTickets: deduplicateTickets(existingData.savedTickets || params.currentProfile.savedTickets || [])
+          };
+          saveLocalUserProfile(updated);
+          updateStudentInLocalRegistry(updated);
+          if (updated.matricule && syncTok) {
+            saveSyncToken(updated.matricule, syncTok);
+          }
+          return { success: true, user: updated };
+        }
+
+        if (cleanMat) {
+          const safeId = sanitizeMatriculeId(cleanMat);
+          const newDocPayload: UserProfile & { firebaseUid: string; lastSync: string } = {
+            uid: params.currentProfile.uid || fbUid,
+            firebaseUid: fbUid,
+            matricule: cleanMat,
+            displayName: cleanName,
+            email: auth.currentUser.email || params.currentProfile.email || '',
+            role: 'student',
+            balance: 0,
+            phone: cleanPhone,
+            campus: cleanCampus,
+            university: 'UPGC Korhogo',
+            savedTickets: [],
+            lastSync: nowIso
+          };
+          await setDoc(doc(db, 'students', safeId), newDocPayload, { merge: true });
+          await setDoc(
+            doc(db, 'student_directory', safeId),
+            {
+              matricule: cleanMat,
+              displayName: cleanName,
+              campus: cleanCampus,
+              firebaseUid: fbUid,
+              updatedAt: nowIso
+            },
+            { merge: true }
+          ).catch(() => {});
+
+          const updated: UserProfile = {
+            ...params.currentProfile,
+            ...newDocPayload,
+            savedTickets: deduplicateTickets(params.currentProfile.savedTickets || [])
+          };
+          saveLocalUserProfile(updated);
+          updateStudentInLocalRegistry(updated);
+          return { success: true, user: updated };
+        }
+      } catch (fbErr: any) {
+        if (isQuotaErrLike(fbErr)) {
+          markFirestoreQuotaExceeded('update_profile_sdk');
+          return {
+            success: false,
+            error: 'Quota Firebase temporairement atteint (429). Réessayez plus tard.'
+          };
+        }
+        return { success: false, error: formatNetworkUpdateError(fbErr) };
+      }
+    }
+
+    if (networkError) {
+      return { success: false, error: formatNetworkUpdateError(networkError) };
+    }
+    return { success: false, error: 'Serveur de mise à jour temporairement indisponible. Réessayez.' };
   } catch (err: any) {
-    return { success: false, error: err?.message || 'Erreur réseau lors de la mise à jour.' };
+    return { success: false, error: formatNetworkUpdateError(err) };
   }
 }
 
@@ -3055,14 +3551,16 @@ export async function lookupStudentByMatricule(matricule: string): Promise<UserP
   const clean = (matricule || '').trim().toUpperCase();
   if (!clean || clean.length < 3) return null;
 
-  // 0. Voie principale 100% Backend : POST /api/student/lookup (Service Account Firestore)
+  // 0. Voie principale 100% Backend : POST /api/student/lookup (Cloudflare SQLite VAULT)
+  let workerUnavailable = false;
   try {
     const apiRes = await fetch('/api/student/lookup', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ matricule: clean })
     });
-    if (apiRes.ok && (apiRes.headers.get('content-type') || '').includes('application/json')) {
+    const ct = apiRes.headers.get('content-type') || '';
+    if (apiRes.ok && ct.includes('application/json')) {
       const data: any = await apiRes.json();
       const stu = data?.student || (data?.found ? data : null);
       if (data?.found && stu && (stu.matricule || stu.displayName)) {
@@ -3080,8 +3578,16 @@ export async function lookupStudentByMatricule(matricule: string): Promise<UserP
       if (data?.found === false) {
         return null;
       }
+    } else if (apiRes.status === 404 || !ct.includes('application/json')) {
+      workerUnavailable = true;
+    } else {
+      return null;
     }
-  } catch {}
+  } catch {
+    workerUnavailable = true;
+  }
+
+  if (!workerUnavailable) return null;
 
   // 1. Requête annuaire non-PII (autorisée pour tous les utilisateurs authentifiés)
   try {
@@ -3668,194 +4174,50 @@ export function subscribeToStudentProfile(
 ): () => void {
   if (!matricule) return () => {};
   const cleanMat = matricule.trim().toUpperCase();
-  const safeId = sanitizeMatriculeId(cleanMat);
-  const normMat = (m?: string) => (m || '').trim().replace(/^0+/, '').toUpperCase();
-  const cleanMatNorm = normMat(cleanMat);
-
   let cancelled = false;
-  let unsubSnapshot: (() => void) | null = null;
 
-  (async () => {
+  const runWorkerSync = async () => {
+    if (cancelled || (typeof document !== 'undefined' && document.hidden)) return;
+    const current = getLocalUserProfile();
+    if (!current || !current.matricule || current.matricule.toUpperCase() !== cleanMat) return;
     try {
-      await (auth as any).authStateReady?.();
-    } catch {}
-
-    if (cancelled || !auth.currentUser || !auth.currentUser.emailVerified) {
-      return;
-    }
-
-    let targetDocId = safeId;
-    try {
-      const directSnap = await getDoc(doc(db, 'students', safeId));
-      if (!directSnap.exists()) {
-        const uidMatches = await getDocs(
-          query(collection(db, 'students'), where('firebaseUid', '==', auth.currentUser.uid), limit(1))
-        );
-        if (!uidMatches.empty) {
-          targetDocId = uidMatches.docs[0].id;
-        }
+      const synced = await syncStudentTicketsWithFirestore(current, { force: true });
+      if (cancelled || !synced) return;
+      if (
+        JSON.stringify(synced.savedTickets) !== JSON.stringify(current.savedTickets) ||
+        synced.isBlocked !== current.isBlocked ||
+        synced.pinHash !== current.pinHash ||
+        synced.pinFails !== current.pinFails
+      ) {
+        onUpdate(synced);
       }
     } catch {}
+  };
 
-    if (cancelled) return;
-
-    try {
-      unsubSnapshot = onSnapshot(doc(db, 'students', targetDocId), (snapshot) => {
-        if (!snapshot.exists()) return;
-        const cloudData = snapshot.data() as any;
-        const currentLocal = getLocalUserProfile();
-        const localTickets = currentLocal?.savedTickets || [];
-        const hasCloudTicketsArray = Array.isArray(cloudData.savedTickets);
-        const cloudTickets: MealTicket[] = hasCloudTicketsArray ? cloudData.savedTickets : localTickets;
-        const cloudTransferredOutSet = new Set<string>(
-          Array.isArray(cloudData.transferredOutSerials)
-            ? cloudData.transferredOutSerials.map((s: any) => String(s).toUpperCase())
-            : []
-        );
-
-        const localUsedMap = new Map<string, string>();
-        localTickets.forEach(lt => {
-          if (lt.status === 'used') {
-            if (lt.ticketNumber) localUsedMap.set(lt.ticketNumber, lt.usedTime || 'Scanné');
-            if (lt.id) localUsedMap.set(lt.id, lt.usedTime || 'Scanné');
-          }
-        });
-
-        // Préserver aussi les tickets déjà reçus via tickets/ ou /api/tickets/sync
-        // s'ils ne sont pas marqués transférés hors du compte.
-        const preservedLocalReceived = localTickets.filter(lt => {
-          if (!lt || !lt.transferredTo) return false;
-          if (normMat(lt.transferredTo) !== cleanMatNorm) return false;
-          if (isTicketTransferredOutFor(lt, cleanMat)) return false;
-          const serial = (lt.ticketNumber || '').trim().toUpperCase();
-          if (serial && cloudTransferredOutSet.has(serial)) {
-            const lastOutAt = cloudData.lastTransferAt ? Date.parse(cloudData.lastTransferAt) : 0;
-            const txAt = lt.transferredAt ? Date.parse(lt.transferredAt) : 0;
-            if (!lastOutAt || txAt <= lastOutAt) return false;
-          }
-          return true;
-        });
-
-        const filteredCloud = [...cloudTickets, ...preservedLocalReceived]
-          .filter(t => {
-            if (!t) return false;
-            if (isTicketTransferredOutFor(t, cleanMat)) return false;
-            const tSerial = (t.ticketNumber || '').trim().toUpperCase();
-            if (
-              tSerial &&
-              cloudTransferredOutSet.has(tSerial) &&
-              normMat(t.transferredTo) !== cleanMatNorm
-            ) {
-              return false;
-            }
-            if (t.studentMatricule && normMat(t.studentMatricule) !== cleanMatNorm) return false;
-            if (
-              t.transferredTo &&
-              normMat(t.transferredTo) !== cleanMatNorm &&
-              normMat(t.studentMatricule) !== cleanMatNorm
-            ) {
-              return false;
-            }
-            return true;
-          })
-          .map(t => {
-            const usedTime = (t.ticketNumber && localUsedMap.get(t.ticketNumber)) || (t.id && localUsedMap.get(t.id));
-            if (usedTime && t.status !== 'used') {
-              return { ...t, status: 'used' as const, usedTime };
-            }
-            return t;
-          });
-
-        if (snapshot.metadata?.fromCache && filteredCloud.length < localTickets.length) {
-          const allMissingWereTransferred = localTickets.every(lt => {
-            const presentInCloud = filteredCloud.some(ct => ct.ticketNumber === lt.ticketNumber || ct.id === lt.id);
-            if (presentInCloud) return true;
-            const serial = (lt.ticketNumber || '').trim().toUpperCase();
-            return isTicketTransferredOutFor(lt, cleanMat) || (serial && cloudTransferredOutSet.has(serial));
-          });
-          if (!allMissingWereTransferred) {
-            return;
-          }
-        }
-
-        const mergedList = deduplicateTickets(filteredCloud);
-        const adminResetPin = 'pinHash' in cloudData && !cloudData.pinHash;
-
-        try {
-          if (cloudData.pinSalt && cloudData.pinHash) {
-            localStorage.setItem(`programas_pin_${safeId}`, JSON.stringify({ salt: cloudData.pinSalt, hash: cloudData.pinHash }));
-          } else if (adminResetPin) {
-            localStorage.removeItem(`programas_pin_${safeId}`);
-          }
-          if (typeof cloudData.pinFails === 'number') {
-            if (cloudData.pinFails > 0) {
-              localStorage.setItem(`programas_pin_fails_${safeId}`, String(cloudData.pinFails));
-            } else {
-              localStorage.removeItem(`programas_pin_fails_${safeId}`);
-            }
-          }
-        } catch {}
-
-        const mergedUser: UserProfile = {
-          ...(currentLocal || {}),
-          ...cloudData,
-          pinSalt: cloudData.pinSalt || (adminResetPin ? undefined : currentLocal?.pinSalt),
-          pinHash: cloudData.pinHash || (adminResetPin ? undefined : currentLocal?.pinHash),
-          matricule: cloudData.matricule || cleanMat,
-          savedTickets: mergedList
-        };
-        saveLocalUserProfile(mergedUser);
-        onUpdate(mergedUser);
-      }, (err) => {
-        console.warn('Real-time student profile snapshot note:', err);
-      });
-    } catch (err) {
-      console.warn('subscribeToStudentProfile error:', err);
-    }
-  })();
+  // Polling léger et sans quota Firestore (SQLite VAULT : 5M lectures/jour)
+  const intervalId = typeof window !== 'undefined'
+    ? window.setInterval(() => {
+        void runWorkerSync();
+      }, 90_000)
+    : null;
 
   return () => {
     cancelled = true;
-    if (unsubSnapshot) unsubSnapshot();
+    if (intervalId !== null && typeof window !== 'undefined') {
+      window.clearInterval(intervalId);
+    }
   };
 }
 
 /**
- * Écoute en temps réel des tickets reçus / détenus dans la collection tickets par firebaseUid
- * (Pillar 8 : respecte allow list: resource.data.firebaseUid == request.auth.uid).
- */
-/**
- * Écoute en temps réel des tickets reçus / détenus dans la collection `tickets` par `firebaseUid`
- * (Pillar 8 : respecte allow list: resource.data.firebaseUid == request.auth.uid).
+ * Écoute des tickets reçus / détenus gérée via /api/tickets/sync (Cloudflare SQLite VAULT, zéro listener Firestore 429).
  */
 export function subscribeToStudentTickets(
-  firebaseUid: string,
-  matricule: string,
-  onTicketsUpdate: (tickets: MealTicket[]) => void
+  _firebaseUid: string,
+  _matricule: string,
+  _onTicketsUpdate: (tickets: MealTicket[]) => void
 ): () => void {
-  if (!firebaseUid || !matricule) return () => {};
-  const cleanMat = matricule.trim().toUpperCase();
-  try {
-    const q = query(collection(db, 'tickets'), where('firebaseUid', '==', firebaseUid));
-    return onSnapshot(
-      q,
-      (snap) => {
-        const list: MealTicket[] = [];
-        snap.forEach(d => {
-          const t = d.data() as MealTicket;
-          if (t && (t.ticketNumber || t.id) && !isTicketTransferredOutFor(t, cleanMat)) {
-            list.push(t);
-          }
-        });
-        onTicketsUpdate(deduplicateTickets(list));
-      },
-      (err) => {
-        console.warn('subscribeToStudentTickets note:', err);
-      }
-    );
-  } catch {
-    return () => {};
-  }
+  return () => {};
 }
 
 /**
@@ -3890,6 +4252,63 @@ export async function hydrateOrCreateProfileForFirebaseUser(
     localUnlinkedMat ||
     ''
   ).trim().toUpperCase();
+
+  const resolvedProviderId = overrideMeta?.authProvider ||
+    (fbUser.providerData?.[0]?.providerId === 'google.com' ? 'firebase_google' : 'firebase_email');
+
+  // 0. Voie principale serveur Cloudflare SQLite (/api/student/firebase-sync)
+  let workerUnavailable = false;
+  try {
+    const idToken = await fbUser.getIdToken().catch(() => null);
+    if (idToken) {
+      const apiRes = await fetch('/api/student/firebase-sync', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`
+        },
+        body: JSON.stringify({
+          ...(rawMetaMat ? { matricule: rawMetaMat } : {}),
+          displayName: (overrideMeta?.displayName || pendingMeta.displayName || fbUser.displayName || '').trim(),
+          campus: overrideMeta?.campus || pendingMeta.campus || '',
+          phone: overrideMeta?.phone || pendingMeta.phone || '',
+          photoURL: fbUser.photoURL || '',
+          authProvider: resolvedProviderId
+        })
+      });
+      const ct = apiRes.headers.get('content-type') || '';
+      if (ct.includes('application/json')) {
+        const data: any = await apiRes.json().catch(() => null);
+        if (apiRes.ok && data?.success && data?.user) {
+          const syncedUser: UserProfile = {
+            ...data.user,
+            matricule: String(data.user.matricule || rawMetaMat || '').toUpperCase(),
+            savedTickets: deduplicateTickets(Array.isArray(data.user.savedTickets) ? data.user.savedTickets : [])
+          };
+          clearPendingFirebaseMeta(fbUser.uid);
+          updateStudentInLocalRegistry(syncedUser);
+          saveLocalUserProfile(syncedUser);
+          return { success: true, user: syncedUser };
+        }
+        if (apiRes.status !== 404 && data) {
+          return {
+            success: false,
+            error: data?.error || 'Impossible de charger votre profil étudiant.'
+          };
+        }
+      } else {
+        workerUnavailable = true;
+      }
+    }
+  } catch (syncErr) {
+    console.warn('Worker /api/student/firebase-sync fallback:', syncErr);
+    workerUnavailable = true;
+  }
+
+  if (!workerUnavailable) {
+    return { success: false, error: 'Impossible de synchroniser votre session.' };
+  }
+
   const fallbackMat = `FB-${fbUser.uid.replace(/[^A-Za-z0-9]/g, '').slice(0, 8).toUpperCase()}`;
   let cleanMatricule = rawMetaMat || fallbackMat;
 

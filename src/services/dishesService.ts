@@ -52,81 +52,54 @@ export function setLocalCachedDishes(dishes: Dish[]): void {
  * Real-time dual-channel synchronization to dishes in Firestore across ALL connected devices.
  */
 export function subscribeToDishes(onUpdate: (dishes: Dish[]) => void): () => void {
-  // 1. Initial cached render
+  // 1. Rendu immédiat depuis le cache local
   const initialCache = getLocalCachedDishes();
   if (initialCache.length > 0) {
     onUpdate(initialCache);
   }
 
-  // 2. Immediate direct cloud fetch via Worker /api/dishes & Firestore REST
-  fetchDishesWithStatus().then((res) => {
-    if (res.ok) {
-      const sorted = [...res.dishes].sort((a, b) => (b.isAvailable ? 1 : 0) - (a.isAvailable ? 1 : 0));
-      setLocalCachedDishes(sorted);
-      onUpdate(sorted);
-    }
-  }).catch((err) => {
-    console.warn('Initial REST fetch dishes notice:', err);
-  });
-
-  // 3. Attach Firestore onSnapshot for real-time WebSocket push
   let unsubscribeSdk: (() => void) | null = null;
-  try {
-    const dishesCol = collection(db, DISHES_COLLECTION);
-    unsubscribeSdk = onSnapshot(dishesCol, (snapshot) => {
-      if (snapshot.empty) {
-        fetchDishesRest().then(restDishes => {
-          if (!restDishes || restDishes.length === 0) {
-            setLocalCachedDishes([]);
-            onUpdate([]);
-          } else {
-            setLocalCachedDishes(restDishes);
-            onUpdate(restDishes);
-          }
-        }).catch(() => {});
-      } else {
-        const fetchedDishes: Dish[] = [];
-        snapshot.forEach((docSnap) => {
-          fetchedDishes.push({
-            id: docSnap.id,
-            ...(docSnap.data() as Omit<Dish, 'id'>)
-          });
-        });
-        
-        fetchedDishes.sort((a, b) => (b.isAvailable ? 1 : 0) - (a.isAvailable ? 1 : 0));
-        setLocalCachedDishes(fetchedDishes);
-        onUpdate(fetchedDishes);
-      }
-    }, (error) => {
-      console.warn('Firestore dishes onSnapshot notice (using REST fallback):', error);
-      fetchDishesRest().then(restDishes => {
-        if (restDishes && restDishes.length > 0) {
-          setLocalCachedDishes(restDishes);
-          onUpdate(restDishes);
-        }
-      }).catch(() => {});
-    });
-  } catch (err) {
-    console.warn('Failed to attach Firestore snapshot:', err);
-  }
+  let unmounted = false;
 
-  // 4. Background heartbeat poll (every 3.5s) to guarantee zero desync between phone and PC
-  const intervalId = setInterval(async () => {
-    try {
-      const res = await fetchDishesWithStatus();
+  // 2. Lecture principale via Worker Cloudflare SQLite (/api/dishes, zéro quota Firestore)
+  fetchDishesWithStatus()
+    .then((res) => {
+      if (unmounted) return;
       if (res.ok) {
         const sorted = [...res.dishes].sort((a, b) => (b.isAvailable ? 1 : 0) - (a.isAvailable ? 1 : 0));
-        const currentCache = getLocalCachedDishes();
-        if (JSON.stringify(sorted) !== JSON.stringify(currentCache)) {
-          setLocalCachedDishes(sorted);
-          onUpdate(sorted);
-        }
+        setLocalCachedDishes(sorted);
+        onUpdate(sorted);
+        return;
       }
-    } catch {}
-  }, 3500);
+
+      // Fallback dev local uniquement si /api/dishes indisponible
+      try {
+        const dishesCol = collection(db, DISHES_COLLECTION);
+        unsubscribeSdk = onSnapshot(
+          dishesCol,
+          (snapshot) => {
+            if (snapshot.empty) return;
+            const fetchedDishes: Dish[] = [];
+            snapshot.forEach((docSnap) => {
+              fetchedDishes.push({
+                id: docSnap.id,
+                ...(docSnap.data() as Omit<Dish, 'id'>)
+              });
+            });
+            fetchedDishes.sort((a, b) => (b.isAvailable ? 1 : 0) - (a.isAvailable ? 1 : 0));
+            setLocalCachedDishes(fetchedDishes);
+            onUpdate(fetchedDishes);
+          },
+          () => {}
+        );
+      } catch {}
+    })
+    .catch((err) => {
+      console.warn('Initial fetch dishes notice:', err);
+    });
 
   return () => {
-    clearInterval(intervalId);
+    unmounted = true;
     if (unsubscribeSdk) {
       try {
         unsubscribeSdk();
@@ -136,7 +109,7 @@ export function subscribeToDishes(onUpdate: (dishes: Dish[]) => void): () => voi
 }
 
 /**
- * Publish a new dish from Administration to Firestore (requires verified Admin Firebase session).
+ * Publish a new dish from Administration to Cloudflare SQLite (/api/dishes).
  */
 export async function publishDishToFirestore(dish: Dish): Promise<{ success: boolean; error?: string }> {
   try {
@@ -181,13 +154,13 @@ export async function publishDishToFirestore(dish: Dish): Promise<{ success: boo
 
     return { success: true };
   } catch (err: any) {
-    console.error('Failed to sync dish to Firestore:', err);
-    return { success: false, error: err?.message || 'Erreur lors de la synchronisation Firestore.' };
+    console.error('Failed to sync dish:', err);
+    return { success: false, error: err?.message || 'Erreur lors de la publication du plat.' };
   }
 }
 
 /**
- * Toggle dish availability in Firestore (Dual-write REST + SDK)
+ * Toggle dish availability in Cloudflare SQLite
  */
 export async function toggleDishAvailabilityInFirestore(dishId: string, isAvailable: boolean): Promise<void> {
   const current = getLocalCachedDishes();
@@ -196,37 +169,39 @@ export async function toggleDishAvailabilityInFirestore(dishId: string, isAvaila
 
   const targetDish = updated.find(d => d.id === dishId);
   if (targetDish) {
-    saveDishRest(targetDish).catch(() => {});
+    const ok = await saveDishRest(targetDish).catch(() => false);
+    if (ok) return;
   }
 
   try {
     const dishRef = doc(db, DISHES_COLLECTION, dishId);
     await updateDoc(dishRef, { isAvailable });
   } catch (err) {
-    console.warn('Failed to update dish availability in Firestore SDK:', err);
+    console.warn('Failed to update dish availability fallback:', err);
   }
 }
 
 /**
- * Delete a single dish in Firestore permanently (Dual-delete REST + SDK)
+ * Delete a single dish permanently
  */
 export async function removeDishFromFirestore(dishId: string): Promise<void> {
   const current = getLocalCachedDishes();
   const updated = current.filter(d => d.id !== dishId);
   setLocalCachedDishes(updated);
 
-  await deleteDishRest(dishId).catch(() => {});
+  const ok = await deleteDishRest(dishId).catch(() => false);
+  if (ok) return;
 
   try {
     const dishRef = doc(db, DISHES_COLLECTION, dishId);
     await deleteDoc(dishRef);
   } catch (err) {
-    console.warn('Failed to delete dish from Firestore SDK:', err);
+    console.warn('Failed to delete dish fallback:', err);
   }
 }
 
 /**
- * Delete all dishes from Firestore permanently
+ * Delete all dishes permanently
  */
 export async function clearAllDishesFromFirestore(): Promise<void> {
   setLocalCachedDishes([]);
@@ -237,13 +212,7 @@ export async function clearAllDishesFromFirestore(): Promise<void> {
         await deleteDishRest(d.id).catch(() => {});
       }
     }
-    const dishesCol = collection(db, DISHES_COLLECTION);
-    const snap = await getDocs(dishesCol);
-    for (const docSnap of snap.docs) {
-      await deleteDishRest(docSnap.id).catch(() => {});
-      await deleteDoc(doc(db, DISHES_COLLECTION, docSnap.id)).catch(() => {});
-    }
   } catch (err) {
-    console.warn('Failed to clear dishes from Firestore:', err);
+    console.warn('Failed to clear dishes:', err);
   }
 }

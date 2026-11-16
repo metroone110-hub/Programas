@@ -1,4 +1,11 @@
 import { rateLimit } from './rateLimit.ts';
+import {
+  vaultGetDoc,
+  vaultQueryField,
+  vaultQueryIn,
+  vaultCommit,
+  type VaultCommitOp,
+} from './crouStore.ts';
 
 export const FIREBASE_PROJECT_ID = 'gen-lang-client-0578572037';
 export const FIRESTORE_DB_ID = 'ai-studio-croumenurestou-b39ac6a3-5006-4e33-b867-e7ef5f24a19c';
@@ -79,8 +86,11 @@ function parseServiceAccount(env: any): ServiceAccountJson {
 
 export async function getHmacSecret(env: any): Promise<string> {
   if (cachedHmacSecret) return cachedHmacSecret;
-  const sa = parseServiceAccount(env);
-  const seed = `${sa.client_email}:${sa.private_key_id || ''}:${sa.private_key.slice(0, 128)}:${env?.TURNSTILE_SECRET_KEY || ''}`;
+  let seed = `${env?.TURNSTILE_SECRET_KEY || ''}:programas-upgc-hmac-fallback`;
+  try {
+    const sa = parseServiceAccount(env);
+    seed = `${sa.client_email}:${sa.private_key_id || ''}:${sa.private_key.slice(0, 128)}:${env?.TURNSTILE_SECRET_KEY || ''}`;
+  } catch {}
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(seed));
   cachedHmacSecret = base64UrlEncode(new Uint8Array(digest));
   return cachedHmacSecret;
@@ -131,7 +141,6 @@ export async function verifySyncToken(
     return null;
   }
 }
-
 
 export async function signAdminToken(env: any, username: string): Promise<string> {
   const secret = await getHmacSecret(env);
@@ -204,7 +213,7 @@ export async function verifyAdminAuth(
       if (fbUser.email === BOOTSTRAPPED_ADMIN_EMAIL) {
         return { ok: true, email: fbUser.email, uid: fbUser.uid };
       }
-      const adminDoc = await getDocAdmin(oauthToken, 'admins', fbUser.uid);
+      const adminDoc = await vaultGetDoc(env, oauthToken, 'admins', fbUser.uid);
       if (adminDoc) {
         return { ok: true, email: fbUser.email, uid: fbUser.uid };
       }
@@ -277,6 +286,14 @@ export async function getServiceAccountToken(env: any): Promise<string> {
     expiresAtMs: now + Number(tokenData.expires_in || 3500) * 1000,
   };
   return tokenData.access_token;
+}
+
+export async function getServiceAccountTokenOptional(env: any): Promise<string> {
+  try {
+    return await getServiceAccountToken(env);
+  } catch {
+    return '';
+  }
 }
 
 export async function lookupFirebaseUser(
@@ -385,6 +402,24 @@ export function isRealFbUid(val: unknown, mat?: string): val is string {
   return true;
 }
 
+export class FirestoreHttpError extends Error {
+  status: number;
+  isQuotaExceeded: boolean;
+  detail: string;
+  constructor(status: number, message: string, detail = '', isQuotaExceeded = false) {
+    super(message);
+    this.name = 'FirestoreHttpError';
+    this.status = status;
+    this.detail = detail;
+    this.isQuotaExceeded = isQuotaExceeded;
+  }
+}
+
+export function isFirestoreQuotaError(status: number, errText = ''): boolean {
+  const txt = (errText || '').toUpperCase();
+  return status === 429 || txt.includes('RESOURCE_EXHAUSTED') || txt.includes('QUOTA EXCEEDED') || txt.includes('QUOTA_EXCEEDED');
+}
+
 export async function getDocAdmin(
   oauthToken: string,
   collection: string,
@@ -394,7 +429,19 @@ export async function getDocAdmin(
   const res = await fetch(`${FIRESTORE_BASE}/${collection}/${encodeURIComponent(docId)}`, {
     headers: { Authorization: `Bearer ${oauthToken}` },
   });
-  if (!res.ok) return null;
+  if (res.status === 404) return null;
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    const isQuota = isFirestoreQuotaError(res.status, errText);
+    throw new FirestoreHttpError(
+      isQuota ? 429 : res.status,
+      isQuota
+        ? 'Quota quotidien de lecture Firestore dépassé (429 RESOURCE_EXHAUSTED).'
+        : `Erreur lecture Firestore ${collection}/${docId} (${res.status})`,
+      errText.slice(0, 300),
+      isQuota
+    );
+  }
   const json: any = await res.json();
   return fromFsDoc(json);
 }
@@ -426,7 +473,78 @@ export async function runQueryAdmin(
       },
     }),
   });
-  if (!res.ok) return [];
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    const isQuota = isFirestoreQuotaError(res.status, errText);
+    throw new FirestoreHttpError(
+      isQuota ? 429 : res.status,
+      isQuota
+        ? 'Quota quotidien de lecture Firestore dépassé (429 RESOURCE_EXHAUSTED).'
+        : `Erreur requête Firestore ${collectionId} (${res.status})`,
+      errText.slice(0, 300),
+      isQuota
+    );
+  }
+  const rows: any = await res.json();
+  if (!Array.isArray(rows)) return [];
+  const out: Array<{ docId: string; data: Record<string, any> }> = [];
+  for (const r of rows) {
+    if (r?.document) {
+      const parsed = fromFsDoc(r.document);
+      if (parsed) out.push(parsed);
+    }
+  }
+  return out;
+}
+
+export async function runQueryInAdmin(
+  oauthToken: string,
+  collectionId: string,
+  fieldPath: string,
+  values: string[],
+  limitCount = 100
+): Promise<Array<{ docId: string; data: Record<string, any> }>> {
+  const cleanVals = Array.from(new Set(values.map((v) => String(v || '').trim()).filter(Boolean))).slice(0, 10);
+  if (cleanVals.length === 0) return [];
+  if (cleanVals.length === 1) {
+    return runQueryAdmin(oauthToken, collectionId, fieldPath, cleanVals[0], limitCount);
+  }
+  const res = await fetch(`${FIRESTORE_BASE}:runQuery`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${oauthToken}`,
+    },
+    body: JSON.stringify({
+      structuredQuery: {
+        from: [{ collectionId }],
+        where: {
+          fieldFilter: {
+            field: { fieldPath },
+            op: 'IN',
+            value: {
+              arrayValue: {
+                values: cleanVals.map((v) => ({ stringValue: v })),
+              },
+            },
+          },
+        },
+        limit: limitCount,
+      },
+    }),
+  });
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    const isQuota = isFirestoreQuotaError(res.status, errText);
+    throw new FirestoreHttpError(
+      isQuota ? 429 : res.status,
+      isQuota
+        ? 'Quota quotidien de lecture Firestore dépassé (429 RESOURCE_EXHAUSTED).'
+        : `Erreur requête IN Firestore ${collectionId} (${res.status})`,
+      errText.slice(0, 300),
+      isQuota
+    );
+  }
   const rows: any = await res.json();
   if (!Array.isArray(rows)) return [];
   const out: Array<{ docId: string; data: Record<string, any> }> = [];
@@ -510,6 +628,7 @@ export function sanitizeMealTicketForFirestore(raw: Record<string, any>): Record
 }
 
 export async function resolveStudentDocByMatriculeAdmin(
+  env: any,
   oauthToken: string,
   matriculeRaw: string
 ): Promise<{
@@ -519,26 +638,30 @@ export async function resolveStudentDocByMatriculeAdmin(
   const variants = matriculeVariants(matriculeRaw);
   let dirDoc: { docId: string; data: Record<string, any> } | null = null;
   for (const cand of variants) {
-    dirDoc = await getDocAdmin(oauthToken, 'student_directory', cand);
+    dirDoc = await vaultGetDoc(env, oauthToken, 'student_directory', cand);
     if (dirDoc) break;
   }
 
   let studentDoc: { docId: string; data: Record<string, any> } | null = null;
   for (const cand of variants) {
-    studentDoc = await getDocAdmin(oauthToken, 'students', cand);
+    studentDoc = await vaultGetDoc(env, oauthToken, 'students', cand);
     if (studentDoc) break;
   }
-  if (!studentDoc) {
-    for (const cand of variants) {
-      const byMat = await runQueryAdmin(oauthToken, 'students', 'matricule', cand, 2);
-      if (byMat.length > 0) {
-        studentDoc = byMat[0];
-        break;
-      }
+  if (!studentDoc && variants.length > 0) {
+    const byMat = await vaultQueryIn(env, oauthToken, 'students', 'matricule', variants, 3);
+    if (byMat.length > 0) {
+      studentDoc = byMat[0];
     }
   }
   if (!studentDoc && dirDoc?.data?.firebaseUid) {
-    const byFbUid = await runQueryAdmin(oauthToken, 'students', 'firebaseUid', String(dirDoc.data.firebaseUid), 2);
+    const byFbUid = await vaultQueryField(
+      env,
+      oauthToken,
+      'students',
+      'firebaseUid',
+      String(dirDoc.data.firebaseUid),
+      2
+    );
     if (byFbUid.length > 0) {
       studentDoc = byFbUid[0];
     }
@@ -547,12 +670,13 @@ export async function resolveStudentDocByMatriculeAdmin(
 }
 
 export async function collectAndReconcileStudentTickets(params: {
+  env: any;
   oauthToken: string;
   studentDoc: { docId: string; data: Record<string, any> } | null;
   canonicalMatricule: string;
   fbUid?: string | null;
 }): Promise<any[]> {
-  const { oauthToken, studentDoc, canonicalMatricule, fbUid } = params;
+  const { env, oauthToken, studentDoc, canonicalMatricule, fbUid } = params;
   const matNorm = normMat(canonicalMatricule);
   const variants = matriculeVariants(canonicalMatricule);
 
@@ -566,14 +690,14 @@ export async function collectAndReconcileStudentTickets(params: {
       : []
   );
 
-  // Récupérer en parallèle depuis la collection `tickets` par matricule, destinataire ET firebaseUid
+  // Récupérer en parallèle depuis `tickets` dans Cloudflare SQLite par firebaseUid, matricule (IN), destinataire (IN)
   const queryPromises: Promise<Array<{ docId: string; data: Record<string, any> }>>[] = [];
   if (fbUid) {
-    queryPromises.push(runQueryAdmin(oauthToken, 'tickets', 'firebaseUid', fbUid, 100));
+    queryPromises.push(vaultQueryField(env, oauthToken, 'tickets', 'firebaseUid', fbUid, 200));
   }
-  for (const v of variants) {
-    queryPromises.push(runQueryAdmin(oauthToken, 'tickets', 'studentMatricule', v, 100));
-    queryPromises.push(runQueryAdmin(oauthToken, 'tickets', 'transferredTo', v, 100));
+  if (variants.length > 0) {
+    queryPromises.push(vaultQueryIn(env, oauthToken, 'tickets', 'studentMatricule', variants, 200));
+    queryPromises.push(vaultQueryIn(env, oauthToken, 'tickets', 'transferredTo', variants, 200));
   }
 
   const queryResults = await Promise.all(queryPromises);
@@ -603,12 +727,10 @@ export async function collectAndReconcileStudentTickets(params: {
     const tOwnerMat = normMat(t.studentMatricule);
     const tToMat = normMat(t.transferredTo);
 
-    // Si le ticket appartient maintenant à un autre matricule, on l'exclut toujours
     if (tOwnerMat && matNorm && tOwnerMat !== matNorm && !tOwnerMat.startsWith('FB-')) {
       return false;
     }
 
-    // S'il a été transféré hors du compte, ne le garder que s'il a été explicitement re-transféré PLUS TARD vers ce compte
     if (serial && cloudOutSet.has(serial)) {
       const txAt = t.transferredAt ? Date.parse(t.transferredAt) : 0;
       const returnedToMe = tToMat === matNorm && (!lastOutAt || txAt > lastOutAt);
@@ -630,7 +752,7 @@ export async function collectAndReconcileStudentTickets(params: {
     if (!serial) return t;
     let updated = { ...t };
     if (updated.status === 'valid') {
-      const scan = await getDocAdmin(oauthToken, 'ticket_scans', serial);
+      const scan = await vaultGetDoc(env, oauthToken, 'ticket_scans', serial);
       if (scan) {
         updated.status = 'used';
         updated.usedTime = scan.data.scannedTime || updated.usedTime || 'Scanné';
@@ -641,21 +763,20 @@ export async function collectAndReconcileStudentTickets(params: {
 
   const verifiedList = deduplicateTicketsServer(await Promise.all(scanCheckPromises));
 
-  // Auto-réparation Firestore (si `tickets/` avait des tickets reçus absents de `students.savedTickets`,
-  // ou si `tickets/{serial}.firebaseUid` pointait vers un matricule au lieu du `fbUid` réel)
-  const repairWrites: any[] = [];
+  // Auto-réparation dans Cloudflare SQLite
+  const repairOps: VaultCommitOp[] = [];
   if (fbUid && isRealFbUid(fbUid, canonicalMatricule)) {
     for (const t of verifiedList) {
       const serial = String(t.ticketNumber || '').trim().toUpperCase();
       if (!serial) continue;
       const colDoc = collectionDocMap.get(serial);
       if (colDoc && !isRealFbUid(colDoc.data.firebaseUid, canonicalMatricule)) {
-        repairWrites.push({
-          update: {
-            name: `${FIRESTORE_DB_PATH}/tickets/${encodeURIComponent(colDoc.docId)}`,
-            fields: toFsFields({ firebaseUid: fbUid, studentId: fbUid }),
-          },
-          updateMask: { fieldPaths: ['firebaseUid', 'studentId'] },
+        repairOps.push({
+          type: 'put',
+          col: 'tickets',
+          docId: colDoc.docId,
+          data: { firebaseUid: fbUid, studentId: fbUid },
+          merge: true,
         });
         t.firebaseUid = fbUid;
         t.studentId = fbUid;
@@ -673,28 +794,21 @@ export async function collectAndReconcileStudentTickets(params: {
       .sort()
       .join('|');
     if (existingKeys !== verifiedKeys) {
-      repairWrites.push({
-        update: {
-          name: `${FIRESTORE_DB_PATH}/students/${encodeURIComponent(studentDoc.docId)}`,
-          fields: toFsFields({
-            savedTickets: verifiedList,
-            lastSync: new Date().toISOString(),
-          }),
+      repairOps.push({
+        type: 'put',
+        col: 'students',
+        docId: studentDoc.docId,
+        data: {
+          savedTickets: verifiedList,
+          lastSync: new Date().toISOString(),
         },
-        updateMask: { fieldPaths: ['savedTickets', 'lastSync'] },
+        merge: true,
       });
     }
   }
 
-  if (repairWrites.length > 0) {
-    fetch(`${FIRESTORE_BASE}:commit`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${oauthToken}`,
-      },
-      body: JSON.stringify({ writes: repairWrites.slice(0, 50) }),
-    }).catch(() => {});
+  if (repairOps.length > 0) {
+    vaultCommit(env, repairOps.slice(0, 100)).catch(() => {});
   }
 
   return verifiedList;
@@ -740,18 +854,18 @@ async function handleTransferPost(request: Request, env: any): Promise<Response>
       );
     }
 
-    const oauthToken = await getServiceAccountToken(env);
+    const oauthToken = await getServiceAccountTokenOptional(env);
     let isAdminUser = false;
     if (fbUser && fbUser.emailVerified) {
       isAdminUser =
         fbUser.email === BOOTSTRAPPED_ADMIN_EMAIL ||
-        Boolean(await getDocAdmin(oauthToken, 'admins', fbUser.uid));
+        Boolean(await vaultGetDoc(env, oauthToken, 'admins', fbUser.uid));
     }
 
-    // 1. Résoudre le profil Firestore réel de l'expéditeur (Firebase UID ou syncToken Matricule)
+    // 1. Résoudre le profil réel de l'expéditeur (Firebase UID ou syncToken Matricule)
     let senderDoc: { docId: string; data: Record<string, any> } | null = null;
     if (fbUser) {
-      const byUid = await runQueryAdmin(oauthToken, 'students', 'firebaseUid', fbUser.uid, 3);
+      const byUid = await vaultQueryField(env, oauthToken, 'students', 'firebaseUid', fbUser.uid, 3);
       if (byUid.length > 0) {
         senderDoc =
           byUid.find((d) => normMat(d.data.matricule || d.docId) === normMat(senderMatriculeInput)) ||
@@ -759,7 +873,7 @@ async function handleTransferPost(request: Request, env: any): Promise<Response>
       }
       if (!senderDoc && senderMatriculeInput) {
         for (const cand of matriculeVariants(senderMatriculeInput)) {
-          const candidateDoc = await getDocAdmin(oauthToken, 'students', cand);
+          const candidateDoc = await vaultGetDoc(env, oauthToken, 'students', cand);
           if (candidateDoc) {
             const docFbUid = String(candidateDoc.data.firebaseUid || '');
             const docEmail = String(candidateDoc.data.email || '').toLowerCase();
@@ -775,7 +889,7 @@ async function handleTransferPost(request: Request, env: any): Promise<Response>
         }
       }
       if (!senderDoc && fbUser.email) {
-        const byEmail = await runQueryAdmin(oauthToken, 'students', 'email', fbUser.email, 3);
+        const byEmail = await vaultQueryField(env, oauthToken, 'students', 'email', fbUser.email, 3);
         if (byEmail.length > 0) {
           const cand = byEmail[0];
           const docFbUid = String(cand.data.firebaseUid || '');
@@ -785,7 +899,7 @@ async function handleTransferPost(request: Request, env: any): Promise<Response>
         }
       }
     } else if (verifiedSync) {
-      const resolved = await resolveStudentDocByMatriculeAdmin(oauthToken, verifiedSync.matricule);
+      const resolved = await resolveStudentDocByMatriculeAdmin(env, oauthToken, verifiedSync.matricule);
       if (resolved.studentDoc) {
         const currentPassHash = String(resolved.studentDoc.data.passwordHash || '').trim();
         const currentTag = await shortPassTag(currentPassHash);
@@ -818,10 +932,10 @@ async function handleTransferPost(request: Request, env: any): Promise<Response>
 
     // 2. Vérifier le verrou anti-double scan & l'état du ticket dans `tickets/`
     const [scanLock, cloudTicketBySerial, cloudTicketById] = await Promise.all([
-      getDocAdmin(oauthToken, 'ticket_scans', serialKey),
-      getDocAdmin(oauthToken, 'tickets', serialKey),
+      vaultGetDoc(env, oauthToken, 'ticket_scans', serialKey),
+      vaultGetDoc(env, oauthToken, 'tickets', serialKey),
       ticketIdKey && ticketIdKey !== serialKey
-        ? getDocAdmin(oauthToken, 'tickets', ticketIdKey)
+        ? vaultGetDoc(env, oauthToken, 'tickets', ticketIdKey)
         : Promise.resolve(null),
     ]);
 
@@ -898,7 +1012,7 @@ async function handleTransferPost(request: Request, env: any): Promise<Response>
       const claimId = String(fallbackTicket.paymentClaimId || '').trim();
       let hasValidClaim = false;
       if (!isAdminUser && claimId) {
-        const claimDoc = await getDocAdmin(oauthToken, 'payment_claims', claimId);
+        const claimDoc = await vaultGetDoc(env, oauthToken, 'payment_claims', claimId);
         if (claimDoc) {
           const cUid = String(claimDoc.data.firebaseUid || '');
           const cMat = String(claimDoc.data.studentMatricule || '');
@@ -930,9 +1044,9 @@ async function handleTransferPost(request: Request, env: any): Promise<Response>
       );
     }
 
-    // 4. Résoudre le destinataire de façon exhaustive (`students` par docId/matricule/firebaseUid + `student_directory`)
+    // 4. Résoudre le destinataire de façon exhaustive
     const { studentDoc: recipientStudent, dirDoc: recipientDir } =
-      await resolveStudentDocByMatriculeAdmin(oauthToken, recipientMatriculeInput);
+      await resolveStudentDocByMatriculeAdmin(env, oauthToken, recipientMatriculeInput);
 
     const resolvedRecipientMat = String(
       recipientStudent?.data?.matricule || recipientDir?.data?.matricule || recipientMatriculeInput
@@ -995,8 +1109,8 @@ async function handleTransferPost(request: Request, env: any): Promise<Response>
       : [];
     const nextTransferredOut = Array.from(new Set([serialKey, ...prevOut])).slice(0, 150);
 
-    // 5. Commit atomique Firestore Admin (:commit)
-    const writes: any[] = [];
+    // 5. Commit atomique Cloudflare SQLite
+    const ops: VaultCommitOp[] = [];
 
     if (senderDoc) {
       const senderUpdateData: Record<string, any> = {
@@ -1004,30 +1118,30 @@ async function handleTransferPost(request: Request, env: any): Promise<Response>
         transferredOutSerials: nextTransferredOut,
         lastTransferAt: nowIso,
       };
-      const senderMask = ['savedTickets', 'transferredOutSerials', 'lastTransferAt'];
       if (!senderDoc.data.firebaseUid && fbUser?.uid) {
         senderUpdateData.firebaseUid = fbUser.uid;
-        senderMask.push('firebaseUid');
       }
-      writes.push({
-        update: {
-          name: `${FIRESTORE_DB_PATH}/students/${encodeURIComponent(senderDoc.docId)}`,
-          fields: toFsFields(senderUpdateData),
-        },
-        updateMask: { fieldPaths: senderMask },
+      ops.push({
+        type: 'put',
+        col: 'students',
+        docId: senderDoc.docId,
+        data: senderUpdateData,
+        merge: true,
       });
     }
 
-    writes.push({
-      update: {
-        name: `${FIRESTORE_DB_PATH}/tickets/${encodeURIComponent(serialKey)}`,
-        fields: toFsFields(transferredTicket),
-      },
+    ops.push({
+      type: 'put',
+      col: 'tickets',
+      docId: serialKey,
+      data: transferredTicket,
     });
 
     if (cloudTicketById && cloudTicketById.docId && cloudTicketById.docId !== serialKey) {
-      writes.push({
-        delete: `${FIRESTORE_DB_PATH}/tickets/${encodeURIComponent(cloudTicketById.docId)}`,
+      ops.push({
+        type: 'delete',
+        col: 'tickets',
+        docId: cloudTicketById.docId,
       });
     }
 
@@ -1040,59 +1154,40 @@ async function handleTransferPost(request: Request, env: any): Promise<Response>
         ? recipientStudent.data.transferredOutSerials
         : [];
       const nextRecOut = prevRecOut.filter((s) => String(s || '').toUpperCase() !== serialKey);
-      writes.push({
-        update: {
-          name: `${FIRESTORE_DB_PATH}/students/${encodeURIComponent(recipientStudent.docId)}`,
-          fields: toFsFields({
-            savedTickets: nextRecTickets,
-            transferredOutSerials: nextRecOut,
-            lastReceivedAt: nowIso,
-          }),
+      ops.push({
+        type: 'put',
+        col: 'students',
+        docId: recipientStudent.docId,
+        data: {
+          savedTickets: nextRecTickets,
+          transferredOutSerials: nextRecOut,
+          lastReceivedAt: nowIso,
         },
-        updateMask: { fieldPaths: ['savedTickets', 'transferredOutSerials', 'lastReceivedAt'] },
+        merge: true,
       });
     } else if (!recipientStudent && recipientDir && resolvedRecipientMat !== senderMat) {
       const newRecipDocId = sanitizeMatriculeId(resolvedRecipientMat);
-      writes.push({
-        update: {
-          name: `${FIRESTORE_DB_PATH}/students/${encodeURIComponent(newRecipDocId)}`,
-          fields: toFsFields({
-            uid: resolvedRecipientUid,
-            ...(isRealFbUid(resolvedRecipientUid, resolvedRecipientMat) ? { firebaseUid: resolvedRecipientUid } : {}),
-            matricule: resolvedRecipientMat,
-            displayName: resolvedRecipientName,
-            campus: recipientDir.data.campus || 'Campus UPGC Korhogo',
-            university: 'Université Peleforo Gbon Coulibaly (UPGC)',
-            role: 'student',
-            balance: 0,
-            savedTickets: [transferredTicket],
-            lastReceivedAt: nowIso,
-            createdAt: nowIso,
-          }),
+      ops.push({
+        type: 'put',
+        col: 'students',
+        docId: newRecipDocId,
+        data: {
+          uid: resolvedRecipientUid,
+          ...(isRealFbUid(resolvedRecipientUid, resolvedRecipientMat) ? { firebaseUid: resolvedRecipientUid } : {}),
+          matricule: resolvedRecipientMat,
+          displayName: resolvedRecipientName,
+          campus: recipientDir.data.campus || 'Campus UPGC Korhogo',
+          university: 'Université Peleforo Gbon Coulibaly (UPGC)',
+          role: 'student',
+          balance: 0,
+          savedTickets: [transferredTicket],
+          lastReceivedAt: nowIso,
+          createdAt: nowIso,
         },
       });
     }
 
-    const commitRes = await fetch(`${FIRESTORE_BASE}:commit`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${oauthToken}`,
-      },
-      body: JSON.stringify({ writes }),
-    });
-
-    if (!commitRes.ok) {
-      const errText = await commitRes.text().catch(() => '');
-      return jsonResponse(
-        {
-          success: false,
-          error: `Échec validation Firestore lors du transfert (${commitRes.status}).`,
-          detail: errText.slice(0, 300),
-        },
-        500
-      );
-    }
+    await vaultCommit(env, ops);
 
     return jsonResponse({
       success: true,
@@ -1127,8 +1222,8 @@ async function handleMatriculeLoginPost(request: Request, env: any): Promise<Res
       return jsonResponse({ success: false, error: 'Matricule et mot de passe requis.' }, 400);
     }
 
-    const oauthToken = await getServiceAccountToken(env);
-    const { studentDoc } = await resolveStudentDocByMatriculeAdmin(oauthToken, matriculeInput);
+    const oauthToken = await getServiceAccountTokenOptional(env);
+    const { studentDoc } = await resolveStudentDocByMatriculeAdmin(env, oauthToken, matriculeInput);
 
     if (!studentDoc) {
       return jsonResponse(
@@ -1180,6 +1275,7 @@ async function handleMatriculeLoginPost(request: Request, env: any): Promise<Res
 
     const canonicalMat = String(studentDoc.data.matricule || matriculeInput).trim().toUpperCase();
     const mergedTickets = await collectAndReconcileStudentTickets({
+      env,
       oauthToken,
       studentDoc,
       canonicalMatricule: canonicalMat,
@@ -1221,7 +1317,7 @@ async function handleTicketSyncPost(request: Request, env: any): Promise<Respons
     const syncTokenInput = String(body?.syncToken || '').trim();
     const authHeader = request.headers.get('Authorization') || '';
 
-    const oauthToken = await getServiceAccountToken(env);
+    const oauthToken = await getServiceAccountTokenOptional(env);
 
     // Mode 1 : Jeton Firebase Auth vérifié (Google ou E-mail vérifié)
     if (authHeader.startsWith('Bearer ')) {
@@ -1233,10 +1329,10 @@ async function handleTicketSyncPost(request: Request, env: any): Promise<Respons
 
       const isAdminUser =
         fbUser.email === BOOTSTRAPPED_ADMIN_EMAIL ||
-        Boolean(await getDocAdmin(oauthToken, 'admins', fbUser.uid));
+        Boolean(await vaultGetDoc(env, oauthToken, 'admins', fbUser.uid));
 
       let studentDoc: { docId: string; data: Record<string, any> } | null = null;
-      const byUid = await runQueryAdmin(oauthToken, 'students', 'firebaseUid', fbUser.uid, 3);
+      const byUid = await vaultQueryField(env, oauthToken, 'students', 'firebaseUid', fbUser.uid, 3);
       if (byUid.length > 0) {
         studentDoc =
           (requestedMat && byUid.find((d) => normMat(d.data.matricule || d.docId) === normMat(requestedMat))) ||
@@ -1244,7 +1340,7 @@ async function handleTicketSyncPost(request: Request, env: any): Promise<Respons
       }
 
       if (!studentDoc && requestedMat) {
-        const resolved = await resolveStudentDocByMatriculeAdmin(oauthToken, requestedMat);
+        const resolved = await resolveStudentDocByMatriculeAdmin(env, oauthToken, requestedMat);
         const cand = resolved.studentDoc;
         if (cand) {
           const docFbUid = String(cand.data.firebaseUid || '');
@@ -1260,7 +1356,7 @@ async function handleTicketSyncPost(request: Request, env: any): Promise<Respons
       }
 
       if (!studentDoc && fbUser.email) {
-        const byEmail = await runQueryAdmin(oauthToken, 'students', 'email', fbUser.email, 3);
+        const byEmail = await vaultQueryField(env, oauthToken, 'students', 'email', fbUser.email, 3);
         if (byEmail.length > 0) {
           const cand = byEmail[0];
           const docFbUid = String(cand.data.firebaseUid || '');
@@ -1277,6 +1373,7 @@ async function handleTicketSyncPost(request: Request, env: any): Promise<Respons
         .toUpperCase();
 
       const savedTickets = await collectAndReconcileStudentTickets({
+        env,
         oauthToken,
         studentDoc,
         canonicalMatricule: canonicalMat,
@@ -1304,7 +1401,7 @@ async function handleTicketSyncPost(request: Request, env: any): Promise<Respons
         return jsonResponse({ success: false, error: 'Jeton de synchronisation expiré.' }, 401);
       }
 
-      const { studentDoc } = await resolveStudentDocByMatriculeAdmin(oauthToken, verified.matricule);
+      const { studentDoc } = await resolveStudentDocByMatriculeAdmin(env, oauthToken, verified.matricule);
       if (!studentDoc) {
         return jsonResponse({ success: false, error: 'Compte introuvable.' }, 404);
       }
@@ -1317,6 +1414,7 @@ async function handleTicketSyncPost(request: Request, env: any): Promise<Respons
 
       const canonicalMat = String(studentDoc.data.matricule || verified.matricule).trim().toUpperCase();
       const savedTickets = await collectAndReconcileStudentTickets({
+        env,
         oauthToken,
         studentDoc,
         canonicalMatricule: canonicalMat,

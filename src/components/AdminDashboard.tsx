@@ -36,7 +36,8 @@ import {
   Unlock,
   Bell,
   Send,
-  Sparkles
+  Sparkles,
+  Database
 } from 'lucide-react';
 import { Dish, Canteen, CrowdLevel, UserProfile, MealTicket } from '../types';
 import { ImageWithLoader } from './ImageWithLoader';
@@ -56,10 +57,12 @@ import {
   deduplicateTickets,
   loginWithGoogleFirebase,
   getAdminToken,
+  buildAdminHeaders,
   StudentCoordinates
 } from '../services/studentAuth';
 import { auth } from '../services/firebase';
 import { subscribeToFirebaseAuthState } from '../services/firebaseAuthClient';
+import { getLastQuotaExceededAt } from '../services/firestoreRestClient';
 import {
   getPushAdminStats,
   broadcastPushNotification,
@@ -189,6 +192,22 @@ export const AdminDashboard: React.FC<Props> = ({
   const [manualScanResult, setManualScanResult] = useState<{ status: string; message: string; ticket?: MealTicket; studentCoordinates?: StudentCoordinates } | null>(null);
   const [isVerifyingManual, setIsVerifyingManual] = useState(false);
 
+  // Cloudflare SQLite Storage & Migration state
+  const [firestoreQuotaExceeded, setFirestoreQuotaExceeded] = useState<boolean>(() => Boolean(getLastQuotaExceededAt()));
+  const [quotaBannerDismissed, setQuotaBannerDismissed] = useState<boolean>(false);
+  const [storageStatus, setStorageStatus] = useState<{
+    engine: string;
+    freeTierLimits?: { storageGb: number; dailyRowReads: number };
+    totalDocs: number;
+    databaseSizeBytes: number;
+    counts: Record<string, number>;
+    migratedCollections: string[];
+    pendingCollections: string[];
+  } | null>(null);
+  const [isLoadingStorage, setIsLoadingStorage] = useState<boolean>(false);
+  const [isMigratingFirestore, setIsMigratingFirestore] = useState<boolean>(false);
+  const [migrationBannerInfo, setMigrationBannerInfo] = useState<{ type: 'success' | 'warning' | 'error'; text: string } | null>(null);
+
   // Subscribe to Firebase Auth & Drive Auth once on mount
   useEffect(() => {
     const unsubscribeFbAuth = subscribeToFirebaseAuthState((u) => {
@@ -205,18 +224,22 @@ export const AdminDashboard: React.FC<Props> = ({
       }
     });
 
+    const onQuotaEvent = () => {
+      setFirestoreQuotaExceeded(true);
+      setQuotaBannerDismissed(false);
+    };
+    window.addEventListener('crou:firestore-quota', onQuotaEvent);
+
     return () => {
       unsubscribeFbAuth();
       unsubscribeDrive();
+      window.removeEventListener('crou:firestore-quota', onQuotaEvent);
     };
   }, []);
 
-  // Re-attach real-time Firestore listeners whenever Firebase Auth Admin state becomes verified
+  // Re-attach Worker SQLite listeners and load storage status whenever admin session updates
   useEffect(() => {
-    if (fbAuthUser && fbAuthUser.emailVerified) {
-      getAllRegisteredStudents().then(setStudents).catch(() => {});
-      getActiveDailyLedger().then(setDailyLedger).catch(() => {});
-    }
+    void loadStorageStatus();
 
     const unsubscribeStudents = subscribeToStudentsRegistry(
       (liveStudents) => {
@@ -227,8 +250,10 @@ export const AdminDashboard: React.FC<Props> = ({
         const msg = String(err?.code || err?.message || '');
         if (msg.includes('permission')) {
           setRegistryAuthError(
-            "Droits Admin Firebase requis pour lire tous les inscrits Cloud. Connectez-vous avec votre compte Google Admin (metroone110@gmail.com)."
+            "Session Admin requise pour lire le registre complet. Reconnectez-vous en tant qu'administrateur CROU."
           );
+        } else if (msg.includes('resource-exhausted') || msg.toUpperCase().includes('RESOURCE_EXHAUSTED')) {
+          setFirestoreQuotaExceeded(true);
         }
       }
     );
@@ -248,6 +273,88 @@ export const AdminDashboard: React.FC<Props> = ({
     };
   }, [fbAuthUser?.uid, fbAuthUser?.emailVerified]);
 
+  const loadStorageStatus = async () => {
+    try {
+      const headers = await buildAdminHeaders();
+      if (!headers) return;
+      setIsLoadingStorage(true);
+      const res = await fetch('/api/admin/storage-status', { headers });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.success) {
+        setStorageStatus(data);
+      }
+    } catch {
+      // Ignore silent status fetch error
+    } finally {
+      setIsLoadingStorage(false);
+    }
+  };
+
+  const handleMigrateFromFirestore = async () => {
+    setIsMigratingFirestore(true);
+    setMigrationBannerInfo(null);
+    try {
+      const headers = await buildAdminHeaders();
+      if (!headers) {
+        setMigrationBannerInfo({
+          type: 'error',
+          text: "Session administrateur requise pour importer les anciennes données Firebase.",
+        });
+        return;
+      }
+      const res = await fetch('/api/admin/migrate-from-firestore', {
+        method: 'POST',
+        headers: {
+          ...headers,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ force: true }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.success) {
+        setMigrationBannerInfo({
+          type: 'error',
+          text: data?.error || "Impossible d'importer les données Firebase pour le moment.",
+        });
+        return;
+      }
+      if (data.status) {
+        setStorageStatus(data.status);
+      }
+      if (data.quotaPending) {
+        setFirestoreQuotaExceeded(true);
+        setQuotaBannerDismissed(false);
+        setMigrationBannerInfo({
+          type: 'warning',
+          text: `Import partiel (${data.totalImported || 0} élément(s) récupéré(s)). Le quota gratuit Google Firestore (429) bloque encore la lecture des anciennes archives jusqu'à ~08h00 Côte d'Ivoire, mais toutes vos nouvelles opérations tournent déjà sans limite sur Cloudflare SQLite.`,
+        });
+      } else {
+        setFirestoreQuotaExceeded(false);
+        setMigrationBannerInfo({
+          type: 'success',
+          text:
+            (data.totalImported || 0) > 0
+              ? `Importation réussie : ${data.totalImported} enregistrement(s) transféré(s) depuis Firebase vers Cloudflare SQLite !`
+              : 'Toutes les collections Firebase accessibles sont déjà synchronisées dans Cloudflare SQLite.',
+        });
+        if ((data.totalImported || 0) > 0) {
+          await Promise.allSettled([
+            loadRegistryData(true),
+            loadLedgerData(true),
+            loadPushStats(true),
+          ]);
+        }
+      }
+    } catch (err: any) {
+      setMigrationBannerInfo({
+        type: 'error',
+        text: err?.message || "Erreur réseau lors de l'importation Firebase.",
+      });
+    } finally {
+      setIsMigratingFirestore(false);
+    }
+  };
+
   const handleConnectAdminGoogle = async () => {
     setIsConnectingAdminGoogle(true);
     try {
@@ -256,6 +363,7 @@ export const AdminDashboard: React.FC<Props> = ({
         setActionSuccessNotice(`Session Firebase Admin vérifiée (${res.user.email}). Accès Cloud complet activé.`);
         loadRegistryData();
         loadLedgerData();
+        void loadStorageStatus();
       } else {
         setActionSuccessNotice(res.error || 'Connexion Google Admin annulée ou non autorisée.');
       }
@@ -268,8 +376,8 @@ export const AdminDashboard: React.FC<Props> = ({
     }
   };
 
-  const loadRegistryData = async () => {
-    const list = await getAllRegisteredStudents();
+  const loadRegistryData = async (force = false) => {
+    const list = await getAllRegisteredStudents({ force });
     setStudents(list);
     setFraudLogs(getFraudAuditLogs());
   };
@@ -278,9 +386,14 @@ export const AdminDashboard: React.FC<Props> = ({
     setIsRefreshingRegistry(true);
     try {
       await syncAllLocalAccountsToFirestore();
-      const updated = await getAllRegisteredStudents();
+      const updated = await getAllRegisteredStudents({ force: true });
       setStudents(updated);
-      setActionSuccessNotice('Synchronisation Cloud Firestore effectuée : tous les comptes sont à jour.');
+      await Promise.allSettled([
+        loadLedgerData(true),
+        loadPushStats(true),
+        loadStorageStatus(),
+      ]);
+      setActionSuccessNotice('Synchronisation Cloudflare SQLite effectuée : tous les comptes et données sont à jour.');
       setTimeout(() => setActionSuccessNotice(null), 3500);
     } catch (err) {
       console.warn('Sync error:', err);
@@ -289,8 +402,8 @@ export const AdminDashboard: React.FC<Props> = ({
     }
   };
 
-  const loadLedgerData = async () => {
-    const stats = await getActiveDailyLedger();
+  const loadLedgerData = async (force = false) => {
+    const stats = await getActiveDailyLedger({ force });
     setDailyLedger(stats);
   };
 
@@ -595,12 +708,15 @@ export const AdminDashboard: React.FC<Props> = ({
     return matMatch || nameMatch;
   });
 
-  const loadPushStats = async () => {
+  const loadPushStats = async (force = false) => {
     setIsLoadingPushStats(true);
     setPushError(null);
     try {
-      const stats = await getPushAdminStats();
+      const stats = await getPushAdminStats(force);
       setPushStats(stats);
+      if (stats.quotaExceeded) {
+        setFirestoreQuotaExceeded(true);
+      }
     } catch (err: any) {
       setPushError(err?.message || 'Impossible de charger les statistiques notifications.');
     } finally {
@@ -780,14 +896,14 @@ export const AdminDashboard: React.FC<Props> = ({
         </div>
       )}
 
-      {/* Firebase Auth Admin Verification Prompt (when logged in locally without Google Firebase Auth) */}
+      {/* Admin Session Verification Prompt */}
       {(!fbAuthUser?.emailVerified && !getAdminToken()) && (
         <div className="bg-amber-50 border-b border-amber-200 px-4 py-3">
           <div className="max-w-6xl mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex items-start sm:items-center gap-2.5 text-xs text-amber-950">
               <AlertTriangle className="w-4 h-4 text-amber-600 flex-shrink-0 mt-0.5 sm:mt-0" />
               <span>
-                <strong>Mode local sans jeton Firebase Admin :</strong> connectez votre compte Google Administrateur pour modifier le menu, consulter tout le registre et valider les scans en ligne sur Firestore.
+                <strong>Session Administrateur requise :</strong> connectez votre compte Google Administrateur (ou utilisez l&apos;accès CROU) pour gérer le menu, le registre étudiant et la base Cloudflare SQLite.
               </span>
             </div>
             <button
@@ -796,8 +912,132 @@ export const AdminDashboard: React.FC<Props> = ({
               onClick={handleConnectAdminGoogle}
               className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold rounded-xl transition-all flex-shrink-0 cursor-pointer disabled:opacity-50"
             >
-              {isConnectingAdminGoogle ? 'Connexion...' : 'Connecter Google Admin (Firebase Auth)'}
+              {isConnectingAdminGoogle ? 'Connexion...' : 'Connecter Google Admin'}
             </button>
+          </div>
+        </div>
+      )}
+
+      {/* Cloudflare SQLite Storage & Migration Panel */}
+      {(storageStatus || (firestoreQuotaExceeded && !quotaBannerDismissed) || migrationBannerInfo) && (
+        <div className="bg-slate-50 border-b border-slate-200 px-4 py-3">
+          <div className="max-w-6xl mx-auto space-y-2.5">
+            {storageStatus && (
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 bg-white border border-slate-200 rounded-2xl px-4 py-3 shadow-2xs">
+                <div className="flex items-start sm:items-center gap-3">
+                  <div className="w-9 h-9 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center flex-shrink-0">
+                    <Database className="w-4 h-4" />
+                  </div>
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-xs font-black text-slate-900">
+                        Stockage Cloudflare SQLite actif
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                        5 Go · 5M lectures/jour · Sans carte bancaire
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-600">
+                      <span className="px-2 py-0.5 rounded-md bg-slate-100 font-semibold">
+                        Étudiants : <strong className="text-slate-900">{storageStatus.counts?.students ?? 0}</strong>
+                      </span>
+                      <span className="px-2 py-0.5 rounded-md bg-slate-100 font-semibold">
+                        Tickets : <strong className="text-slate-900">{storageStatus.counts?.tickets ?? 0}</strong>
+                      </span>
+                      <span className="px-2 py-0.5 rounded-md bg-slate-100 font-semibold">
+                        Plats : <strong className="text-slate-900">{storageStatus.counts?.crou_dishes ?? 0}</strong>
+                      </span>
+                      <span className="px-2 py-0.5 rounded-md bg-slate-100 font-semibold">
+                        Push : <strong className="text-slate-900">{storageStatus.counts?.fcm_tokens ?? 0}</strong>
+                      </span>
+                      {storageStatus.pendingCollections && storageStatus.pendingCollections.length > 0 && (
+                        <span className="px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200 font-semibold">
+                          En attente d&apos;import Firebase : {storageStatus.pendingCollections.length} collection(s)
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={isLoadingStorage}
+                    onClick={() => void loadStorageStatus()}
+                    className="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold inline-flex items-center space-x-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${isLoadingStorage ? 'animate-spin' : ''}`} />
+                    <span>Vérifier</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isMigratingFirestore}
+                    onClick={() => void handleMigrateFromFirestore()}
+                    className="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold inline-flex items-center space-x-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    <UploadCloud className={`w-3.5 h-3.5 ${isMigratingFirestore ? 'animate-pulse' : ''}`} />
+                    <span>
+                      {isMigratingFirestore
+                        ? 'Importation Firebase...'
+                        : 'Importer mes anciennes données Firebase'}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {migrationBannerInfo && (
+              <div
+                className={`rounded-2xl border px-4 py-2.5 text-xs flex items-start justify-between gap-3 ${
+                  migrationBannerInfo.type === 'success'
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                    : migrationBannerInfo.type === 'warning'
+                    ? 'bg-amber-50 border-amber-200 text-amber-950'
+                    : 'bg-red-50 border-red-200 text-red-900'
+                }`}
+              >
+                <div className="flex items-start gap-2">
+                  {migrationBannerInfo.type === 'success' ? (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 flex-shrink-0 mt-0.5" />
+                  ) : (
+                    <AlertTriangle className="w-4 h-4 text-amber-600 flex-shrink-0 mt-0.5" />
+                  )}
+                  <span>{migrationBannerInfo.text}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setMigrationBannerInfo(null)}
+                  className="p-0.5 opacity-60 hover:opacity-100 cursor-pointer"
+                  aria-label="Fermer le message"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            )}
+
+            {(firestoreQuotaExceeded || (storageStatus?.pendingCollections?.length || 0) > 0) && !quotaBannerDismissed && (
+              <div className="bg-amber-50 border border-amber-200 rounded-2xl px-4 py-2.5 flex items-start justify-between gap-3">
+                <div className="flex items-start gap-2.5 text-xs text-amber-950">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 flex-shrink-0 mt-0.5" />
+                  <div className="space-y-0.5">
+                    <p>
+                      <strong>Aucune donnée perdue :</strong> vos nouvelles inscriptions, ventes, tickets, plats et notifications fonctionnent désormais à 100 % sur <strong>Cloudflare SQLite</strong> (sans quota bloquant ni carte bancaire).
+                    </p>
+                    <p className="text-[11px] text-amber-800">
+                      Si d&apos;anciennes archives Firebase attendent encore l&apos;importation à cause du quota quotidien Google (429), elles se transféreront automatiquement dès la réinitialisation Google (~08h00 Côte d&apos;Ivoire) ou en cliquant sur « Importer mes anciennes données Firebase ».
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setQuotaBannerDismissed(true)}
+                  className="p-1 text-amber-600 hover:text-amber-900 rounded-lg cursor-pointer flex-shrink-0"
+                  aria-label="Fermer l'information"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -824,8 +1064,8 @@ export const AdminDashboard: React.FC<Props> = ({
                 <div className="flex items-center space-x-2">
                   <button
                     type="button"
-                    onClick={loadLedgerData}
-                    className="p-2 bg-white border border-slate-200 hover:bg-slate-50 rounded-xl text-slate-600 transition-colors shadow-xs"
+                    onClick={() => void loadLedgerData(true)}
+                    className="p-2 bg-white border border-slate-200 hover:bg-slate-50 rounded-xl text-slate-600 transition-colors shadow-xs cursor-pointer"
                     title="Actualiser les compteurs"
                   >
                     <RefreshCw className="w-4 h-4" />
@@ -1006,7 +1246,7 @@ export const AdminDashboard: React.FC<Props> = ({
                   <span>Garantie de Conservation Intégrale des Données</span>
                 </div>
                 <p className="text-xs text-slate-300 max-w-2xl leading-relaxed">
-                  À minuit, le système bascule automatiquement sur un nouveau jour à 0 ticket, tandis que l'ensemble des ventes et tickets de la veille est archivé définitivement dans le registre sécurisé Firestore et local. Aucune donnée d'étudiant n'est jamais effacée.
+                  À minuit, le système bascule automatiquement sur un nouveau jour à 0 ticket, tandis que l'ensemble des ventes et tickets de la veille est archivé définitivement dans la base sécurisée Cloudflare SQLite et localement. Aucune donnée d'étudiant n'est jamais effacée.
                 </p>
               </div>
 
@@ -1369,13 +1609,13 @@ export const AdminDashboard: React.FC<Props> = ({
                 </div>
               </div>
 
-              {(!fbAuthUser || !fbAuthUser.emailVerified || registryAuthError) && (
+              {(((!fbAuthUser || !fbAuthUser.emailVerified) && !getAdminToken()) || registryAuthError) && (
                 <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-amber-950">
                   <div className="flex items-start gap-2">
                     <AlertTriangle className="w-4 h-4 text-amber-600 flex-shrink-0 mt-0.5" />
                     <span>
                       {registryAuthError ||
-                        "Pour charger les étudiants inscrits depuis tous les téléphones (Firestore Cloud), connectez votre compte Google Admin ci-contre."}
+                        "Pour charger les étudiants inscrits depuis la base Cloudflare SQLite, connectez votre compte Google Admin ci-contre."}
                     </span>
                   </div>
                   <button
@@ -1583,8 +1823,8 @@ export const AdminDashboard: React.FC<Props> = ({
 
                 <button
                   type="button"
-                  onClick={loadRegistryData}
-                  className="p-2 border border-slate-200 hover:bg-slate-50 rounded-xl text-slate-600 transition-colors"
+                  onClick={() => void loadRegistryData(true)}
+                  className="p-2 border border-slate-200 hover:bg-slate-50 rounded-xl text-slate-600 transition-colors cursor-pointer"
                   title="Actualiser"
                 >
                   <RefreshCw className="w-4 h-4" />
@@ -1905,7 +2145,7 @@ export const AdminDashboard: React.FC<Props> = ({
                 </div>
                 <button
                   type="button"
-                  onClick={() => void loadPushStats()}
+                  onClick={() => void loadPushStats(true)}
                   disabled={isLoadingPushStats}
                   className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold inline-flex items-center space-x-1.5 cursor-pointer disabled:opacity-50"
                 >
@@ -1918,19 +2158,19 @@ export const AdminDashboard: React.FC<Props> = ({
                 <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200">
                   <span className="text-[11px] font-bold text-slate-500 uppercase">Appareils abonnés</span>
                   <p className="text-2xl font-black text-slate-900 mt-1 tabular-nums">
-                    {pushStats ? pushStats.activeDevices : '—'}
+                    {pushStats && typeof pushStats.activeDevices === 'number' ? pushStats.activeDevices : '—'}
                   </p>
                 </div>
                 <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200">
                   <span className="text-[11px] font-bold text-slate-500 uppercase">iPhone PWA</span>
                   <p className="text-2xl font-black text-slate-900 mt-1 tabular-nums">
-                    {pushStats ? pushStats.iosCount : '—'}
+                    {pushStats && typeof pushStats.iosCount === 'number' ? pushStats.iosCount : '—'}
                   </p>
                 </div>
                 <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200">
                   <span className="text-[11px] font-bold text-slate-500 uppercase">Android</span>
                   <p className="text-2xl font-black text-slate-900 mt-1 tabular-nums">
-                    {pushStats ? pushStats.androidCount : '—'}
+                    {pushStats && typeof pushStats.androidCount === 'number' ? pushStats.androidCount : '—'}
                   </p>
                 </div>
                 <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200">
@@ -1949,6 +2189,13 @@ export const AdminDashboard: React.FC<Props> = ({
                   </button>
                 </div>
               </div>
+
+              {pushStats?.warning && (
+                <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-xs font-semibold text-amber-900 flex items-start space-x-2">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 flex-shrink-0 mt-0.5" />
+                  <span>{pushStats.warning}</span>
+                </div>
+              )}
 
               {pushError && (
                 <div className="p-3.5 rounded-2xl bg-red-50 border border-red-200 text-xs font-semibold text-red-700 flex items-start space-x-2">

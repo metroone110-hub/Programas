@@ -5,7 +5,9 @@ import {
   fetchDailyLedgerRest,
   saveDailyLedgerRest,
   fetchDailyArchivesRest,
-  saveDailyArchiveRest
+  saveDailyArchiveRest,
+  FirestoreQuotaError,
+  markFirestoreQuotaExceeded
 } from './firestoreRestClient';
 
 export interface DailyLedgerStats {
@@ -120,119 +122,165 @@ function readLocalDailyLedger(): DailyLedgerStats | null {
  * pour garantir des chiffres STRICTEMENT IDENTIQUES sur tous les appareils (téléphone, tablette, ordinateur).
  * N'écrase JAMAIS les données cloud par des zéros d'un appareil neuf !
  */
-export async function getActiveDailyLedger(): Promise<DailyLedgerStats> {
-  const todayStr = getTodayDateString();
-  const localStats = readLocalDailyLedger();
+let inFlightLedgerPromise: Promise<DailyLedgerStats> | null = null;
+let lastLedgerFetchAt = 0;
 
-  // Si un ancien jour non clôturé traîne localement avec de vraies opérations, on l'archive sans écraser aujourd'hui
-  if (localStats && localStats.date && localStats.date !== todayStr) {
-    if (localStats.totalTicketsSold > 0 || localStats.mealsValidated > 0 || (localStats.servedTickets?.length || 0) > 0) {
-      await archivePastDay(localStats);
-    }
+export async function getActiveDailyLedger(options?: { force?: boolean }): Promise<DailyLedgerStats> {
+  const now = Date.now();
+  const localStats = readLocalDailyLedger();
+  const todayStr = getTodayDateString();
+
+  if (!options?.force && localStats && localStats.date === todayStr && now - lastLedgerFetchAt < 15000) {
+    return normalizeLedgerStats(localStats, todayStr);
+  }
+  if (inFlightLedgerPromise && !options?.force) {
+    return inFlightLedgerPromise;
   }
 
-  let cloudStats: DailyLedgerStats | null = null;
-
-  // 0. Voie serveur Admin (/api/admin/ledger) via Service Account
-  try {
-    const adminHeaders = await getAdminLedgerHeaders();
-    if (adminHeaders) {
-      const apiRes = await fetch(`/api/admin/ledger?date=${encodeURIComponent(todayStr)}`, {
-        headers: adminHeaders,
-        cache: 'no-store'
-      });
-      if (apiRes.ok && (apiRes.headers.get('content-type') || '').includes('application/json')) {
-        const data: any = await apiRes.json();
-        if (data?.success && data?.ledger) {
-          cloudStats = normalizeLedgerStats(data.ledger, todayStr);
-          saveDailyLedgerLocally(cloudStats);
-          return cloudStats;
-        }
+  const run = async (): Promise<DailyLedgerStats> => {
+    // Si un ancien jour non clôturé traîne localement avec de vraies opérations, on l'archive sans écraser aujourd'hui
+    if (localStats && localStats.date && localStats.date !== todayStr) {
+      if (localStats.totalTicketsSold > 0 || localStats.mealsValidated > 0 || (localStats.servedTickets?.length || 0) > 0) {
+        await archivePastDay(localStats);
       }
     }
-  } catch {}
 
-  // 1. Lecture Firestore REST (fiable sur tous les réseaux) et SDK en parallèle
-  try {
-    const [restDoc, sdkSnap] = await Promise.all([
-      fetchDailyLedgerRest(todayStr).catch(() => null),
-      getDoc(doc(db, 'daily_ledgers', todayStr)).catch(() => null)
-    ]);
+    let cloudStats: DailyLedgerStats | null = null;
+    let cloudQuotaOrNetworkError = false;
+    let workerUnavailable = false;
 
-    const sdkData = sdkSnap && sdkSnap.exists() ? (sdkSnap.data() as DailyLedgerStats) : null;
+    // 0. Voie serveur Admin (/api/admin/ledger -> Cloudflare SQLite VAULT)
+    try {
+      const adminHeaders = await getAdminLedgerHeaders();
+      if (adminHeaders) {
+        const apiRes = await fetch(`/api/admin/ledger?date=${encodeURIComponent(todayStr)}`, {
+          headers: adminHeaders,
+          cache: 'no-store'
+        });
+        const ct = apiRes.headers.get('content-type') || '';
+        const data: any = ct.includes('application/json') ? await apiRes.json().catch(() => null) : null;
 
-    if (restDoc && sdkData) {
-      // Prendre la version la plus avancée / riche
-      const restScore = (restDoc.totalTicketsSold || 0) + (restDoc.mealsValidated || 0) + (restDoc.revenueCollected || 0);
-      const sdkScore = (sdkData.totalTicketsSold || 0) + (sdkData.mealsValidated || 0) + (sdkData.revenueCollected || 0);
-      cloudStats = normalizeLedgerStats(sdkScore >= restScore ? sdkData : restDoc, todayStr);
-    } else if (sdkData) {
-      cloudStats = normalizeLedgerStats(sdkData, todayStr);
-    } else if (restDoc) {
-      cloudStats = normalizeLedgerStats(restDoc, todayStr);
+        if (apiRes.status === 429 || data?.quotaExceeded) {
+          cloudQuotaOrNetworkError = true;
+          markFirestoreQuotaExceeded('ledger');
+        } else if (apiRes.status === 404 || !ct.includes('application/json')) {
+          workerUnavailable = true;
+        } else if (apiRes.ok && data?.success && data?.ledger) {
+          cloudStats = normalizeLedgerStats(data.ledger, todayStr);
+          saveDailyLedgerLocally(cloudStats);
+          lastLedgerFetchAt = Date.now();
+          return cloudStats;
+        } else {
+          // Réponse autoritaire du Worker (401/403/etc.) : ne pas tomber sur Firestore
+          if (localStats && localStats.date === todayStr) {
+            return normalizeLedgerStats(localStats, todayStr);
+          }
+          return createFreshDayStats(todayStr);
+        }
+      }
+    } catch {
+      workerUnavailable = true;
     }
-  } catch (err) {
-    console.warn('Firestore getActiveDailyLedger note:', err);
-  }
 
-  if (cloudStats) {
-    saveDailyLedgerLocally(cloudStats);
-    return cloudStats;
-  }
+    // Si l'endpoint serveur a déjà signalé un dépassement de quota (429), ou si le Worker est actif sans auth admin, NE PAS spammer Firestore !
+    if (cloudQuotaOrNetworkError || !workerUnavailable) {
+      if (localStats && localStats.date === todayStr) {
+        return normalizeLedgerStats(localStats, todayStr);
+      }
+      return createFreshDayStats(todayStr);
+    }
 
-  // 2. Fallback si aucun document cloud n'existe encore pour aujourd'hui :
-  // Si cet appareil possède déjà des ventes enregistrées aujourd'hui, on les pousse vers le cloud
-  if (localStats && localStats.date === todayStr && (localStats.totalTicketsSold > 0 || localStats.mealsValidated > 0)) {
-    const normalizedLocal = normalizeLedgerStats(localStats, todayStr);
-    await syncStatsToFirestore(normalizedLocal);
-    return normalizedLocal;
-  }
+    // 1. Fallback dev local sans Worker : Lecture unique Firestore REST (ou SDK)
+    try {
+      const restDoc = await fetchDailyLedgerRest(todayStr);
+      if (restDoc) {
+        cloudStats = normalizeLedgerStats(restDoc, todayStr);
+      } else if (auth.currentUser && auth.currentUser.emailVerified) {
+        const sdkSnap = await getDoc(doc(db, 'daily_ledgers', todayStr)).catch((err: any) => {
+          if (String(err?.code || '').includes('resource-exhausted')) {
+            cloudQuotaOrNetworkError = true;
+            markFirestoreQuotaExceeded('ledger');
+          }
+          return null;
+        });
+        if (sdkSnap && sdkSnap.exists()) {
+          cloudStats = normalizeLedgerStats(sdkSnap.data() as DailyLedgerStats, todayStr);
+        }
+      }
+    } catch (err: any) {
+      if (err instanceof FirestoreQuotaError || String(err?.code || '').includes('resource-exhausted')) {
+        cloudQuotaOrNetworkError = true;
+        markFirestoreQuotaExceeded('ledger');
+      } else {
+        console.warn('Firestore getActiveDailyLedger note:', err);
+      }
+    }
 
-  const fresh = createFreshDayStats(todayStr);
-  saveDailyLedgerLocally(fresh);
-  return fresh;
+    if (cloudStats) {
+      saveDailyLedgerLocally(cloudStats);
+      lastLedgerFetchAt = Date.now();
+      return cloudStats;
+    }
+
+    if (cloudQuotaOrNetworkError) {
+      if (localStats && localStats.date === todayStr) {
+        return normalizeLedgerStats(localStats, todayStr);
+      }
+      return createFreshDayStats(todayStr);
+    }
+
+    // 2. Fallback si aucun document cloud n'existe encore pour aujourd'hui :
+    if (localStats && localStats.date === todayStr && (localStats.totalTicketsSold > 0 || localStats.mealsValidated > 0)) {
+      const normalizedLocal = normalizeLedgerStats(localStats, todayStr);
+      await syncStatsToFirestore(normalizedLocal);
+      lastLedgerFetchAt = Date.now();
+      return normalizedLocal;
+    }
+
+    const fresh = createFreshDayStats(todayStr);
+    saveDailyLedgerLocally(fresh);
+    lastLedgerFetchAt = Date.now();
+    return fresh;
+  };
+
+  inFlightLedgerPromise = run().finally(() => {
+    inFlightLedgerPromise = null;
+  });
+  return inFlightLedgerPromise;
 }
 
 /**
- * Écoute en temps réel le registre journalier dans Cloud Firestore
- * Tout achat ou scan sur n'importe quel téléphone met instantanément à jour tous les écrans Admin
+ * Synchronise le registre journalier via /api/admin/ledger (Cloudflare SQLite, sans onSnapshot Firestore 429)
  */
 export function subscribeToActiveDailyLedger(onUpdate: (stats: DailyLedgerStats) => void): () => void {
   const todayStr = getTodayDateString();
+  let stopped = false;
 
-  // Chargement immédiat via REST + SDK (ne reste jamais bloqué sur 0)
-  getActiveDailyLedger().then(onUpdate).catch(() => {});
-
-  try {
-    const dayRef = doc(db, 'daily_ledgers', todayStr);
-    const unsub = onSnapshot(
-      dayRef,
-      (snapshot) => {
-        if (snapshot.exists()) {
-          const normalized = normalizeLedgerStats(snapshot.data(), todayStr);
-          saveDailyLedgerLocally(normalized);
-          onUpdate(normalized);
-        }
-      },
-      (err) => {
-        console.warn('subscribeToActiveDailyLedger snapshot note:', err);
-      }
-    );
-    const pollTimer = window.setInterval(() => {
-      try {
-        if (localStorage.getItem('crou_admin_token')) {
-          getActiveDailyLedger().then(onUpdate).catch(() => {});
-        }
-      } catch {}
-    }, 8000);
-    return () => {
-      window.clearInterval(pollTimer);
-      unsub();
-    };
-  } catch (err) {
-    console.warn('subscribeToActiveDailyLedger error:', err);
-    return () => {};
+  // Afficher le cache local immédiatement pendant la synchro cloud
+  const local = readLocalDailyLedger();
+  if (local && local.date === todayStr) {
+    onUpdate(normalizeLedgerStats(local, todayStr));
   }
+
+  getActiveDailyLedger().then((stats) => {
+    if (!stopped) onUpdate(stats);
+  }).catch(() => {});
+
+  const intervalId = typeof window !== 'undefined'
+    ? window.setInterval(() => {
+        if (stopped || (typeof document !== 'undefined' && document.hidden)) return;
+        getActiveDailyLedger({ force: true }).then((stats) => {
+          if (!stopped) onUpdate(stats);
+        }).catch(() => {});
+      }, 45_000)
+    : null;
+
+  return () => {
+    stopped = true;
+    if (intervalId !== null && typeof window !== 'undefined') {
+      window.clearInterval(intervalId);
+    }
+  };
 }
 
 /**
@@ -320,11 +368,47 @@ export function reconcileDailyLedgerWithStudents(
 }
 
 /**
- * Enregistrer une vente de tickets dans Firestore (Admin uniquement — échoue silencieusement côté étudiant sans bloquer l'achat).
+ * Enregistrer une vente de tickets via /api/admin/ledger (Admin uniquement — échoue silencieusement côté étudiant).
  */
 export async function recordTicketsSaleInLedger(ticketCount: number, pricePerTicket: number = 200): Promise<DailyLedgerStats> {
   const todayStr = getTodayDateString();
   const addedRevenue = ticketCount * pricePerTicket;
+
+  let workerUnavailable = false;
+  try {
+    const adminHeaders = await getAdminLedgerHeaders();
+    if (adminHeaders) {
+      const apiRes = await fetch('/api/admin/ledger', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...adminHeaders },
+        body: JSON.stringify({
+          action: 'record_sale',
+          quantity: ticketCount,
+          pricePerTicket
+        })
+      });
+      const ct = apiRes.headers.get('content-type') || '';
+      if (apiRes.ok && ct.includes('application/json')) {
+        const data: any = await apiRes.json().catch(() => null);
+        if (data?.success && data?.ledger) {
+          const normalized = normalizeLedgerStats(data.ledger, todayStr);
+          saveDailyLedgerLocally(normalized);
+          return normalized;
+        }
+      }
+      if (apiRes.status === 404 || !ct.includes('application/json')) {
+        workerUnavailable = true;
+      } else {
+        return readLocalDailyLedger() || createFreshDayStats(todayStr);
+      }
+    }
+  } catch {
+    workerUnavailable = true;
+  }
+
+  if (!workerUnavailable) {
+    return readLocalDailyLedger() || createFreshDayStats(todayStr);
+  }
 
   try {
     const dayRef = doc(db, 'daily_ledgers', todayStr);
@@ -357,7 +441,7 @@ export async function recordTicketsSaleInLedger(ticketCount: number, pricePerTic
 }
 
 /**
- * Enregistrer une validation de repas au tourniquet de manière ATOMIQUE et IDEMPOTENTE dans Firestore
+ * Enregistrer une validation de repas au tourniquet de manière ATOMIQUE et IDEMPOTENTE
  */
 export async function recordMealValidatedInLedger(ticket: MealTicket): Promise<DailyLedgerStats> {
   const todayStr = getTodayDateString();
@@ -370,6 +454,7 @@ export async function recordMealValidatedInLedger(ticket: MealTicket): Promise<D
     price: ticket.price || 200
   };
 
+  let workerUnavailable = false;
   try {
     const adminHeaders = await getAdminLedgerHeaders();
     if (adminHeaders) {
@@ -378,7 +463,8 @@ export async function recordMealValidatedInLedger(ticket: MealTicket): Promise<D
         headers: { 'Content-Type': 'application/json', ...adminHeaders },
         body: JSON.stringify({ action: 'record_validation', ticket })
       });
-      if (apiRes.ok && (apiRes.headers.get('content-type') || '').includes('application/json')) {
+      const ct = apiRes.headers.get('content-type') || '';
+      if (apiRes.ok && ct.includes('application/json')) {
         const data: any = await apiRes.json();
         if (data?.success && data?.ledger) {
           const normalized = normalizeLedgerStats(data.ledger, todayStr);
@@ -386,8 +472,19 @@ export async function recordMealValidatedInLedger(ticket: MealTicket): Promise<D
           return normalized;
         }
       }
+      if (apiRes.status === 404 || !ct.includes('application/json')) {
+        workerUnavailable = true;
+      } else {
+        return readLocalDailyLedger() || createFreshDayStats(todayStr);
+      }
     }
-  } catch {}
+  } catch {
+    workerUnavailable = true;
+  }
+
+  if (!workerUnavailable) {
+    return readLocalDailyLedger() || createFreshDayStats(todayStr);
+  }
 
   try {
     const dayRef = doc(db, 'daily_ledgers', todayStr);
@@ -439,7 +536,7 @@ export async function recordMealValidatedInLedger(ticket: MealTicket): Promise<D
 }
 
 /**
- * Archive a past day into the permanent historical ledger (Local + Firestore SDK + REST)
+ * Archive a past day into the permanent historical ledger (/api/admin/ledger -> Cloudflare SQLite)
  */
 export async function archivePastDay(pastDayStats: DailyLedgerStats): Promise<void> {
   const closedRecord: DailyLedgerStats = {
@@ -457,6 +554,35 @@ export async function archivePastDay(pastDayStats: DailyLedgerStats): Promise<vo
     // Ignore
   }
 
+  let workerUnavailable = false;
+  try {
+    const adminHeaders = await getAdminLedgerHeaders();
+    if (adminHeaders) {
+      const apiRes = await fetch('/api/admin/ledger', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...adminHeaders },
+        body: JSON.stringify({ action: 'archive_today' })
+      });
+      const ct = apiRes.headers.get('content-type') || '';
+      if (apiRes.ok && ct.includes('application/json')) {
+        const data: any = await apiRes.json().catch(() => null);
+        if (data?.ledger) {
+          saveDailyLedgerLocally(normalizeLedgerStats(data.ledger, getTodayDateString()));
+        }
+        return;
+      }
+      if (apiRes.status === 404 || !ct.includes('application/json')) {
+        workerUnavailable = true;
+      } else {
+        return;
+      }
+    }
+  } catch {
+    workerUnavailable = true;
+  }
+
+  if (!workerUnavailable) return;
+
   try {
     await saveDailyArchiveRest(closedRecord);
   } catch {}
@@ -470,7 +596,7 @@ export async function archivePastDay(pastDayStats: DailyLedgerStats): Promise<vo
 }
 
 /**
- * Get all historical archives of past days (Firestore Cloud + Local)
+ * Get all historical archives of past days (/api/admin/ledger -> Cloudflare SQLite + Local)
  */
 export async function getAllDailyArchives(): Promise<DailyLedgerStats[]> {
   const archivesMap: Record<string, DailyLedgerStats> = {};
@@ -488,6 +614,8 @@ export async function getAllDailyArchives(): Promise<DailyLedgerStats[]> {
   }
 
   // Server Admin endpoint first
+  let quotaHit = false;
+  let workerUnavailable = false;
   try {
     const adminHeaders = await getAdminLedgerHeaders();
     if (adminHeaders) {
@@ -495,40 +623,49 @@ export async function getAllDailyArchives(): Promise<DailyLedgerStats[]> {
         headers: adminHeaders,
         cache: 'no-store'
       });
-      if (apiRes.ok && (apiRes.headers.get('content-type') || '').includes('application/json')) {
-        const data: any = await apiRes.json();
-        if (data?.success && Array.isArray(data?.archives)) {
-          data.archives.forEach((a: any) => {
-            if (a && a.date) archivesMap[a.date] = normalizeLedgerStats(a, a.date);
-          });
-        }
+      const ct = apiRes.headers.get('content-type') || '';
+      const data: any = ct.includes('application/json') ? await apiRes.json().catch(() => null) : null;
+      if (apiRes.status === 429 || data?.quotaExceeded) {
+        quotaHit = true;
+        markFirestoreQuotaExceeded('archives');
+      } else if (apiRes.status === 404 || !ct.includes('application/json')) {
+        workerUnavailable = true;
+      } else if (apiRes.ok && data?.success && Array.isArray(data?.archives)) {
+        data.archives.forEach((a: any) => {
+          if (a && a.date) archivesMap[a.date] = normalizeLedgerStats(a, a.date);
+        });
+        const sortedApi = Object.values(archivesMap).sort((a, b) => b.date.localeCompare(a.date));
+        try {
+          localStorage.setItem(ARCHIVES_KEY, JSON.stringify(sortedApi));
+        } catch {}
+        return sortedApi;
       }
     }
-  } catch {}
+  } catch {
+    workerUnavailable = true;
+  }
 
-  // REST + SDK query for all cloud archives
-  try {
-    const [restArchives, sdkSnap] = await Promise.all([
-      fetchDailyArchivesRest().catch(() => []),
-      getDocs(collection(db, 'daily_archives')).catch(() => null)
-    ]);
-
-    restArchives.forEach((data: any) => {
-      if (data && data.date) {
-        archivesMap[data.date] = normalizeLedgerStats(data, data.date);
-      }
-    });
-
-    if (sdkSnap) {
-      sdkSnap.forEach(d => {
-        const data = d.data() as DailyLedgerStats;
+  if (!quotaHit && workerUnavailable) {
+    try {
+      const restArchives = await fetchDailyArchivesRest();
+      restArchives.forEach((data: any) => {
         if (data && data.date) {
           archivesMap[data.date] = normalizeLedgerStats(data, data.date);
         }
       });
+    } catch {
+      if (auth.currentUser && auth.currentUser.emailVerified) {
+        try {
+          const sdkSnap = await getDocs(collection(db, 'daily_archives'));
+          sdkSnap.forEach(d => {
+            const data = d.data() as DailyLedgerStats;
+            if (data && data.date) {
+              archivesMap[data.date] = normalizeLedgerStats(data, data.date);
+            }
+          });
+        } catch {}
+      }
     }
-  } catch {
-    // Ignore
   }
 
   const sorted = Object.values(archivesMap).sort((a, b) => b.date.localeCompare(a.date));

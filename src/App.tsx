@@ -204,10 +204,13 @@ export const App: React.FC = () => {
     };
   }, []);
 
+  const lastTicketSyncRef = useRef<number>(0);
+
   // Real-time student profile & tickets sync
   useEffect(() => {
     if (!user || !user.matricule) return;
 
+    lastTicketSyncRef.current = Date.now();
     syncStudentTicketsWithFirestore(user)
       .then((synced) => {
         if (synced && synced.isBlocked && synced.role === 'student') {
@@ -281,6 +284,8 @@ export const App: React.FC = () => {
     });
 
     const runSilentSync = () => {
+      if (Date.now() - lastTicketSyncRef.current < 60_000) return;
+      lastTicketSyncRef.current = Date.now();
       syncStudentTicketsWithFirestore(user)
         .then((synced) => {
           if (!synced || !synced.savedTickets) return;
@@ -307,24 +312,28 @@ export const App: React.FC = () => {
     };
     window.addEventListener('focus', onFocusOrVisible);
     document.addEventListener('visibilitychange', onFocusOrVisible);
-    const pollInterval = window.setInterval(() => {
-      if (document.visibilityState === 'visible') {
-        runSilentSync();
-      }
-    }, 25000);
+    const pollInterval = !firebaseUid
+      ? window.setInterval(() => {
+          if (document.visibilityState === 'visible') {
+            runSilentSync();
+          }
+        }, 180_000)
+      : null;
 
     return () => {
       unsubscribe();
       window.removeEventListener('focus', onFocusOrVisible);
       document.removeEventListener('visibilitychange', onFocusOrVisible);
-      window.clearInterval(pollInterval);
+      if (pollInterval) window.clearInterval(pollInterval);
     };
   }, [user?.matricule, firebaseUid]);
 
-  // Rafraîchir immédiatement dès que l'utilisateur ouvre l'onglet ou la modale Mes tickets
+  // Rafraîchir dès que l'utilisateur ouvre l'onglet ou la modale Mes tickets (avec anti-spam 60s)
   useEffect(() => {
     if (!user || !user.matricule) return;
     if (activeBottomTab !== 'tickets' && !showMyTicketsModal) return;
+    if (Date.now() - lastTicketSyncRef.current < 60_000) return;
+    lastTicketSyncRef.current = Date.now();
     syncStudentTicketsWithFirestore(user)
       .then((synced) => {
         if (!synced || !synced.savedTickets) return;
@@ -466,7 +475,7 @@ export const App: React.FC = () => {
 
           if (claimRes.alreadyClaimed) {
             clearPendingPayment();
-            const synced = claimRes.updatedUser || (await syncStudentTicketsWithFirestore(currentUser).catch(() => currentUser));
+            const synced = claimRes.updatedUser || (await syncStudentTicketsWithFirestore(currentUser, { force: true }).catch(() => currentUser));
             if (synced) setUser(synced);
           } else if (claimRes.success && claimRes.updatedUser) {
             if (!claimRes.serverRecorded && claimRes.generatedTickets && claimRes.generatedTickets.length > 0) {
@@ -523,7 +532,7 @@ export const App: React.FC = () => {
 
                 if (claimRes.alreadyClaimed) {
                   clearPendingPayment();
-                  const synced = claimRes.updatedUser || (await syncStudentTicketsWithFirestore(currentUser).catch(() => currentUser));
+                  const synced = claimRes.updatedUser || (await syncStudentTicketsWithFirestore(currentUser, { force: true }).catch(() => currentUser));
                   if (synced) setUser(synced);
                   showToast('Paiement déjà confirmé ! Vos tickets sont synchronisés.');
                   setActiveBottomTab('tickets');
@@ -1375,7 +1384,8 @@ export const App: React.FC = () => {
                     onGoToHomeBuy={() => setActiveBottomTab('home')}
                     onRefresh={async () => {
                       if (!user) return;
-                      const synced = await syncStudentTicketsWithFirestore(user);
+                      lastTicketSyncRef.current = Date.now();
+                      const synced = await syncStudentTicketsWithFirestore(user, { force: true });
                       if (synced) {
                         setUser(synced);
                         showToast('Tickets synchronisés.');

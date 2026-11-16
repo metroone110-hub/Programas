@@ -15,10 +15,23 @@
 import { RateLimiter, coarseLimit, rateLimit } from './worker/rateLimit.ts';
 import { QueueRadarRoom, handleQueueRadarRequest } from './worker/queueRadar.ts';
 import { handlePushRequest, handleScheduledPush } from './worker/pushMessaging.ts';
-import { handleTicketTransferRequest, getServiceAccountToken, verifyAdminAuth, fromFsDoc } from './worker/ticketTransfer.ts';
+import {
+  handleTicketTransferRequest,
+  getServiceAccountTokenOptional,
+  verifyAdminAuth,
+} from './worker/ticketTransfer.ts';
 import { handleBackendApiRequest, recordPendingJekoOrderAdmin, processJekoWebhookServer } from './worker/backendApi.ts';
+import {
+  ProgramasVault,
+  vaultListCollection,
+  vaultPutDoc,
+  vaultDeleteDoc,
+  migrateAllFirestoreCollectionsToVault,
+} from './worker/crouStore.ts';
 
-export { RateLimiter, QueueRadarRoom };
+const DISHES_CACHE_KEY = 'https://dishes-cache.internal/v1/crou_dishes';
+
+export { RateLimiter, QueueRadarRoom, ProgramasVault };
 
 const DEFAULT_JEKO_API_KEY = 'jeko_76053a559816e40d1db0edcf7976413a7aed85fdcc27cc6aadc0f0de9a9a85ec';
 const DEFAULT_JEKO_KEY_ID = '32d9d6ef-d182-47bc-82ba-9c92c41510f3';
@@ -106,7 +119,7 @@ async function verifyTurnstileToken(token, request, env, expectedAction = 'recha
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
 
     // 0. Coarse Rate Limiting (IP-based, Cloudflare binding — skip WebSocket upgrade)
@@ -487,10 +500,8 @@ export default {
       });
     }
 
-    // 6. Dishes Cloud Sync Proxy (/api/dishes) - 100% Service Account backed for public menu visibility & Admin CRUD
+    // 6. Dishes Cloud Sync Proxy (/api/dishes) - Stockage Cloudflare SQLite (5M lectures/j, 0 quota Firestore)
     if (url.pathname === '/api/dishes' || url.pathname.startsWith('/api/dishes/')) {
-      const FIRESTORE_BASE = 'https://firestore.googleapis.com/v1/projects/gen-lang-client-0578572037/databases/ai-studio-croumenurestou-b39ac6a3-5006-4e33-b867-e7ef5f24a19c/documents';
-      const FIRESTORE_API_KEY = 'AIzaSyAwxZhgcBaVbCaKTcqHo2V4ihZpnaQ6SDQ';
       const corsHeaders = {
         'Content-Type': 'application/json',
         'Access-Control-Allow-Origin': '*',
@@ -505,71 +516,69 @@ export default {
 
       if (request.method === 'GET') {
         try {
-          let oauthToken = '';
-          try {
-            oauthToken = await getServiceAccountToken(env);
-          } catch {}
-
-          const queryUrl = oauthToken
-            ? `${FIRESTORE_BASE}:runQuery`
-            : `${FIRESTORE_BASE}:runQuery?key=${FIRESTORE_API_KEY}`;
-          const headers = {
-            'Content-Type': 'application/json',
-            ...(oauthToken ? { 'Authorization': `Bearer ${oauthToken}` } : {})
-          };
-
-          const fsRes = await fetch(queryUrl, {
-            method: 'POST',
-            headers,
-            body: JSON.stringify({
-              structuredQuery: {
-                from: [{ collectionId: 'crou_dishes' }],
-                limit: 500
-              }
-            })
-          });
-
-          if (fsRes.ok) {
-            const rows = await fsRes.json();
-            const dishes = [];
-            if (Array.isArray(rows)) {
-              for (const r of rows) {
-                if (r.document && r.document.fields) {
-                  const parsed = fromFsDoc(r.document);
-                  const docId = parsed?.docId || (r.document.name || '').split('/').pop();
-                  const d = parsed?.data || {};
-                  const rawMeal = String(d.mealType || '').toLowerCase();
-                  const rawCat = String(d.category || '').toLowerCase();
-
-                  dishes.push({
-                    id: d.id || docId,
-                    name: d.name || 'Plat CROU',
-                    description: d.description || '',
-                    category: (rawCat === 'entree' || rawCat === 'dessert' || rawCat === 'boisson') ? rawCat : 'plat_principal',
-                    price: typeof d.price === 'number' ? d.price : 200,
-                    regularPrice: typeof d.regularPrice === 'number' ? d.regularPrice : 500,
-                    mealType: (rawMeal === 'diner' || rawMeal === 'soir') ? 'diner' : 'dejeuner',
-                    imageUrl: d.imageUrl || '',
-                    isAvailable: d.isAvailable !== false,
-                    canteenId: d.canteenId || 'all',
-                    tags: Array.isArray(d.tags) && d.tags.length > 0 ? d.tags : ['Distribution Officielle', 'Resto U'],
-                    rating: typeof d.rating === 'number' ? d.rating : 5.0,
-                    ratingCount: typeof d.ratingCount === 'number' ? d.ratingCount : 1
-                  });
-                }
+          const edgeCache = typeof caches !== 'undefined' ? caches.default : null;
+          const forceRefresh = url.searchParams.get('force') === '1';
+          if (edgeCache && !forceRefresh) {
+            const cachedRes = await edgeCache.match(DISHES_CACHE_KEY);
+            if (cachedRes) {
+              const cachedPayload = await cachedRes.json().catch(() => null);
+              if (cachedPayload && cachedPayload.success && Array.isArray(cachedPayload.dishes)) {
+                return new Response(JSON.stringify(cachedPayload), { status: 200, headers: corsHeaders });
               }
             }
-            return new Response(JSON.stringify({ success: true, dishes }), { status: 200, headers: corsHeaders });
           }
+
+          const oauthToken = await getServiceAccountTokenOptional(env);
+          const rows = await vaultListCollection(env, oauthToken, 'crou_dishes', 500);
+          const dishes = rows.map(({ docId, data }) => {
+            const d = data || {};
+            const rawMeal = String(d.mealType || '').toLowerCase();
+            const rawCat = String(d.category || '').toLowerCase();
+            return {
+              id: d.id || docId,
+              name: d.name || 'Plat CROU',
+              description: d.description || '',
+              category: (rawCat === 'entree' || rawCat === 'dessert' || rawCat === 'boisson') ? rawCat : 'plat_principal',
+              price: typeof d.price === 'number' ? d.price : Number(d.price || 200),
+              regularPrice: typeof d.regularPrice === 'number' ? d.regularPrice : Number(d.regularPrice || 500),
+              mealType: (rawMeal === 'diner' || rawMeal === 'soir') ? 'diner' : 'dejeuner',
+              imageUrl: d.imageUrl || '',
+              isAvailable: d.isAvailable !== false,
+              canteenId: d.canteenId || 'all',
+              tags: Array.isArray(d.tags) && d.tags.length > 0 ? d.tags : ['Distribution Officielle', 'Resto U'],
+              rating: typeof d.rating === 'number' ? d.rating : 5.0,
+              ratingCount: typeof d.ratingCount === 'number' ? d.ratingCount : 1
+            };
+          });
+
+          const payloadObj = { success: true, dishes };
+          if (edgeCache) {
+            const cachePutPromise = edgeCache.put(
+              DISHES_CACHE_KEY,
+              new Response(JSON.stringify(payloadObj), {
+                status: 200,
+                headers: {
+                  'Content-Type': 'application/json',
+                  'Cache-Control': 'public, max-age=120'
+                }
+              })
+            ).catch(() => {});
+            if (ctx && typeof ctx.waitUntil === 'function') {
+              ctx.waitUntil(cachePutPromise);
+            } else {
+              await cachePutPromise;
+            }
+          }
+          return new Response(JSON.stringify(payloadObj), { status: 200, headers: corsHeaders });
         } catch (e) {
           console.error('Worker fetch dishes err:', e);
+          return new Response(JSON.stringify({ success: false, dishes: [], error: e?.message || 'Erreur lecture plats.' }), { status: 500, headers: corsHeaders });
         }
-        return new Response(JSON.stringify({ success: false, dishes: [] }), { status: 500, headers: corsHeaders });
       }
 
       if (request.method === 'POST') {
         try {
-          const oauthToken = await getServiceAccountToken(env);
+          const oauthToken = await getServiceAccountTokenOptional(env);
           const adminCheck = await verifyAdminAuth(request, env, oauthToken);
           if (!adminCheck.ok) {
             return new Response(JSON.stringify({ success: false, error: adminCheck.message || 'Authentification Admin requise.' }), {
@@ -589,41 +598,29 @@ export default {
           const cleanCat = (rawCat === 'entree' || rawCat === 'dessert' || rawCat === 'boisson') ? rawCat : 'plat_principal';
 
           const docId = String(dish.id).trim();
-          const patchUrl = `${FIRESTORE_BASE}/crou_dishes/${encodeURIComponent(docId)}`;
-          const fsRes = await fetch(patchUrl, {
-            method: 'PATCH',
-            headers: {
-              'Content-Type': 'application/json',
-              'Authorization': `Bearer ${oauthToken}`
-            },
-            body: JSON.stringify({
-              fields: {
-                id: { stringValue: docId },
-                name: { stringValue: String(dish.name || 'Plat CROU') },
-                description: { stringValue: String(dish.description || '') },
-                category: { stringValue: cleanCat },
-                price: { integerValue: String(Math.round(Number(dish.price || 200))) },
-                regularPrice: { integerValue: String(Math.round(Number(dish.regularPrice || 500))) },
-                mealType: { stringValue: cleanMeal },
-                imageUrl: { stringValue: String(dish.imageUrl || '') },
-                isAvailable: { booleanValue: dish.isAvailable !== false },
-                canteenId: { stringValue: String(dish.canteenId || 'all') },
-                tags: { arrayValue: { values: (Array.isArray(dish.tags) && dish.tags.length ? dish.tags : ['Distribution Officielle', 'Resto U']).map(t => ({ stringValue: String(t) })) } },
-                rating: { doubleValue: Number(dish.rating || 5.0) },
-                ratingCount: { integerValue: String(Math.round(Number(dish.ratingCount || 1))) },
-                updatedAt: { stringValue: new Date().toISOString() },
-                updatedBy: { stringValue: String(adminCheck.email || adminCheck.username || 'admin') }
-              }
-            })
+          await vaultPutDoc(env, 'crou_dishes', docId, {
+            id: docId,
+            name: String(dish.name || 'Plat CROU'),
+            description: String(dish.description || ''),
+            category: cleanCat,
+            price: Math.round(Number(dish.price || 200)),
+            regularPrice: Math.round(Number(dish.regularPrice || 500)),
+            mealType: cleanMeal,
+            imageUrl: String(dish.imageUrl || ''),
+            isAvailable: dish.isAvailable !== false,
+            canteenId: String(dish.canteenId || 'all'),
+            tags: (Array.isArray(dish.tags) && dish.tags.length ? dish.tags : ['Distribution Officielle', 'Resto U']).map(t => String(t)),
+            rating: Number(dish.rating || 5.0),
+            ratingCount: Math.round(Number(dish.ratingCount || 1)),
+            updatedAt: new Date().toISOString(),
+            updatedBy: String(adminCheck.email || adminCheck.username || 'admin')
           });
 
-          if (!fsRes.ok) {
-            const errTxt = await fsRes.text().catch(() => '');
-            return new Response(JSON.stringify({ success: false, error: `Erreur Firestore (${fsRes.status}): ${errTxt.slice(0, 150)}` }), {
-              status: fsRes.status,
-              headers: corsHeaders
-            });
-          }
+          try {
+            if (typeof caches !== 'undefined' && caches.default) {
+              await caches.default.delete(DISHES_CACHE_KEY);
+            }
+          } catch {}
 
           return new Response(JSON.stringify({ success: true }), { status: 200, headers: corsHeaders });
         } catch (e) {
@@ -636,7 +633,7 @@ export default {
 
       if (request.method === 'DELETE') {
         try {
-          const oauthToken = await getServiceAccountToken(env);
+          const oauthToken = await getServiceAccountTokenOptional(env);
           const adminCheck = await verifyAdminAuth(request, env, oauthToken);
           if (!adminCheck.ok) {
             return new Response(JSON.stringify({ success: false, error: adminCheck.message || 'Authentification Admin requise.' }), {
@@ -650,12 +647,14 @@ export default {
             return new Response(JSON.stringify({ success: false, error: 'Identifiant du plat manquant.' }), { status: 400, headers: corsHeaders });
           }
 
-          const fsRes = await fetch(`${FIRESTORE_BASE}/crou_dishes/${encodeURIComponent(dishId)}`, {
-            method: 'DELETE',
-            headers: { 'Authorization': `Bearer ${oauthToken}` }
-          });
-          return new Response(JSON.stringify({ success: fsRes.ok }), {
-            status: fsRes.ok ? 200 : fsRes.status,
+          await vaultDeleteDoc(env, 'crou_dishes', dishId);
+          try {
+            if (typeof caches !== 'undefined' && caches.default) {
+              await caches.default.delete(DISHES_CACHE_KEY);
+            }
+          } catch {}
+          return new Response(JSON.stringify({ success: true }), {
+            status: 200,
             headers: corsHeaders
           });
         } catch (e) {
@@ -671,6 +670,13 @@ export default {
     return env.ASSETS.fetch(request);
   },
   async scheduled(_event, env, ctx) {
-    ctx.waitUntil(handleScheduledPush(env));
+    ctx.waitUntil(
+      Promise.allSettled([
+        handleScheduledPush(env),
+        getServiceAccountTokenOptional(env).then((tok) =>
+          tok ? migrateAllFirestoreCollectionsToVault(env, tok) : null
+        )
+      ])
+    );
   }
 };

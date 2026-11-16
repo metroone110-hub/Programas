@@ -1,11 +1,16 @@
 import { rateLimit } from './rateLimit.ts';
-import { verifyAdminAuth } from './ticketTransfer.ts';
+import { verifyAdminAuth, getServiceAccountTokenOptional } from './ticketTransfer.ts';
+import {
+  vaultGetDoc,
+  vaultListCollection,
+  vaultPutDoc,
+  vaultDeleteDoc,
+} from './crouStore.ts';
+
+const PUSH_STATS_CACHE_KEY = 'https://push-cache.internal/v1/stats';
 
 const FIREBASE_PROJECT_ID = 'gen-lang-client-0578572037';
-const FIRESTORE_DB_ID = 'ai-studio-croumenurestou-b39ac6a3-5006-4e33-b867-e7ef5f24a19c';
-const FIRESTORE_BASE = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/${FIRESTORE_DB_ID}/documents`;
 const FIREBASE_WEB_API_KEY = 'AIzaSyAwxZhgcBaVbCaKTcqHo2V4ihZpnaQ6SDQ';
-const BOOTSTRAPPED_ADMIN_EMAIL = 'metroone110@gmail.com';
 const APP_BASE_URL = 'https://programas-upgc.metroone110.workers.dev';
 
 export interface BadingTemplate {
@@ -200,14 +205,6 @@ async function lookupFirebaseUser(idToken: string): Promise<{ uid: string; email
   };
 }
 
-async function verifyAdminFromRequest(
-  request: Request,
-  env: any,
-  oauthToken: string
-): Promise<{ ok: boolean; email?: string; uid?: string; username?: string; status?: number; message?: string }> {
-  return verifyAdminAuth(request, env, oauthToken);
-}
-
 interface StoredTokenDoc {
   docId: string;
   token: string;
@@ -218,108 +215,54 @@ interface StoredTokenDoc {
   updatedAt?: string;
 }
 
-async function listActivePushTokens(oauthToken: string): Promise<StoredTokenDoc[]> {
-  const res = await fetch(`${FIRESTORE_BASE}:runQuery`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${oauthToken}`,
-    },
-    body: JSON.stringify({
-      structuredQuery: {
-        from: [{ collectionId: 'fcm_tokens' }],
-        where: {
-          fieldFilter: {
-            field: { fieldPath: 'enabled' },
-            op: 'EQUAL',
-            value: { booleanValue: true },
-          },
-        },
-        limit: 1000,
-      },
-    }),
-  });
-
-  if (!res.ok) {
-    const errText = await res.text();
-    throw new Error(`Erreur lecture fcm_tokens (${res.status}): ${errText}`);
-  }
-
-  const rows: any[] = await res.json();
+async function listActivePushTokens(env: any, oauthToken: string): Promise<StoredTokenDoc[]> {
+  const rows = await vaultListCollection(env, oauthToken, 'fcm_tokens', 2000);
   const tokens: StoredTokenDoc[] = [];
-  if (Array.isArray(rows)) {
-    for (const row of rows) {
-      const doc = row?.document;
-      const f = doc?.fields;
-      const tok = f?.token?.stringValue;
-      if (doc?.name && tok) {
-        tokens.push({
-          docId: String(doc.name).split('/').pop() || '',
-          token: tok,
-          platform: f.platform?.stringValue || 'web',
-          standalone: Boolean(f.standalone?.booleanValue),
-          uid: f.uid?.stringValue || undefined,
-          matricule: f.matricule?.stringValue || undefined,
-          updatedAt: f.updatedAt?.stringValue || undefined,
-        });
-      }
+  for (const row of rows) {
+    const d = row.data || {};
+    if (d.enabled !== false && typeof d.token === 'string' && d.token.length >= 20) {
+      tokens.push({
+        docId: row.docId,
+        token: d.token,
+        platform: String(d.platform || 'web'),
+        standalone: Boolean(d.standalone),
+        uid: d.uid ? String(d.uid) : undefined,
+        matricule: d.matricule ? String(d.matricule) : undefined,
+        updatedAt: d.updatedAt ? String(d.updatedAt) : undefined,
+      });
     }
   }
   return tokens;
 }
 
-async function deleteTokenDoc(oauthToken: string, docId: string): Promise<void> {
+async function deleteTokenDoc(env: any, docId: string): Promise<void> {
   if (!docId) return;
-  await fetch(`${FIRESTORE_BASE}/fcm_tokens/${encodeURIComponent(docId)}`, {
-    method: 'DELETE',
-    headers: { Authorization: `Bearer ${oauthToken}` },
-  }).catch(() => {});
+  await vaultDeleteDoc(env, 'fcm_tokens', docId).catch(() => {});
 }
 
-async function getPushConfig(oauthToken: string): Promise<Record<string, any>> {
-  const res = await fetch(`${FIRESTORE_BASE}/app_settings/push_config`, {
-    headers: { Authorization: `Bearer ${oauthToken}` },
-  });
-  if (!res.ok) {
+async function getPushConfig(env: any, oauthToken: string): Promise<Record<string, any>> {
+  const doc = await vaultGetDoc(env, oauthToken, 'app_settings', 'push_config');
+  if (!doc) {
     return { autoDailyEnabled: true };
   }
-  const doc: any = await res.json();
-  const f = doc?.fields || {};
+  const f = doc.data || {};
   return {
-    autoDailyEnabled: f.autoDailyEnabled?.booleanValue !== false,
-    lastAutoSentDate: f.lastAutoSentDate?.stringValue || '',
-    lastBroadcastAt: f.lastBroadcastAt?.stringValue || '',
-    lastBroadcastTitle: f.lastBroadcastTitle?.stringValue || '',
-    lastBroadcastBody: f.lastBroadcastBody?.stringValue || '',
-    lastSentCount: f.lastSentCount?.integerValue ? parseInt(f.lastSentCount.integerValue, 10) : 0,
-    lastFailedCount: f.lastFailedCount?.integerValue ? parseInt(f.lastFailedCount.integerValue, 10) : 0,
+    autoDailyEnabled: f.autoDailyEnabled !== false,
+    lastAutoSentDate: String(f.lastAutoSentDate || ''),
+    lastBroadcastAt: String(f.lastBroadcastAt || ''),
+    lastBroadcastTitle: String(f.lastBroadcastTitle || ''),
+    lastBroadcastBody: String(f.lastBroadcastBody || ''),
+    lastSentCount: typeof f.lastSentCount === 'number' ? f.lastSentCount : Number(f.lastSentCount || 0),
+    lastFailedCount: typeof f.lastFailedCount === 'number' ? f.lastFailedCount : Number(f.lastFailedCount || 0),
+    ...(f.lastActiveDevices !== undefined ? { lastActiveDevices: Number(f.lastActiveDevices) } : {}),
+    ...(f.lastIosCount !== undefined ? { lastIosCount: Number(f.lastIosCount) } : {}),
+    ...(f.lastAndroidCount !== undefined ? { lastAndroidCount: Number(f.lastAndroidCount) } : {}),
+    ...(f.lastDesktopCount !== undefined ? { lastDesktopCount: Number(f.lastDesktopCount) } : {}),
   };
 }
 
-async function updatePushConfig(oauthToken: string, fields: Record<string, any>): Promise<void> {
-  const fsFields: Record<string, any> = {};
-  const fieldPaths: string[] = [];
-
-  for (const [key, val] of Object.entries(fields)) {
-    fieldPaths.push(key);
-    if (typeof val === 'boolean') {
-      fsFields[key] = { booleanValue: val };
-    } else if (typeof val === 'number') {
-      fsFields[key] = { integerValue: String(Math.round(val)) };
-    } else {
-      fsFields[key] = { stringValue: String(val ?? '') };
-    }
-  }
-
-  const maskParams = fieldPaths.map((p) => `updateMask.fieldPaths=${encodeURIComponent(p)}`).join('&');
-  await fetch(`${FIRESTORE_BASE}/app_settings/push_config?${maskParams}`, {
-    method: 'PATCH',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${oauthToken}`,
-    },
-    body: JSON.stringify({ fields: fsFields }),
-  });
+async function updatePushConfig(env: any, fields: Record<string, any>): Promise<void> {
+  await vaultPutDoc(env, 'app_settings', 'push_config', fields, { merge: true });
 }
 
 async function sendSingleFcmV1(
@@ -401,11 +344,12 @@ async function sendSingleFcmV1(
 }
 
 async function broadcastToAllDevices(
-  oauthToken: string,
+  env: any,
+  fcmToken: string,
   projectId: string,
   payload: { title: string; body: string; url?: string; tag?: string; sentBy?: string; source: 'manual' | 'cron' }
 ) {
-  const devices = await listActivePushTokens(oauthToken);
+  const devices = await listActivePushTokens(env, fcmToken);
   let sentCount = 0;
   let failedCount = 0;
   let cleanedCount = 0;
@@ -415,7 +359,7 @@ async function broadcastToAllDevices(
     const chunk = devices.slice(i, i + batchSize);
     const results = await Promise.all(
       chunk.map(async (dev) => {
-        const r = await sendSingleFcmV1(oauthToken, projectId, dev.token, {
+        const r = await sendSingleFcmV1(fcmToken, projectId, dev.token, {
           title: payload.title,
           body: payload.body,
           url: payload.url || '/',
@@ -426,7 +370,7 @@ async function broadcastToAllDevices(
         } else {
           failedCount += 1;
           if (r.stale && dev.docId) {
-            await deleteTokenDoc(oauthToken, dev.docId);
+            await deleteTokenDoc(env, dev.docId);
             cleanedCount += 1;
           }
         }
@@ -436,7 +380,7 @@ async function broadcastToAllDevices(
   }
 
   const nowIso = new Date().toISOString();
-  await updatePushConfig(oauthToken, {
+  await updatePushConfig(env, {
     lastBroadcastAt: nowIso,
     lastBroadcastTitle: payload.title,
     lastBroadcastBody: payload.body,
@@ -444,29 +388,19 @@ async function broadcastToAllDevices(
     lastFailedCount: failedCount,
   }).catch(() => {});
 
-  // Save campaign audit entry
   const campaignId = `camp_${Date.now()}`;
-  await fetch(`${FIRESTORE_BASE}/push_campaigns/${campaignId}`, {
-    method: 'PATCH',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${oauthToken}`,
-    },
-    body: JSON.stringify({
-      fields: {
-        id: { stringValue: campaignId },
-        title: { stringValue: payload.title },
-        body: { stringValue: payload.body },
-        url: { stringValue: payload.url || '/' },
-        source: { stringValue: payload.source },
-        sentBy: { stringValue: payload.sentBy || 'system' },
-        totalDevices: { integerValue: String(devices.length) },
-        sentCount: { integerValue: String(sentCount) },
-        failedCount: { integerValue: String(failedCount) },
-        cleanedCount: { integerValue: String(cleanedCount) },
-        createdAt: { stringValue: nowIso },
-      },
-    }),
+  await vaultPutDoc(env, 'push_campaigns', campaignId, {
+    id: campaignId,
+    title: payload.title,
+    body: payload.body,
+    url: payload.url || '/',
+    source: payload.source,
+    sentBy: payload.sentBy || 'system',
+    totalDevices: devices.length,
+    sentCount,
+    failedCount,
+    cleanedCount,
+    createdAt: nowIso,
   }).catch(() => {});
 
   return {
@@ -501,7 +435,6 @@ export async function handlePushRequest(request: Request, env: any): Promise<Res
       const idToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
       const verifiedUser = idToken ? await lookupFirebaseUser(idToken).catch(() => null) : null;
 
-      const { accessToken } = await getGoogleServiceAccountAccessToken(env);
       const docId = await sha256DocId(token);
       const nowIso = new Date().toISOString();
 
@@ -513,30 +446,20 @@ export async function handlePushRequest(request: Request, env: any): Promise<Res
       const matricule = typeof body?.matricule === 'string' ? body.matricule.slice(0, 64) : '';
       const displayName = typeof body?.displayName === 'string' ? body.displayName.slice(0, 120) : '';
 
-      const fsRes = await fetch(`${FIRESTORE_BASE}/fcm_tokens/${encodeURIComponent(docId)}`, {
-        method: 'PATCH',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${accessToken}`,
-        },
-        body: JSON.stringify({
-          fields: {
-            token: { stringValue: token },
-            uid: { stringValue: uid },
-            matricule: { stringValue: matricule },
-            displayName: { stringValue: displayName },
-            platform: { stringValue: platform },
-            standalone: { booleanValue: standalone },
-            enabled: { booleanValue: true },
-            updatedAt: { stringValue: nowIso },
-          },
-        }),
+      await vaultPutDoc(env, 'fcm_tokens', docId, {
+        token,
+        uid,
+        matricule,
+        displayName,
+        platform,
+        standalone,
+        enabled: true,
+        updatedAt: nowIso,
       });
 
-      if (!fsRes.ok) {
-        const errText = await fsRes.text();
-        return jsonResponse({ success: false, error: `Erreur sauvegarde jeton: ${errText}` }, 500);
-      }
+      try {
+        await (caches as any).default?.delete(PUSH_STATS_CACHE_KEY);
+      } catch {}
 
       return jsonResponse({ success: true, docId });
     }
@@ -547,9 +470,11 @@ export async function handlePushRequest(request: Request, env: any): Promise<Res
       const token = typeof body?.token === 'string' ? body.token.trim() : '';
       if (!token) return jsonResponse({ success: true });
 
-      const { accessToken } = await getGoogleServiceAccountAccessToken(env);
       const docId = await sha256DocId(token);
-      await deleteTokenDoc(accessToken, docId);
+      await deleteTokenDoc(env, docId);
+      try {
+        await (caches as any).default?.delete(PUSH_STATS_CACHE_KEY);
+      } catch {}
       return jsonResponse({ success: true });
     }
 
@@ -575,7 +500,7 @@ export async function handlePushRequest(request: Request, env: any): Promise<Res
       if (!sendRes.ok) {
         if (sendRes.stale) {
           const docId = await sha256DocId(token);
-          await deleteTokenDoc(accessToken, docId);
+          await deleteTokenDoc(env, docId);
         }
         return jsonResponse({ success: false, error: sendRes.error || 'Échec envoi test FCM.' }, 400);
       }
@@ -583,24 +508,36 @@ export async function handlePushRequest(request: Request, env: any): Promise<Res
       return jsonResponse({ success: true });
     }
 
-    // 4. Admin Stats & Templates
+    // 4. Admin Stats & Templates (Cloudflare SQLite + Edge cache 120s)
     if (url.pathname === '/api/push/stats' && request.method === 'GET') {
-      const { accessToken } = await getGoogleServiceAccountAccessToken(env);
-      const adminCheck = await verifyAdminFromRequest(request, env, accessToken);
+      const oauthToken = await getServiceAccountTokenOptional(env);
+      const adminCheck = await verifyAdminAuth(request, env, oauthToken);
       if (!adminCheck.ok) {
         return jsonResponse({ success: false, error: adminCheck.message }, adminCheck.status || 403);
       }
 
+      const edgeCache = typeof caches !== 'undefined' ? (caches as any).default : null;
+      const forceRefresh = url.searchParams.get('force') === '1';
+      if (edgeCache && !forceRefresh) {
+        const cached = await edgeCache.match(PUSH_STATS_CACHE_KEY);
+        if (cached) {
+          const cachedJson = await cached.json().catch(() => null);
+          if (cachedJson && cachedJson.success) {
+            return jsonResponse(cachedJson, 200);
+          }
+        }
+      }
+
       const [devices, config] = await Promise.all([
-        listActivePushTokens(accessToken),
-        getPushConfig(accessToken),
+        listActivePushTokens(env, oauthToken),
+        getPushConfig(env, oauthToken),
       ]);
 
       const iosCount = devices.filter((d) => d.platform === 'ios').length;
       const androidCount = devices.filter((d) => d.platform === 'android').length;
       const desktopCount = devices.filter((d) => d.platform === 'desktop').length;
 
-      return jsonResponse({
+      const payload = {
         success: true,
         activeDevices: devices.length,
         iosCount,
@@ -608,20 +545,53 @@ export async function handlePushRequest(request: Request, env: any): Promise<Res
         desktopCount,
         ...config,
         templates: BADING_TEMPLATES,
-      });
+      };
+
+      if (edgeCache) {
+        await edgeCache
+          .put(
+            PUSH_STATS_CACHE_KEY,
+            new Response(JSON.stringify(payload), {
+              status: 200,
+              headers: {
+                'Content-Type': 'application/json',
+                'Cache-Control': 'public, max-age=120',
+              },
+            })
+          )
+          .catch(() => {});
+      }
+
+      if (
+        config.lastActiveDevices !== devices.length ||
+        config.lastIosCount !== iosCount ||
+        config.lastAndroidCount !== androidCount
+      ) {
+        updatePushConfig(env, {
+          lastActiveDevices: devices.length,
+          lastIosCount: iosCount,
+          lastAndroidCount: androidCount,
+          lastDesktopCount: desktopCount,
+        }).catch(() => {});
+      }
+
+      return jsonResponse(payload, 200);
     }
 
     // 5. Admin Toggle Auto-Daily Reminder
     if (url.pathname === '/api/push/config' && request.method === 'POST') {
-      const { accessToken } = await getGoogleServiceAccountAccessToken(env);
-      const adminCheck = await verifyAdminFromRequest(request, env, accessToken);
+      const oauthToken = await getServiceAccountTokenOptional(env);
+      const adminCheck = await verifyAdminAuth(request, env, oauthToken);
       if (!adminCheck.ok) {
         return jsonResponse({ success: false, error: adminCheck.message }, adminCheck.status || 403);
       }
 
       const body: any = await request.json().catch(() => null);
       const autoDailyEnabled = Boolean(body?.autoDailyEnabled);
-      await updatePushConfig(accessToken, { autoDailyEnabled });
+      await updatePushConfig(env, { autoDailyEnabled });
+      try {
+        await (caches as any).default?.delete(PUSH_STATS_CACHE_KEY);
+      } catch {}
       return jsonResponse({ success: true, autoDailyEnabled });
     }
 
@@ -631,7 +601,7 @@ export async function handlePushRequest(request: Request, env: any): Promise<Res
       if (blocked) return blocked;
 
       const { accessToken, projectId } = await getGoogleServiceAccountAccessToken(env);
-      const adminCheck = await verifyAdminFromRequest(request, env, accessToken);
+      const adminCheck = await verifyAdminAuth(request, env, accessToken);
       if (!adminCheck.ok) {
         return jsonResponse({ success: false, error: adminCheck.message }, adminCheck.status || 403);
       }
@@ -645,7 +615,7 @@ export async function handlePushRequest(request: Request, env: any): Promise<Res
         return jsonResponse({ success: false, error: 'Titre et message requis.' }, 400);
       }
 
-      const stats = await broadcastToAllDevices(accessToken, projectId, {
+      const stats = await broadcastToAllDevices(env, accessToken, projectId, {
         title,
         body: messageBody,
         url: targetUrl,
@@ -653,6 +623,9 @@ export async function handlePushRequest(request: Request, env: any): Promise<Res
         sentBy: adminCheck.email,
         source: 'manual',
       });
+      try {
+        await (caches as any).default?.delete(PUSH_STATS_CACHE_KEY);
+      } catch {}
 
       return jsonResponse({ success: true, ...stats });
     }
@@ -660,7 +633,10 @@ export async function handlePushRequest(request: Request, env: any): Promise<Res
     return jsonResponse({ error: 'Not found' }, 404);
   } catch (err: any) {
     console.error('Push API error:', err);
-    return jsonResponse({ success: false, error: err?.message || 'Erreur serveur push.' }, 500);
+    return jsonResponse(
+      { success: false, error: err?.message || 'Erreur serveur push.' },
+      500
+    );
   }
 }
 
@@ -668,7 +644,7 @@ export async function handlePushRequest(request: Request, env: any): Promise<Res
 export async function handleScheduledPush(env: any): Promise<void> {
   try {
     const { accessToken, projectId } = await getGoogleServiceAccountAccessToken(env);
-    const config = await getPushConfig(accessToken);
+    const config = await getPushConfig(env, accessToken);
     if (config.autoDailyEnabled === false) return;
 
     const todayStr = new Date().toISOString().slice(0, 10);
@@ -677,7 +653,7 @@ export async function handleScheduledPush(env: any): Promise<void> {
     const dayIndex = Math.floor(Date.now() / 86_400_000) % BADING_TEMPLATES.length;
     const tpl = BADING_TEMPLATES[dayIndex];
 
-    await broadcastToAllDevices(accessToken, projectId, {
+    await broadcastToAllDevices(env, accessToken, projectId, {
       title: tpl.title,
       body: tpl.body,
       url: tpl.url,
@@ -686,7 +662,7 @@ export async function handleScheduledPush(env: any): Promise<void> {
       source: 'cron',
     });
 
-    await updatePushConfig(accessToken, { lastAutoSentDate: todayStr });
+    await updatePushConfig(env, { lastAutoSentDate: todayStr });
   } catch (err) {
     console.error('Scheduled push error:', err);
   }

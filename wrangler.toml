@@ -5,7 +5,8 @@ compatibility_date = "2024-11-01"
 [durable_objects]
 bindings = [
   { name = "LIMITER", class_name = "RateLimiter" },
-  { name = "QUEUE_RADAR", class_name = "QueueRadarRoom" }
+  { name = "QUEUE_RADAR", class_name = "QueueRadarRoom" },
+  { name = "VAULT", class_name = "ProgramasVault" }
 ]
 
 [[migrations]]
@@ -15,6 +16,10 @@ new_sqlite_classes = ["RateLimiter"]
 [[migrations]]
 tag = "v2"
 new_sqlite_classes = ["QueueRadarRoom"]
+
+[[migrations]]
+tag = "v3"
+new_sqlite_classes = ["ProgramasVault"]
 
 [[ratelimits]]
 name = "API_LIMITER"
