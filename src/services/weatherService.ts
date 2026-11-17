@@ -6,6 +6,31 @@ export type WeatherConditionKind =
   | 'rain'
   | 'storm';
 
+export interface HourlyForecastPoint {
+  timeIso: string;
+  hourLabel: string;
+  temperatureC: number;
+  precipitationProb: number;
+  precipitationMm: number;
+  weatherCode: number;
+  cloudCoverPercent: number;
+  windSpeedKmh: number;
+  isDay: boolean;
+  condition: WeatherConditionKind;
+  labelFr: string;
+}
+
+export interface DailyForecastPoint {
+  dateIso: string;
+  dayLabel: string;
+  tempMinC: number;
+  tempMaxC: number;
+  precipitationProbMax: number;
+  weatherCode: number;
+  condition: WeatherConditionKind;
+  labelFr: string;
+}
+
 export interface LiveWeatherData {
   temperatureC: number;
   apparentTempC: number;
@@ -19,11 +44,13 @@ export interface LiveWeatherData {
   labelFr: string;
   city: string;
   fetchedAt: number;
+  hourly: HourlyForecastPoint[];
+  daily: DailyForecastPoint[];
   isFallback?: boolean;
 }
 
-const WEATHER_CACHE_PREFIX = 'programas_live_weather_v1_';
-const CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes (respecte le réseau 3G tout en restant frais)
+const WEATHER_CACHE_PREFIX = 'programas_live_weather_v2_';
+const CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
 
 /**
  * Traduit le code météo officiel WMO (Open-Meteo) en état visuel & libellé français.
@@ -78,7 +105,13 @@ export function getCachedWeather(lat: number, lng: number): LiveWeatherData | nu
     const raw = localStorage.getItem(getCacheKey(lat, lng));
     if (!raw) return null;
     const parsed = JSON.parse(raw) as LiveWeatherData;
-    if (typeof parsed?.temperatureC !== 'number' || !parsed?.fetchedAt) return null;
+    if (
+      typeof parsed?.temperatureC !== 'number' ||
+      !parsed?.fetchedAt ||
+      !Array.isArray(parsed?.hourly)
+    ) {
+      return null;
+    }
     return parsed;
   } catch {
     return null;
@@ -101,12 +134,29 @@ export function buildFallbackWeather(city: string): LiveWeatherData {
     labelFr: isDay ? 'Peu nuageux' : 'Nuit calme',
     city,
     fetchedAt: Date.now(),
+    hourly: [],
+    daily: [],
     isFallback: true
   };
 }
 
+function formatDayLabel(dateIso: string, idx: number): string {
+  if (idx === 0) return "Aujourd'hui";
+  if (idx === 1) return 'Demain';
+  try {
+    const dt = new Date(`${dateIso}T12:00:00Z`);
+    const weekday = new Intl.DateTimeFormat('fr-FR', {
+      weekday: 'long',
+      timeZone: 'Africa/Abidjan'
+    }).format(dt);
+    return weekday.charAt(0).toUpperCase() + weekday.slice(1);
+  } catch {
+    return dateIso;
+  }
+}
+
 /**
- * Récupère la météo en direct depuis l'API Open-Meteo (sans clé API, sans quota bloquant).
+ * Récupère la météo en direct + les prévisions horaires et sur 3 jours depuis Open-Meteo.
  */
 export async function fetchLiveWeather(params: {
   lat: number;
@@ -127,10 +177,13 @@ export async function fetchLiveWeather(params: {
       `?latitude=${encodeURIComponent(lat.toFixed(4))}` +
       `&longitude=${encodeURIComponent(lng.toFixed(4))}` +
       `&current=temperature_2m,apparent_temperature,relative_humidity_2m,is_day,precipitation,rain,weather_code,cloud_cover,wind_speed_10m` +
+      `&hourly=temperature_2m,precipitation_probability,precipitation,weather_code,cloud_cover,wind_speed_10m,is_day` +
+      `&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max` +
+      `&forecast_days=3` +
       `&timezone=Africa%2FAbidjan`;
 
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 7000);
+    const timeoutId = setTimeout(() => controller.abort(), 7500);
 
     const res = await fetch(url, {
       method: 'GET',
@@ -154,6 +207,59 @@ export async function fetchLiveWeather(params: {
     const { condition, labelFr } = interpretWmoCode(weatherCode, cloudCover);
     const isDay = Number(cur.is_day ?? 1) === 1;
 
+    // Prévisions horaires à partir de l'heure actuelle (sur 18 heures)
+    const curHourPrefix = typeof cur.time === 'string' ? cur.time.slice(0, 13) : '';
+    const hourlyTimes: string[] = Array.isArray(json?.hourly?.time) ? json.hourly.time : [];
+    let startIdx = hourlyTimes.findIndex((t) => t.slice(0, 13) >= curHourPrefix);
+    if (startIdx < 0) startIdx = 0;
+
+    const hourly: HourlyForecastPoint[] = [];
+    for (let i = startIdx; i < Math.min(hourlyTimes.length, startIdx + 18); i++) {
+      const tIso = hourlyTimes[i];
+      const hCloud = Math.max(0, Math.min(100, Number(json.hourly.cloud_cover?.[i] ?? 20)));
+      const hCode = Number(json.hourly.weather_code?.[i] ?? 0);
+      const hIsDay = Number(json.hourly.is_day?.[i] ?? 1) === 1;
+      const hInterp = interpretWmoCode(hCode, hCloud);
+      const hh = tIso.slice(11, 13);
+
+      hourly.push({
+        timeIso: tIso,
+        hourLabel: i === startIdx ? 'Maint.' : `${hh}h`,
+        temperatureC: Number(json.hourly.temperature_2m?.[i] ?? cur.temperature_2m),
+        precipitationProb: Math.max(
+          0,
+          Math.min(100, Math.round(Number(json.hourly.precipitation_probability?.[i] ?? 0)))
+        ),
+        precipitationMm: Number(json.hourly.precipitation?.[i] ?? 0),
+        weatherCode: hCode,
+        cloudCoverPercent: Math.round(hCloud),
+        windSpeedKmh: Math.round(Number(json.hourly.wind_speed_10m?.[i] ?? cur.wind_speed_10m ?? 8)),
+        isDay: hIsDay,
+        condition: hInterp.condition,
+        labelFr: !hIsDay && hInterp.condition === 'clear' ? 'Nuit étoilée' : hInterp.labelFr
+      });
+    }
+
+    // Prévisions sur 3 jours
+    const dailyDates: string[] = Array.isArray(json?.daily?.time) ? json.daily.time : [];
+    const daily: DailyForecastPoint[] = dailyDates.slice(0, 3).map((dIso, idx) => {
+      const dCode = Number(json.daily.weather_code?.[idx] ?? 0);
+      const dInterp = interpretWmoCode(dCode, dCode >= 3 ? 75 : 20);
+      return {
+        dateIso: dIso,
+        dayLabel: formatDayLabel(dIso, idx),
+        tempMinC: Math.round(Number(json.daily.temperature_2m_min?.[idx] ?? cur.temperature_2m)),
+        tempMaxC: Math.round(Number(json.daily.temperature_2m_max?.[idx] ?? cur.temperature_2m)),
+        precipitationProbMax: Math.max(
+          0,
+          Math.min(100, Math.round(Number(json.daily.precipitation_probability_max?.[idx] ?? 0)))
+        ),
+        weatherCode: dCode,
+        condition: dInterp.condition,
+        labelFr: dInterp.labelFr
+      };
+    });
+
     const data: LiveWeatherData = {
       temperatureC: Number(cur.temperature_2m),
       apparentTempC: Number(cur.apparent_temperature ?? cur.temperature_2m),
@@ -167,6 +273,8 @@ export async function fetchLiveWeather(params: {
       labelFr: !isDay && condition === 'clear' ? 'Nuit étoilée' : labelFr,
       city,
       fetchedAt: Date.now(),
+      hourly,
+      daily,
       isFallback: false
     };
 

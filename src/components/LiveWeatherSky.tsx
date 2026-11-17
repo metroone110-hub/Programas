@@ -1,7 +1,23 @@
-import React, { useEffect, useRef } from 'react';
-import { RefreshCw } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  RefreshCw,
+  ChevronDown,
+  ChevronUp,
+  Sun,
+  Moon,
+  CloudSun,
+  Cloud,
+  CloudFog,
+  CloudRain,
+  CloudLightning,
+  Droplets
+} from 'lucide-react';
 import { Canteen } from '../types';
-import { LiveWeatherData, WeatherConditionKind } from '../services/weatherService';
+import {
+  LiveWeatherData,
+  WeatherConditionKind,
+  HourlyForecastPoint
+} from '../services/weatherService';
 
 interface Props {
   canteen: Canteen;
@@ -11,10 +27,10 @@ interface Props {
 }
 
 interface CloudPuff {
-  ox: number; // normalized [-0.5, 0.5]
-  oy: number; // normalized [-0.4, 0.4]
-  r: number;  // normalized radius relative to sprite width
-  shade: number; // 0 = shadowed bottom, 1 = sunlit crown
+  ox: number;
+  oy: number;
+  r: number;
+  shade: number;
 }
 
 interface CloudInstance {
@@ -201,7 +217,6 @@ function getSkyPalette(condition: WeatherConditionKind, isDay: boolean): SkyPale
   }
 }
 
-// 5 silhouettes organiques de cumulus / stratocumulus avec volume 3D
 const CLOUD_TEMPLATES: CloudPuff[][] = [
   [
     { ox: -0.30, oy: 0.10, r: 0.15, shade: 0.28 },
@@ -282,7 +297,6 @@ function buildCloudSprites(palette: SkyPalette): HTMLCanvasElement[] {
     const octx = off.getContext('2d');
     if (!octx) return off;
 
-    // Paint shadow puffs first, then upper sunlit puffs for genuine 3D volumetric depth
     const ordered = [...puffs].sort((a, b) => a.shade - b.shade);
 
     for (const puff of ordered) {
@@ -328,6 +342,36 @@ function createSeededRandom(seedInit: number): () => number {
   };
 }
 
+const ConditionIcon: React.FC<{
+  condition: WeatherConditionKind;
+  isDay?: boolean;
+  className?: string;
+}> = ({ condition, isDay = true, className = 'w-4 h-4' }) => {
+  switch (condition) {
+    case 'storm':
+      return <CloudLightning className={`${className} text-amber-200`} />;
+    case 'rain':
+      return <CloudRain className={`${className} text-sky-200`} />;
+    case 'fog':
+      return <CloudFog className={`${className} text-white/85`} />;
+    case 'cloudy':
+      return <Cloud className={`${className} text-white/90`} />;
+    case 'partly_cloudy':
+      return isDay ? (
+        <CloudSun className={`${className} text-amber-200`} />
+      ) : (
+        <Cloud className={`${className} text-slate-200`} />
+      );
+    case 'clear':
+    default:
+      return isDay ? (
+        <Sun className={`${className} text-amber-300`} />
+      ) : (
+        <Moon className={`${className} text-indigo-100`} />
+      );
+  }
+};
+
 export const LiveWeatherSky: React.FC<Props> = ({
   canteen,
   weather,
@@ -336,14 +380,26 @@ export const LiveWeatherSky: React.FC<Props> = ({
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [forecastExpanded, setForecastExpanded] = useState<boolean>(false);
+  const [previewHourIdx, setPreviewHourIdx] = useState<number | null>(null);
+
+  useEffect(() => {
+    setPreviewHourIdx(null);
+  }, [canteen.id, weather?.fetchedAt]);
+
+  const previewHour: HourlyForecastPoint | null =
+    previewHourIdx !== null && weather?.hourly?.[previewHourIdx]
+      ? weather.hourly[previewHourIdx]
+      : null;
 
   const hourNow = new Date().getHours();
   const fallbackDay = hourNow >= 6 && hourNow < 19;
-  const effectiveCondition: WeatherConditionKind = weather?.condition ?? 'partly_cloudy';
-  const effectiveIsDay = weather ? weather.isDay : fallbackDay;
-  const effectiveCloudCover = weather?.cloudCoverPercent ?? 34;
-  const effectiveWindKmh = weather?.windSpeedKmh ?? 10;
-  const effectivePrecip = weather?.precipitationMm ?? 0;
+  const effectiveCondition: WeatherConditionKind =
+    previewHour?.condition ?? weather?.condition ?? 'partly_cloudy';
+  const effectiveIsDay = previewHour ? previewHour.isDay : weather ? weather.isDay : fallbackDay;
+  const effectiveCloudCover = previewHour?.cloudCoverPercent ?? weather?.cloudCoverPercent ?? 34;
+  const effectiveWindKmh = previewHour?.windSpeedKmh ?? weather?.windSpeedKmh ?? 10;
+  const effectivePrecip = previewHour?.precipitationMm ?? weather?.precipitationMm ?? 0;
 
   useEffect(() => {
     const container = containerRef.current;
@@ -354,23 +410,24 @@ export const LiveWeatherSky: React.FC<Props> = ({
 
     const palette = getSkyPalette(effectiveCondition, effectiveIsDay);
     const sprites = buildCloudSprites(palette);
-    const rand = createSeededRandom(Math.round((canteen.lat || 9.4) * 1000) + Math.round(effectiveCloudCover * 17));
+    const rand = createSeededRandom(
+      Math.round((canteen.lat || 9.4) * 1000) + Math.round(effectiveCloudCover * 17)
+    );
 
     let width = Math.max(320, container.clientWidth);
-    let height = Math.max(176, container.clientHeight);
+    let height = Math.max(196, container.clientHeight);
     let dpr = Math.min(window.devicePixelRatio || 1, 2);
 
     const resizeCanvas = () => {
       if (!container || !canvas) return;
       width = Math.max(320, container.clientWidth);
-      height = Math.max(176, container.clientHeight);
+      height = Math.max(196, container.clientHeight);
       dpr = Math.min(window.devicePixelRatio || 1, 2);
       canvas.width = Math.round(width * dpr);
       canvas.height = Math.round(height * dpr);
     };
     resizeCanvas();
 
-    // Cloud count scales cleanly with viewport width & actual cloud cover API value
     const coverFactor =
       effectiveCondition === 'storm' || effectiveCondition === 'rain'
         ? Math.max(0.75, effectiveCloudCover / 100)
@@ -381,16 +438,19 @@ export const LiveWeatherSky: React.FC<Props> = ({
         : Math.max(0.38, effectiveCloudCover / 100);
 
     const widthScale = Math.max(1, width / 420);
-    const totalClouds = Math.max(5, Math.min(18, Math.round((4 + coverFactor * 9) * Math.min(1.6, widthScale))));
-    const baseWindSpeed = Math.max(10, Math.min(48, 8 + effectiveWindKmh * 1.15)); // px per sec
+    const totalClouds = Math.max(
+      5,
+      Math.min(18, Math.round((4 + coverFactor * 9) * Math.min(1.6, widthScale)))
+    );
+    const baseWindSpeed = Math.max(10, Math.min(48, 8 + effectiveWindKmh * 1.15));
 
     const clouds: CloudInstance[] = Array.from({ length: totalClouds }).map((_, idx) => {
-      const layer = (idx % 3) as 0 | 1 | 2; // 0 = far, 1 = mid, 2 = near
+      const layer = (idx % 3) as 0 | 1 | 2;
       const depthScale = layer === 0 ? 0.68 : layer === 1 ? 0.96 : 1.24;
       const cw = (175 + rand() * 115) * depthScale;
       const ch = cw * (0.48 + rand() * 0.08);
       const laneBand = layer === 0 ? 0.04 : layer === 1 ? 0.14 : 0.24;
-      const yPos = height * (laneBand + rand() * 0.34) - ch * 0.22;
+      const yPos = Math.min(height * 0.56, height * (laneBand + rand() * 0.34)) - ch * 0.22;
       const spacing = (width + cw * 1.6) / totalClouds;
       const xPos = -cw * 0.8 + idx * spacing + (rand() - 0.5) * 70;
 
@@ -426,7 +486,8 @@ export const LiveWeatherSky: React.FC<Props> = ({
         }))
       : [];
 
-    const hasRain = effectiveCondition === 'rain' || effectiveCondition === 'storm' || effectivePrecip >= 0.4;
+    const hasRain =
+      effectiveCondition === 'rain' || effectiveCondition === 'storm' || effectivePrecip >= 0.4;
     const rainCount = !hasRain
       ? 0
       : effectiveCondition === 'storm' || effectivePrecip >= 3
@@ -457,7 +518,6 @@ export const LiveWeatherSky: React.FC<Props> = ({
       ctx.save();
       ctx.scale(dpr, dpr);
 
-      // 1. Sky atmospheric gradient
       const skyGrad = ctx.createLinearGradient(0, 0, 0, height);
       skyGrad.addColorStop(0, palette.skyTop);
       skyGrad.addColorStop(0.55, palette.skyMid);
@@ -465,8 +525,12 @@ export const LiveWeatherSky: React.FC<Props> = ({
       ctx.fillStyle = skyGrad;
       ctx.fillRect(0, 0, width, height);
 
-      // 2. Night stars (when clear / partly cloudy at night)
-      if (!effectiveIsDay && stars.length > 0 && effectiveCondition !== 'storm' && effectiveCondition !== 'fog') {
+      if (
+        !effectiveIsDay &&
+        stars.length > 0 &&
+        effectiveCondition !== 'storm' &&
+        effectiveCondition !== 'fog'
+      ) {
         const starVisibility =
           effectiveCondition === 'clear'
             ? 0.9
@@ -482,11 +546,10 @@ export const LiveWeatherSky: React.FC<Props> = ({
         }
       }
 
-      // 3. Sun or Moon luminous halo
       if (effectiveCondition !== 'storm') {
         const orbX = width * 0.78;
-        const orbY = height * 0.26;
-        const haloR = Math.min(width, height) * (effectiveIsDay ? 0.72 : 0.46);
+        const orbY = Math.min(height * 0.26, 56);
+        const haloR = Math.min(width, 220) * (effectiveIsDay ? 0.72 : 0.46);
         const halo = ctx.createRadialGradient(orbX, orbY, 4, orbX, orbY, haloR);
         halo.addColorStop(0, palette.sunGlow);
         halo.addColorStop(0.45, palette.sunGlow.replace(/[\d.]+\)$/, '0.14)'));
@@ -504,7 +567,6 @@ export const LiveWeatherSky: React.FC<Props> = ({
         }
       }
 
-      // 4. Subtle storm sheet lightning inside cloud bank
       if (effectiveCondition === 'storm' && !prefersReducedMotion) {
         if (elapsed >= nextLightningAt) {
           lightningAlpha = 0.48;
@@ -512,7 +574,14 @@ export const LiveWeatherSky: React.FC<Props> = ({
         }
         if (lightningAlpha > 0.01) {
           const flashX = width * 0.64;
-          const flashGrad = ctx.createRadialGradient(flashX, height * 0.28, 10, flashX, height * 0.3, width * 0.55);
+          const flashGrad = ctx.createRadialGradient(
+            flashX,
+            height * 0.28,
+            10,
+            flashX,
+            height * 0.3,
+            width * 0.55
+          );
           flashGrad.addColorStop(0, `rgba(226, 240, 255, ${lightningAlpha.toFixed(2)})`);
           flashGrad.addColorStop(1, 'rgba(226, 240, 255, 0)');
           ctx.fillStyle = flashGrad;
@@ -521,7 +590,6 @@ export const LiveWeatherSky: React.FC<Props> = ({
         }
       }
 
-      // 5. Parallax volumetric drifting clouds
       for (const c of clouds) {
         if (dt > 0) {
           c.x += c.speed * dt;
@@ -536,8 +604,11 @@ export const LiveWeatherSky: React.FC<Props> = ({
       }
       ctx.globalAlpha = 1;
 
-      // 6. Soft mist / fog layer
-      if (effectiveCondition === 'fog' || effectiveCondition === 'rain' || effectiveCondition === 'storm') {
+      if (
+        effectiveCondition === 'fog' ||
+        effectiveCondition === 'rain' ||
+        effectiveCondition === 'storm'
+      ) {
         const hazeGrad = ctx.createLinearGradient(0, height * 0.35, 0, height);
         hazeGrad.addColorStop(0, 'rgba(255,255,255,0)');
         hazeGrad.addColorStop(1, palette.hazeRgba);
@@ -545,7 +616,6 @@ export const LiveWeatherSky: React.FC<Props> = ({
         ctx.fillRect(0, height * 0.35, width, height * 0.65);
       }
 
-      // 7. Diagonal atmospheric rain streaks
       if (rainDrops.length > 0) {
         ctx.lineWidth = 1.1;
         ctx.lineCap = 'round';
@@ -612,35 +682,51 @@ export const LiveWeatherSky: React.FC<Props> = ({
     effectivePrecip
   ]);
 
-  const displayTemp = weather ? `${Math.round(weather.temperatureC)}°` : '--°';
-  const conditionText = weather
+  const activeTemp = previewHour
+    ? `${Math.round(previewHour.temperatureC)}°`
+    : weather
+    ? `${Math.round(weather.temperatureC)}°`
+    : '--°';
+
+  const activeLabel = previewHour
+    ? `${previewHour.labelFr} · Prévu à ${previewHour.hourLabel}`
+    : weather
     ? `${weather.labelFr} · ${weather.city}`
     : `${canteen.city || 'Korhogo'} · Météo en direct`;
+
+  const hourlyList = weather?.hourly || [];
+  const dailyList = weather?.daily || [];
+  const hasForecast = hourlyList.length > 0 || dailyList.length > 0;
+
+  // Résumé rapide des prochains créneaux (+3h, +6h, +9h)
+  const quickHorizon = hourlyList.filter((_, idx) => idx === 3 || idx === 6 || idx === 9);
+
+  // Plage globale de températures sur les 3 jours pour la barre visuelle
+  const weekMin = dailyList.length > 0 ? Math.min(...dailyList.map((d) => d.tempMinC)) : 20;
+  const weekMax = dailyList.length > 0 ? Math.max(...dailyList.map((d) => d.tempMaxC)) : 36;
+  const weekSpan = Math.max(1, weekMax - weekMin);
 
   return (
     <section
       ref={containerRef}
-      aria-label="Météo en direct sur le campus"
-      className="relative w-full overflow-hidden select-none min-h-[172px] sm:min-h-[192px]"
+      aria-label="Météo et prévisions en direct sur le campus"
+      className="relative w-full overflow-hidden select-none min-h-[196px] sm:min-h-[212px]"
     >
-      {/* Canvas météo temps réel avec vrais nuages volumétriques en mouvement */}
       <canvas
         ref={canvasRef}
         aria-hidden="true"
         className="absolute inset-0 w-full h-full block pointer-events-none"
       />
 
-      {/* Voile léger de lisibilité derrière la typographie */}
       <div
         aria-hidden="true"
         className="pointer-events-none absolute inset-0"
         style={{
           background:
-            'linear-gradient(180deg, rgba(10, 18, 34, 0.24) 0%, rgba(10, 18, 34, 0.08) 58%, transparent 100%)'
+            'linear-gradient(180deg, rgba(10, 18, 34, 0.28) 0%, rgba(10, 18, 34, 0.10) 64%, transparent 100%)'
         }}
       />
 
-      {/* Fondu progressif de l'horizon vers le fond iOS clair ou sombre */}
       <div
         aria-hidden="true"
         className="pointer-events-none absolute inset-x-0 bottom-0 h-14"
@@ -649,53 +735,228 @@ export const LiveWeatherSky: React.FC<Props> = ({
         }}
       />
 
-      {/* Contenu typographique de l'en-tête Accueil */}
-      <div className="relative z-10 max-w-5xl w-full mx-auto px-4 pt-5 pb-11 flex items-start justify-between gap-4">
-        <div className="flex-1 min-w-0 pt-0.5">
-          <h1 className="ios-large-title !text-white drop-shadow-[0_1px_10px_rgba(0,0,0,0.28)]">
-            Accueil
-          </h1>
-          <p className="text-[14px] sm:text-[15px] text-white/90 font-semibold mt-1 truncate drop-shadow-[0_1px_4px_rgba(0,0,0,0.28)]">
-            {canteen.name}
-          </p>
-        </div>
-
-        <div className="flex flex-col items-end text-right flex-shrink-0">
-          <div className="flex items-center gap-1">
-            <span className="text-[32px] sm:text-[36px] leading-none font-extrabold tracking-tight text-white tabular-nums drop-shadow-[0_2px_10px_rgba(0,0,0,0.28)]">
-              {displayTemp}
-            </span>
-            {onRefresh && (
-              <button
-                type="button"
-                onClick={onRefresh}
-                disabled={isRefreshing}
-                aria-label="Actualiser la météo"
-                title="Actualiser la météo"
-                className="w-11 h-11 -mr-2 flex items-center justify-center rounded-full text-white/85 hover:text-white active:scale-95 transition-transform disabled:opacity-60"
-              >
-                <RefreshCw
-                  className={`w-4 h-4 drop-shadow-[0_1px_3px_rgba(0,0,0,0.3)] ${
-                    isRefreshing ? 'animate-spin' : ''
-                  }`}
-                />
-              </button>
-            )}
+      <div className="relative z-10 max-w-5xl w-full mx-auto px-4 pt-5 pb-10 space-y-3">
+        {/* En-tête principal Accueil + Météo en direct */}
+        <div className="flex items-start justify-between gap-4">
+          <div className="flex-1 min-w-0 pt-0.5">
+            <h1 className="ios-large-title !text-white drop-shadow-[0_1px_10px_rgba(0,0,0,0.28)]">
+              Accueil
+            </h1>
+            <p className="text-[14px] sm:text-[15px] text-white/90 font-semibold mt-1 truncate drop-shadow-[0_1px_4px_rgba(0,0,0,0.28)]">
+              {canteen.name}
+            </p>
           </div>
 
-          <p className="text-[13.5px] font-semibold text-white/95 leading-snug drop-shadow-[0_1px_4px_rgba(0,0,0,0.3)]">
-            {conditionText}
-          </p>
+          <div className="flex flex-col items-end text-right flex-shrink-0">
+            <div className="flex items-center gap-1">
+              <span className="text-[32px] sm:text-[36px] leading-none font-extrabold tracking-tight text-white tabular-nums drop-shadow-[0_2px_10px_rgba(0,0,0,0.28)]">
+                {activeTemp}
+              </span>
+              {onRefresh && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPreviewHourIdx(null);
+                    onRefresh();
+                  }}
+                  disabled={isRefreshing}
+                  aria-label="Actualiser la météo"
+                  title="Actualiser la météo"
+                  className="w-11 h-11 -mr-2 flex items-center justify-center rounded-full text-white/85 hover:text-white active:scale-95 transition-transform disabled:opacity-60"
+                >
+                  <RefreshCw
+                    className={`w-4 h-4 drop-shadow-[0_1px_3px_rgba(0,0,0,0.3)] ${
+                      isRefreshing ? 'animate-spin' : ''
+                    }`}
+                  />
+                </button>
+              )}
+            </div>
 
-          {weather && (
-            <p className="text-[11.5px] font-medium text-white/80 mt-0.5 tabular-nums drop-shadow-[0_1px_3px_rgba(0,0,0,0.3)]">
-              Nuages {weather.cloudCoverPercent}% · Vent {weather.windSpeedKmh} km/h
-              {weather.precipitationMm > 0
-                ? ` · Pluie ${weather.precipitationMm.toFixed(1)} mm`
-                : ''}
+            <p className="text-[13.5px] font-semibold text-white/95 leading-snug drop-shadow-[0_1px_4px_rgba(0,0,0,0.3)]">
+              {activeLabel}
             </p>
-          )}
+
+            {weather && (
+              <p className="text-[11.5px] font-medium text-white/85 mt-0.5 tabular-nums drop-shadow-[0_1px_3px_rgba(0,0,0,0.3)]">
+                Nuages {effectiveCloudCover}% · Vent {effectiveWindKmh} km/h
+                {effectivePrecip > 0 ? ` · Pluie ${effectivePrecip.toFixed(1)} mm` : ''}
+                {previewHour && previewHour.precipitationProb > 0
+                  ? ` · Risque ${previewHour.precipitationProb}%`
+                  : ''}
+              </p>
+            )}
+          </div>
         </div>
+
+        {/* Barre compacte d'aperçu + bouton Prévisions */}
+        {hasForecast && (
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => setForecastExpanded((v) => !v)}
+                aria-expanded={forecastExpanded}
+                className="min-h-[44px] w-full flex items-center justify-between gap-3 px-3.5 py-2 rounded-[16px] bg-black/20 hover:bg-black/28 backdrop-blur-md border border-white/15 text-left transition-colors"
+              >
+                <div className="flex items-center gap-3 min-w-0 overflow-hidden">
+                  <span className="text-[12px] font-extrabold uppercase tracking-wider text-white/90 flex-shrink-0">
+                    Prévisions
+                  </span>
+                  {!forecastExpanded && quickHorizon.length > 0 && (
+                    <div className="flex items-center gap-3 text-[12.5px] font-semibold text-white/90 tabular-nums truncate">
+                      {quickHorizon.map((pt) => (
+                        <span key={pt.timeIso} className="inline-flex items-center gap-1 flex-shrink-0">
+                          <span className="text-white/70">{pt.hourLabel}</span>
+                          <ConditionIcon condition={pt.condition} isDay={pt.isDay} className="w-3.5 h-3.5" />
+                          <span>{Math.round(pt.temperatureC)}°</span>
+                          {pt.precipitationProb >= 20 && (
+                            <span className="text-sky-200 text-[11px]">
+                              {pt.precipitationProb}%
+                            </span>
+                          )}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  {forecastExpanded && (
+                    <span className="text-[12px] font-medium text-white/75 truncate">
+                      Touche une heure pour simuler le ciel
+                    </span>
+                  )}
+                </div>
+
+                <span className="text-white/85 flex-shrink-0 flex items-center">
+                  {forecastExpanded ? (
+                    <ChevronUp className="w-4 h-4" />
+                  ) : (
+                    <ChevronDown className="w-4 h-4" />
+                  )}
+                </span>
+              </button>
+            </div>
+
+            {/* Panneau déplié : Heure par heure (18h) + Tendance 3 jours */}
+            {forecastExpanded && (
+              <div className="rounded-[20px] bg-black/28 backdrop-blur-xl border border-white/15 p-3.5 space-y-3.5 text-white animate-fadeIn">
+                {previewHour && (
+                  <div className="flex items-center justify-between text-[12px] border-b border-white/10 pb-2">
+                    <span className="text-white/85 font-medium">
+                      Aperçu du ciel à {previewHour.hourLabel} ({previewHour.labelFr})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setPreviewHourIdx(null)}
+                      className="font-bold text-amber-200 hover:text-amber-100 py-1 px-2"
+                    >
+                      Revenir en direct
+                    </button>
+                  </div>
+                )}
+
+                {/* Prévisions heure par heure (défilement horizontal) */}
+                {hourlyList.length > 0 && (
+                  <div
+                    className="flex items-stretch gap-1.5 overflow-x-auto pb-1"
+                    style={{ touchAction: 'pan-x', scrollbarWidth: 'none' }}
+                  >
+                    {hourlyList.map((pt, idx) => {
+                      const isSelected =
+                        previewHourIdx === idx || (previewHourIdx === null && idx === 0);
+                      return (
+                        <button
+                          key={pt.timeIso}
+                          type="button"
+                          onClick={() => setPreviewHourIdx(idx === 0 ? null : idx)}
+                          className={`min-w-[56px] min-h-[76px] flex flex-col items-center justify-between py-2 px-1.5 rounded-[14px] transition-colors flex-shrink-0 ${
+                            isSelected
+                              ? 'bg-white/20 border border-white/30'
+                              : 'hover:bg-white/10 border border-transparent'
+                          }`}
+                        >
+                          <span className="text-[11.5px] font-semibold text-white/85 tabular-nums">
+                            {pt.hourLabel}
+                          </span>
+                          <ConditionIcon
+                            condition={pt.condition}
+                            isDay={pt.isDay}
+                            className="w-4 h-4 my-0.5"
+                          />
+                          {pt.precipitationProb >= 15 ? (
+                            <span className="inline-flex items-center gap-0.5 text-[10.5px] font-bold text-sky-200 tabular-nums">
+                              <Droplets className="w-2.5 h-2.5" />
+                              {pt.precipitationProb}%
+                            </span>
+                          ) : (
+                            <span className="text-[10px] text-white/40">—</span>
+                          )}
+                          <span className="text-[13px] font-bold tabular-nums">
+                            {Math.round(pt.temperatureC)}°
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {/* Prévisions sur 3 jours */}
+                {dailyList.length > 0 && (
+                  <div className="border-t border-white/12 pt-2.5 space-y-2">
+                    {dailyList.map((day) => {
+                      const leftPct = Math.max(
+                        0,
+                        Math.min(100, ((day.tempMinC - weekMin) / weekSpan) * 100)
+                      );
+                      const widthPct = Math.max(
+                        12,
+                        Math.min(100 - leftPct, ((day.tempMaxC - day.tempMinC) / weekSpan) * 100)
+                      );
+                      return (
+                        <div
+                          key={day.dateIso}
+                          className="grid grid-cols-12 items-center gap-2 text-[13px] min-h-[28px]"
+                        >
+                          <span className="col-span-4 font-semibold text-white/95 truncate">
+                            {day.dayLabel}
+                          </span>
+
+                          <div className="col-span-3 flex items-center gap-1.5">
+                            <ConditionIcon condition={day.condition} isDay className="w-4 h-4 flex-shrink-0" />
+                            {day.precipitationProbMax >= 15 && (
+                              <span className="text-[11px] font-bold text-sky-200 tabular-nums">
+                                {day.precipitationProbMax}%
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="col-span-5 flex items-center gap-2 tabular-nums">
+                            <span className="w-7 text-right text-white/70 font-semibold">
+                              {day.tempMinC}°
+                            </span>
+                            <div className="flex-1 h-1.5 rounded-full bg-white/15 relative overflow-hidden">
+                              <div
+                                className="absolute top-0 bottom-0 rounded-full"
+                                style={{
+                                  left: `${leftPct}%`,
+                                  width: `${widthPct}%`,
+                                  background:
+                                    'linear-gradient(90deg, #7dd3fc 0%, #fbbf24 55%, #fb923c 100%)'
+                                }}
+                              />
+                            </div>
+                            <span className="w-7 text-right font-bold text-white">
+                              {day.tempMaxC}°
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
       </div>
     </section>
   );
