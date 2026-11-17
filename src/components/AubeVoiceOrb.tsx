@@ -17,7 +17,7 @@ import {
   VoiceHistoryTurn
 } from '../services/voiceAssistant';
 import { triggerHaptic } from '../utils/haptics';
-import { connectAubeRealtime, AubeRealtimeSession } from '../services/aubeRealtime';
+import { connectAubeRealtime, type AubeRealtimeSession } from '../services/aubeRealtime';
 
 type VoicePhase = 'idle' | 'listening' | 'thinking' | 'speaking';
 
@@ -774,7 +774,8 @@ export const AubeVoiceOrb: React.FC<Props> = ({
     stopMicCapture(true);
     stopPlayback();
     setPanelOpen(true);
-    await sendVoiceTurn({ prompt: q });
+    if (!realtimeSessionRef.current) await startListening();
+    if (realtimeSessionRef.current) await sendVoiceTurn({ prompt: q });
   };
 
   const handleSendTextMessage = async (e: React.FormEvent) => {
@@ -786,7 +787,8 @@ export const AubeVoiceOrb: React.FC<Props> = ({
     setTextDraft('');
     stopMicCapture(true);
     stopPlayback();
-    await sendVoiceTurn({ prompt: trimmed });
+    if (!realtimeSessionRef.current) await startListening();
+    if (realtimeSessionRef.current) await sendVoiceTurn({ prompt: trimmed });
   };
 
   const handleReplayLastVoice = async () => {
