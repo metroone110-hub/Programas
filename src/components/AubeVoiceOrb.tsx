@@ -673,7 +673,7 @@ export const AubeVoiceOrb: React.FC<Props> = ({
     [playAubeWav, speakWithBrowserFallback]
   );
 
-  const startListening = useCallback(async () => {
+  const startListening = useCallback(async (greet = true) => {
     if (!enabledRef.current || realtimeSessionRef.current) return;
     ensureAudioUnlocked();
     stopPlayback();
@@ -721,7 +721,7 @@ export const AubeVoiceOrb: React.FC<Props> = ({
             disconnectRealtime();
           }
         }
-      });
+      }, greet);
       if (!enabledRef.current) {
         session.disconnect();
         return;
@@ -774,7 +774,7 @@ export const AubeVoiceOrb: React.FC<Props> = ({
     stopMicCapture(true);
     stopPlayback();
     setPanelOpen(true);
-    if (!realtimeSessionRef.current) await startListening();
+    if (!realtimeSessionRef.current) await startListening(false);
     if (realtimeSessionRef.current) await sendVoiceTurn({ prompt: q });
   };
 
