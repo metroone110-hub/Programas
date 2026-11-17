@@ -171,8 +171,8 @@ export const App: React.FC = () => {
   const [radarSummary, setRadarSummary] = useState<QueueRadarSnapshot | null>(null);
   const [liveWeather, setLiveWeather] = useState<LiveWeatherData | null>(() =>
     getCachedWeather(
-      INITIAL_CANTEENS[0].lat || 9.429,
-      INITIAL_CANTEENS[0].lng || -5.635
+      INITIAL_CANTEENS[0].lat || 9.4174875,
+      INITIAL_CANTEENS[0].lng || -5.6225469
     )
   );
   const [isRefreshingWeather, setIsRefreshingWeather] = useState<boolean>(false);
@@ -211,8 +211,8 @@ export const App: React.FC = () => {
       setIsRefreshingWeather(true);
     }
     try {
-      let targetLat = selectedCanteen.lat || 9.429;
-      let targetLng = selectedCanteen.lng || -5.635;
+      let targetLat = selectedCanteen.lat || 9.4174875;
+      let targetLng = selectedCanteen.lng || -5.6225469;
       const targetCity = selectedCanteen.city || 'Korhogo';
 
       if (

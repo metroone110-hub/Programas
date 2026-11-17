@@ -13,10 +13,10 @@ export const CANTEENS_GEO: Record<string, CanteenGeoConfig> = {
   'resto-upgc-1': {
     id: 'resto-upgc-1',
     name: 'Resto U 1 - Restaurant CROU-K (UPGC)',
-    lat: 9.4290636,
-    lng: -5.6348941,
+    lat: 9.4174875,
+    lng: -5.6225469,
     radiusMeters: 65,
-    placeId: 'ChIJg0JvrNjJtQ8RywEDvvd7WOw',
+    placeId: '',
   },
   'resto-upgc-2': {
     id: 'resto-upgc-2',

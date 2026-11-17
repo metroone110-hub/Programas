@@ -11,10 +11,10 @@ export const INITIAL_CANTEENS: Canteen[] = [
     waitingTimeMinutes: 0,
     openingHoursDejeuner: '11h30 - 14h30',
     openingHoursDiner: '18h30 - 21h00',
-    address: 'C9H8+J2H, Restaurant CROU-K UPGC, Korhogo',
-    lat: 9.4290636,
-    lng: -5.6348941,
-    placeId: 'ChIJg0JvrNjJtQ8RywEDvvd7WOw'
+    address: 'C98G+XXW, RESTAURANT CROU-K UPGC 2, Korhogo',
+    lat: 9.4174875,
+    lng: -5.6225469,
+    placeId: ''
   },
   {
     id: 'resto-upgc-2',
