@@ -16,8 +16,8 @@ export const ai = new GoogleGenAI({
 });
 
 const CANDIDATE_MODELS = [
-  'gemini-4-hydrogen',
-  'gemini-3.1-flash-lite'
+  'gemini-3.1-flash-lite',
+  'gemini-4-hydrogen'
 ];
 
 const TTS_MODEL = 'gemini-3.8-flash-lite-tts';

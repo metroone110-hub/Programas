@@ -352,7 +352,7 @@ ${body?.context ? `\nDonnées en direct :\n${String(body.context)}` : ''}
 
         let transcript = String(body?.prompt || '').trim();
         let reply = '';
-        const textModels = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+        const textModels = ['gemini-3.1-flash-lite', 'gemini-4-hydrogen'];
 
         if (body?.audioBase64) {
           const cleanAudio = String(body.audioBase64).replace(/^data:[^;]+;base64,/, '').trim();
