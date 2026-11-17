@@ -54,7 +54,6 @@ export async function connectAubeRealtime(
 
   let closed = false;
   let assistantText = '';
-  let userText = '';
 
   peer.ontrack = (event) => {
     remoteAudio.srcObject = event.streams[0];
@@ -77,7 +76,6 @@ export async function connectAubeRealtime(
     try { payload = JSON.parse(event.data); } catch { return; }
     switch (payload.type) {
       case 'input_audio_buffer.speech_started':
-        userText = '';
         callbacks.onPhase('listening');
         break;
       case 'input_audio_buffer.speech_stopped':
@@ -91,7 +89,7 @@ export async function connectAubeRealtime(
         callbacks.onPhase('listening');
         break;
       case 'conversation.item.input_audio_transcription.completed':
-        userText = String(payload.transcript || '').trim();
+        const userText = String(payload.transcript || '').trim();
         if (userText) callbacks.onUserTranscript(userText);
         break;
       case 'response.output_audio_transcript.delta':
@@ -144,6 +142,10 @@ export async function connectAubeRealtime(
       channel.addEventListener('open', () => { window.clearTimeout(timeout); resolve(); }, { once: true });
       channel.addEventListener('error', () => { window.clearTimeout(timeout); reject(new Error('Canal vocal indisponible.')); }, { once: true });
     });
+    channel.send(JSON.stringify({
+      type: 'response.create',
+      response: { instructions: "Salue chaleureusement l'étudiant en français et dis simplement : Bonjour, je suis Aube. Comment puis-je t'aider ?" }
+    }));
   } catch (error) {
     stream.getTracks().forEach((track) => track.stop());
     peer.close();
