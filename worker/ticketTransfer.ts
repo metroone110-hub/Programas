@@ -1255,8 +1255,9 @@ async function handleMatriculeLoginPost(request: Request, env: any): Promise<Res
         {
           success: false,
           requiresGoogleAuth: Boolean(studentDoc.data.firebaseUid),
+          needsVaultPasswordSetup: true,
           error:
-            "Ce compte utilise la connexion Google ou E-mail. Utilisez le bouton « Continuer avec Google » ou l'onglet E-mail.",
+            "Ce compte utilisait Google ou n'a pas encore de mot de passe direct Programas. Cliquez sur « Activer / Mot de passe oublié » pour définir votre mot de passe et accéder à vos tickets.",
         },
         401
       );

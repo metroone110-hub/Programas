@@ -202,7 +202,13 @@ export default {
 
       try {
         const body = await request.json();
-        const apiKey = (env && env.GEMINI_API_KEY) || (typeof atob !== 'undefined' ? atob('QVEuQWI4Uk42SUh3bmlFQUtDcC1lWklSVEFhcWJmOGVtSklwWW0zeGVLVFBLTWN2SHZIUlE=') : '');
+        const apiKey = (env && env.GEMINI_API_KEY ? String(env.GEMINI_API_KEY).trim() : '');
+        if (!apiKey) {
+          return new Response(JSON.stringify({ text: '', missingKey: true }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }
+          });
+        }
 
         const contents = [];
         if (Array.isArray(body.history)) {
@@ -319,7 +325,13 @@ export default {
             headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }
           });
         }
-        const apiKey = (env && env.GEMINI_API_KEY) || (typeof atob !== 'undefined' ? atob('QVEuQWI4Uk42SUh3bmlFQUtDcC1lWklSVEFhcWJmOGVtSklwWW0zeGVLVFBLTWN2SHZIUlE=') : '');
+        const apiKey = (env && env.GEMINI_API_KEY ? String(env.GEMINI_API_KEY).trim() : '');
+        if (!apiKey) {
+          return new Response(JSON.stringify({ audioBase64: '', mimeType: 'audio/wav', voiceName: 'Aoede', ttsError: 'Clé GEMINI_API_KEY non configurée sur le serveur.' }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }
+          });
+        }
         const ttsOut = await runWorkerAubeTts(text, apiKey);
         return new Response(JSON.stringify(ttsOut), {
           status: ttsOut.audioBase64 ? 200 : 200,
@@ -338,7 +350,7 @@ export default {
       if (tooMany) return tooMany;
       try {
         const body = await request.json();
-        const apiKey = (env && env.GEMINI_API_KEY) || (typeof atob !== 'undefined' ? atob('QVEuQWI4Uk42SUh3bmlFQUtDcC1lWklSVEFhcWJmOGVtSklwWW0zeGVLVFBLTWN2SHZIUlE=') : '');
+        const apiKey = (env && env.GEMINI_API_KEY ? String(env.GEMINI_API_KEY).trim() : '');
         const voiceSystem = `Tu es Aube, la conseillère vocale officielle du Service Restauration du CROU de Korhogo (UPGC Côte d'Ivoire).
 - Tu t'adresses aux étudiants avec chaleur, naturel et bienveillance. Ne dis jamais que tu es un robot ou une IA.
 - Prix officiel du ticket : 200 FCFA net reversés au CROU. Frais Jeko équitables (1,5 % + 1,5 %, sans frais fixes) : 1 ticket = 207 F, 2 = 413 F, 5 = 1 031 F, 10 = 2 062 F, 20 = 4 123 F.
@@ -354,7 +366,7 @@ ${body?.context ? `\nDonnées en direct :\n${String(body.context)}` : ''}
         let reply = '';
         const textModels = ['gemini-3.1-flash-lite', 'gemini-4-hydrogen'];
 
-        if (body?.audioBase64) {
+        if (apiKey && body?.audioBase64) {
           const cleanAudio = String(body.audioBase64).replace(/^data:[^;]+;base64,/, '').trim();
           const safeMime = String(body?.mimeType || 'audio/webm').split(';')[0].trim() || 'audio/webm';
           const instructionPrompt = `${historyLines ? `Historique récent :\n${historyLines}\n\n` : ''}Écoute l'audio de l'étudiant. Transcris fidèlement ce qu'il dit dans "transcript" ("" si silencieux) et rédige dans "reply" la réponse orale courte et chaleureuse d'Aube en français sans markdown ni emojis.`;
@@ -396,7 +408,7 @@ ${body?.context ? `\nDonnées en direct :\n${String(body.context)}` : ''}
               }
             } catch {}
           }
-        } else if (transcript) {
+        } else if (apiKey && transcript) {
           const textPrompt = `${historyLines ? `Historique récent :\n${historyLines}\n\n` : ''}Message de l'étudiant : ${transcript}\nRéponds oralement avec chaleur en 2 à 3 phrases courtes sans markdown ni emojis.`;
           for (const m of textModels) {
             try {
@@ -426,7 +438,7 @@ ${body?.context ? `\nDonnées en direct :\n${String(body.context)}` : ''}
             : "Je n'ai pas bien capté votre voix. Pouvez-vous répéter s'il vous plaît ?";
         }
 
-        const ttsOut = await runWorkerAubeTts(reply, apiKey);
+        const ttsOut = apiKey ? await runWorkerAubeTts(reply, apiKey) : { audioBase64: '', mimeType: 'audio/wav', voiceName: 'Aoede' };
         return new Response(JSON.stringify({
           transcript,
           reply,
@@ -453,8 +465,14 @@ ${body?.context ? `\nDonnées en direct :\n${String(body.context)}` : ''}
 
       try {
         const body = await request.json();
-        const apiKey = (env && env.GEMINI_API_KEY) || (typeof atob !== 'undefined' ? atob('QVEuQWI4Uk42SUh3bmlFQUtDcC1lWklSVEFhcWJmOGVtSklwWW0zeGVLVFBLTWN2SHZIUlE=') : '');
+        const apiKey = (env && env.GEMINI_API_KEY ? String(env.GEMINI_API_KEY).trim() : '');
         const cleanBase64 = (body.base64Image || '').replace(/^data:image\/[a-z]+;base64,/, '');
+        if (!apiKey) {
+          return new Response(JSON.stringify({ detected: false, isAuthenticFormat: false, confidence: 0, error: 'GEMINI_API_KEY manquant sur le serveur.' }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }
+          });
+        }
 
         const models = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-flash-lite-latest'];
         let parsed = { detected: false, isAuthenticFormat: false, confidence: 0 };

@@ -89,6 +89,26 @@ function maskPhoneNumber(phone: string): string {
   return `${first2} •• •• •• ${last2}`;
 }
 
+function maskMatriculeValue(mat: string): string {
+  const clean = String(mat || '').trim().toUpperCase();
+  if (clean.length <= 4) return '••••';
+  return `${clean.slice(0, 2)}••••${clean.slice(-2)}`;
+}
+
+async function findStudentByEmailAdmin(
+  env: any,
+  oauthToken: string,
+  rawEmail: string
+): Promise<{ docId: string; data: Record<string, any> } | null> {
+  const cleanEmail = String(rawEmail || '').trim().toLowerCase();
+  if (!cleanEmail) return null;
+  const exact = await vaultQueryField(env, oauthToken, 'students', 'email', cleanEmail, 5);
+  if (exact.length > 0) return exact[0];
+  const all = await vaultListCollection(env, oauthToken, 'students', 1000);
+  const found = all.find((d) => String(d?.data?.email || '').trim().toLowerCase() === cleanEmail);
+  return found || null;
+}
+
 async function logFraudServer(
   env: any,
   params: {
@@ -1431,13 +1451,24 @@ async function handleStudentFirebaseSyncPost(request: Request, env: any): Promis
       },
     ]);
 
+    const vaultPass = String(body?.vaultPassword || '').trim();
+    const effectivePass = vaultPass.length >= 4
+      ? vaultPass
+      : String(existingDoc?.data?.passwordHash || '').trim();
+    if (vaultPass.length >= 4) {
+      await vaultPutDoc(env, 'students', targetDocId, { passwordHash: vaultPass }, { merge: true });
+    }
+    const syncToken = effectivePass
+      ? await signSyncToken(env, cleanMatricule, await shortPassTag(effectivePass))
+      : undefined;
+
     const safeUser = {
       ...(existingDoc?.data || {}),
       ...studentWrite,
     };
     delete (safeUser as any).passwordHash;
 
-    return jsonResponse({ success: true, user: safeUser });
+    return jsonResponse({ success: true, ...(syncToken ? { syncToken } : {}), user: safeUser });
   } catch (err: any) {
     console.error('handleStudentFirebaseSyncPost error:', err);
     return jsonResponse({ success: false, error: err?.message || 'Erreur synchronisation compte.' }, 500);
@@ -1522,32 +1553,264 @@ async function handleStudentPinPost(request: Request, env: any): Promise<Respons
   }
 }
 
+async function handleStudentEmailLoginPost(request: Request, env: any): Promise<Response> {
+  const blocked = await rateLimit(env, request, 'login');
+  if (blocked) return blocked;
+
+  try {
+    const body: any = await request.json().catch(() => null);
+    const cleanEmail = String(body?.email || '').trim().toLowerCase();
+    const passwordInput = String(body?.password || '').trim();
+
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      return jsonResponse({ success: false, error: 'Veuillez saisir une adresse e-mail valide.' }, 400);
+    }
+    if (!passwordInput) {
+      return jsonResponse({ success: false, error: 'Veuillez saisir votre mot de passe.' }, 400);
+    }
+
+    const oauthToken = await getServiceAccountTokenOptional(env);
+    const studentDoc = await findStudentByEmailAdmin(env, oauthToken, cleanEmail);
+
+    if (!studentDoc) {
+      return jsonResponse(
+        {
+          success: false,
+          notFoundInVault: true,
+          error: `Aucun compte étudiant trouvé avec l'adresse ${cleanEmail}.`,
+        },
+        404
+      );
+    }
+
+    if (studentDoc.data.isBlocked) {
+      return jsonResponse(
+        {
+          success: false,
+          isBlocked: true,
+          error:
+            studentDoc.data.blockedReason ||
+            '⚠️ Compte verrouillé pour sécurité. Présentez votre carte d’étudiant à l’administration CROU Korhogo.',
+        },
+        403
+      );
+    }
+
+    const targetPass = String(studentDoc.data.passwordHash || '').trim();
+    if (!targetPass) {
+      const rawName = String(studentDoc.data.displayName || 'Étudiant UPGC');
+      const rawPhone = String(studentDoc.data.phone || '');
+      const hasPhone = rawPhone.trim().length >= 8;
+      return jsonResponse(
+        {
+          success: false,
+          needsVaultPasswordSetup: true,
+          account: {
+            maskedName: maskStudentName(rawName),
+            hasPhone,
+            maskedPhone: hasPhone ? maskPhoneNumber(rawPhone) : undefined,
+            campus: String(studentDoc.data.campus || 'Campus UPGC Korhogo'),
+          },
+          error:
+            "Ce compte utilisait la connexion Google ou n'a pas encore de mot de passe direct Programas. Confirmez votre identité pour activer votre accès et retrouver vos tickets.",
+        },
+        401
+      );
+    }
+
+    const matches = targetPass === passwordInput || targetPass.toLowerCase() === passwordInput.toLowerCase();
+    if (!matches) {
+      return jsonResponse(
+        {
+          success: false,
+          error: 'E-mail ou mot de passe incorrect.',
+        },
+        401
+      );
+    }
+
+    const canonicalMat = String(studentDoc.data.matricule || studentDoc.docId).trim().toUpperCase();
+    const mergedTickets = await collectAndReconcileStudentTickets({
+      env,
+      oauthToken,
+      studentDoc,
+      canonicalMatricule: canonicalMat,
+      fbUid: isRealFbUid(studentDoc.data.firebaseUid, canonicalMat)
+        ? String(studentDoc.data.firebaseUid)
+        : null,
+    });
+
+    const syncToken = await signSyncToken(env, canonicalMat, await shortPassTag(targetPass));
+    const safeUser: Record<string, any> = {
+      ...studentDoc.data,
+      matricule: canonicalMat,
+      uid: studentDoc.data.uid || canonicalMat,
+      role: studentDoc.data.role || 'student',
+      savedTickets: mergedTickets,
+    };
+    delete safeUser.passwordHash;
+
+    return jsonResponse({
+      success: true,
+      syncToken,
+      user: safeUser,
+    });
+  } catch (err: any) {
+    console.error('Email login API error:', err);
+    return jsonResponse({ success: false, error: err?.message || 'Erreur serveur.' }, 500);
+  }
+}
+
+async function handleStudentEmailRegisterPost(request: Request, env: any): Promise<Response> {
+  const blocked = await rateLimit(env, request, 'login');
+  if (blocked) return blocked;
+
+  try {
+    const body: any = await request.json().catch(() => null);
+    const cleanEmail = String(body?.email || '').trim().toLowerCase();
+    const cleanPass = String(body?.password || '').trim();
+    const cleanName = String(body?.name || '').trim();
+    const cleanMat = String(body?.matricule || '').trim().toUpperCase();
+    const cleanPhone = String(body?.phone || '').trim();
+    const cleanCampus = String(body?.campus || 'Campus UPGC Korhogo').trim();
+
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      return jsonResponse({ success: false, error: 'Veuillez saisir une adresse e-mail valide.' }, 400);
+    }
+    if (!cleanName || cleanName.length < 2) {
+      return jsonResponse({ success: false, error: 'Veuillez renseigner votre nom complet.' }, 400);
+    }
+    if (!cleanMat || cleanMat.length < 4) {
+      return jsonResponse({ success: false, error: 'Le numéro de matricule doit contenir au moins 4 caractères.' }, 400);
+    }
+    if (!cleanPass || cleanPass.length < 6) {
+      return jsonResponse({ success: false, error: 'Le mot de passe doit contenir au moins 6 caractères.' }, 400);
+    }
+
+    const oauthToken = await getServiceAccountTokenOptional(env);
+    const existingByEmail = await findStudentByEmailAdmin(env, oauthToken, cleanEmail);
+    if (existingByEmail) {
+      return jsonResponse(
+        {
+          success: false,
+          error: "Un compte existe déjà avec cette adresse e-mail. Connectez-vous dans l'onglet Connexion.",
+        },
+        409
+      );
+    }
+
+    const existingByMat = await resolveStudentDocByMatriculeAdmin(env, oauthToken, cleanMat);
+    if (existingByMat.studentDoc || existingByMat.dirDoc) {
+      return jsonResponse(
+        {
+          success: false,
+          error: `Le matricule ${cleanMat} appartient déjà à un autre compte étudiant.`,
+        },
+        409
+      );
+    }
+
+    const nowIso = new Date().toISOString();
+    const docId = sanitizeMatriculeId(cleanMat);
+    const uid = `vault_${docId}_${Date.now().toString(36)}`;
+    const studentPayload: Record<string, any> = {
+      uid,
+      matricule: cleanMat,
+      email: cleanEmail,
+      displayName: cleanName,
+      role: 'student',
+      balance: 0,
+      savedTickets: [],
+      university: 'Université Peleforo Gbon Coulibaly (UPGC)',
+      campus: cleanCampus,
+      ...(cleanPhone ? { phone: cleanPhone } : {}),
+      isBlocked: false,
+      pinFails: 0,
+      passwordHash: cleanPass,
+      authProvider: 'vault_email',
+      createdAt: nowIso,
+      lastLogin: nowIso,
+      lastSync: nowIso,
+    };
+
+    await vaultCommit(env, [
+      {
+        type: 'put',
+        col: 'students',
+        docId,
+        data: studentPayload,
+        merge: false,
+      },
+      {
+        type: 'put',
+        col: 'student_directory',
+        docId,
+        data: {
+          matricule: cleanMat,
+          displayName: cleanName,
+          campus: cleanCampus,
+          firebaseUid: uid,
+          updatedAt: nowIso,
+        },
+      },
+    ]);
+
+    const syncToken = await signSyncToken(env, cleanMat, await shortPassTag(cleanPass));
+    const safeUser = { ...studentPayload };
+    delete safeUser.passwordHash;
+
+    return jsonResponse({
+      success: true,
+      syncToken,
+      user: safeUser,
+    });
+  } catch (err: any) {
+    console.error('Email register API error:', err);
+    return jsonResponse({ success: false, error: err?.message || 'Erreur lors de la création du compte.' }, 500);
+  }
+}
+
+async function resolveStudentByIdentifierAdmin(
+  env: any,
+  oauthToken: string,
+  rawIdentifier: string
+): Promise<{ studentDoc: { docId: string; data: Record<string, any> } | null; isEmail: boolean }> {
+  const trimmed = String(rawIdentifier || '').trim();
+  if (trimmed.includes('@')) {
+    const doc = await findStudentByEmailAdmin(env, oauthToken, trimmed.toLowerCase());
+    return { studentDoc: doc, isEmail: true };
+  }
+  const { studentDoc } = await resolveStudentDocByMatriculeAdmin(env, oauthToken, trimmed.toUpperCase());
+  return { studentDoc, isEmail: false };
+}
+
 async function handleStudentRecoveryLookupPost(request: Request, env: any): Promise<Response> {
   const blocked = await rateLimit(env, request, 'login');
   if (blocked) return blocked;
 
   try {
     const body: any = await request.json().catch(() => null);
-    const cleanMatricule = String(body?.matricule || '').trim().toUpperCase();
-    if (!cleanMatricule || cleanMatricule.length < 3) {
+    const rawId = String(body?.identifier || body?.email || body?.matricule || '').trim();
+    if (!rawId || rawId.length < 3) {
       return jsonResponse(
-        { success: false, message: 'Veuillez saisir un numéro de matricule valide.' },
+        { success: false, message: 'Veuillez saisir votre adresse e-mail ou votre numéro de matricule.' },
         400
       );
     }
 
     const oauthToken = await getServiceAccountTokenOptional(env);
-    const { studentDoc } = await resolveStudentDocByMatriculeAdmin(env, oauthToken, cleanMatricule);
+    const { studentDoc, isEmail } = await resolveStudentByIdentifierAdmin(env, oauthToken, rawId);
     if (!studentDoc) {
       return jsonResponse(
         {
           success: false,
-          message: `Aucun compte étudiant trouvé pour le matricule "${cleanMatricule}".`,
+          message: `Aucun compte étudiant trouvé pour "${rawId}".`,
         },
         404
       );
     }
 
+    const canonicalMat = String(studentDoc.data.matricule || studentDoc.docId).toUpperCase();
     const rawName = String(studentDoc.data.displayName || 'Étudiant UPGC');
     const rawPhone = String(studentDoc.data.phone || '');
     const hasPhone = rawPhone.trim().length >= 8;
@@ -1555,7 +1818,7 @@ async function handleStudentRecoveryLookupPost(request: Request, env: any): Prom
     return jsonResponse({
       success: true,
       account: {
-        matricule: String(studentDoc.data.matricule || cleanMatricule).toUpperCase(),
+        matricule: isEmail ? maskMatriculeValue(canonicalMat) : canonicalMat,
         maskedName: maskStudentName(rawName),
         rawDisplayName: '',
         hasPhone,
@@ -1574,17 +1837,17 @@ async function handleStudentRecoveryResetPost(request: Request, env: any): Promi
 
   try {
     const body: any = await request.json().catch(() => null);
-    const cleanMatricule = String(body?.matricule || '').trim().toUpperCase();
+    const rawId = String(body?.identifier || body?.email || body?.matricule || '').trim();
     const phoneInput = String(body?.phoneInput || '').trim();
     const nameInput = String(body?.nameInput || '').trim();
     const newPass = String(body?.newPass || '').trim();
 
-    if (!cleanMatricule || newPass.length < 4) {
-      return jsonResponse({ success: false, message: 'Matricule ou nouveau mot de passe invalide (min 4 caractères).' }, 400);
+    if (!rawId || newPass.length < 4) {
+      return jsonResponse({ success: false, message: 'Identifiant ou nouveau mot de passe invalide (min 4 caractères).' }, 400);
     }
 
     const oauthToken = await getServiceAccountTokenOptional(env);
-    const { studentDoc } = await resolveStudentDocByMatriculeAdmin(env, oauthToken, cleanMatricule);
+    const { studentDoc } = await resolveStudentByIdentifierAdmin(env, oauthToken, rawId);
     if (!studentDoc) {
       return jsonResponse({ success: false, message: 'Compte introuvable.' }, 404);
     }
@@ -1613,13 +1876,20 @@ async function handleStudentRecoveryResetPost(request: Request, env: any): Promi
       }
     }
 
-    if (!identityOk && nameInput.length >= 2 && regName) {
-      const cleanIn = nameInput.toLowerCase();
-      const cleanAcc = regName.toLowerCase();
+    if (!identityOk && nameInput.length >= 3 && regName) {
+      const normalizeName = (str: string) =>
+        str.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+      const cleanIn = normalizeName(nameInput);
+      const cleanAcc = normalizeName(regName);
       const inputParts = cleanIn.split(/\s+/).filter((p) => p.length >= 2);
       const accParts = cleanAcc.split(/\s+/).filter((p) => p.length >= 2);
-      const hasOverlap = inputParts.some((ip) => accParts.some((ap) => ap.includes(ip) || ip.includes(ap)));
-      if (hasOverlap || cleanAcc.includes(cleanIn)) {
+      const matchedParts = inputParts.filter((ip) => accParts.some((ap) => ap === ip || (ip.length >= 4 && ap.includes(ip))));
+      if (
+        cleanIn === cleanAcc ||
+        (cleanIn.length >= 5 && cleanAcc.includes(cleanIn)) ||
+        (accParts.length >= 2 && matchedParts.length >= 2) ||
+        (!hasPhone && matchedParts.length >= 1)
+      ) {
         identityOk = true;
       }
     }
@@ -1629,8 +1899,8 @@ async function handleStudentRecoveryResetPost(request: Request, env: any): Promi
         {
           success: false,
           message: hasPhone
-            ? 'Le numéro de téléphone ou le nom saisi ne correspond pas au compte enregistré.'
-            : 'Le nom complet saisi ne correspond pas au titulaire enregistré pour ce matricule.',
+            ? 'Le numéro de téléphone (ou nom complet) ne correspond pas au compte enregistré.'
+            : 'Le nom complet saisi ne correspond pas au titulaire enregistré pour ce compte.',
         },
         403
       );
@@ -1651,13 +1921,26 @@ async function handleStudentRecoveryResetPost(request: Request, env: any): Promi
       { merge: true }
     );
 
-    const canonicalMat = String(studentDoc.data.matricule || cleanMatricule).toUpperCase();
+    const canonicalMat = String(studentDoc.data.matricule || studentDoc.docId).toUpperCase();
+    const mergedTickets = await collectAndReconcileStudentTickets({
+      env,
+      oauthToken,
+      studentDoc,
+      canonicalMatricule: canonicalMat,
+      fbUid: isRealFbUid(studentDoc.data.firebaseUid, canonicalMat)
+        ? String(studentDoc.data.firebaseUid)
+        : null,
+    });
+
     const pTag = await shortPassTag(newPass);
     const syncToken = await signSyncToken(env, canonicalMat, pTag);
 
     const safeUser: Record<string, any> = {
       ...studentDoc.data,
       matricule: canonicalMat,
+      uid: studentDoc.data.uid || canonicalMat,
+      role: studentDoc.data.role || 'student',
+      savedTickets: mergedTickets,
       ...(updatedPhone ? { phone: updatedPhone } : {}),
     };
     delete safeUser.passwordHash;
@@ -1665,7 +1948,7 @@ async function handleStudentRecoveryResetPost(request: Request, env: any): Promi
     return jsonResponse({
       success: true,
       syncToken,
-      message: 'Mot de passe sécurisé et réinitialisé avec succès !',
+      message: 'Accès activé et mot de passe sécurisé avec succès !',
       user: safeUser,
     });
   } catch (err: any) {
@@ -2041,6 +2324,8 @@ export async function handleBackendApiRequest(request: Request, env: any): Promi
     '/api/tickets/validate',
     '/api/student/lookup',
     '/api/student/update-profile',
+    '/api/student/email-login',
+    '/api/student/email-register',
     '/api/student/firebase-sync',
     '/api/student/pin',
     '/api/student/recovery-lookup',
@@ -2076,6 +2361,12 @@ export async function handleBackendApiRequest(request: Request, env: any): Promi
   }
   if (url.pathname === '/api/student/update-profile' && request.method === 'POST') {
     return handleStudentUpdateProfilePost(request, env);
+  }
+  if (url.pathname === '/api/student/email-login' && request.method === 'POST') {
+    return handleStudentEmailLoginPost(request, env);
+  }
+  if (url.pathname === '/api/student/email-register' && request.method === 'POST') {
+    return handleStudentEmailRegisterPost(request, env);
   }
   if (url.pathname === '/api/student/firebase-sync' && request.method === 'POST') {
     return handleStudentFirebaseSyncPost(request, env);

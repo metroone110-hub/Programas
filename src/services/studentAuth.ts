@@ -320,14 +320,17 @@ export function maskPhoneNumber(phone: string): string {
 /**
  * Recherche sécurisée d'un compte étudiant pour la récupération de mot de passe
  */
-export async function lookupStudentForRecovery(matricule: string): Promise<{
+export async function lookupStudentForRecovery(identifier: string): Promise<{
   success: boolean;
   message?: string;
   account?: RecoveryAccountInfo;
 }> {
-  const cleanMatricule = (matricule || '').trim().toUpperCase();
-  if (!cleanMatricule || cleanMatricule.length < 3) {
-    return { success: false, message: 'Veuillez saisir un numéro de matricule valide (ex: UPGC-2026-XXXX ou 32165498).' };
+  const rawTrimmed = (identifier || '').trim();
+  const isEmail = rawTrimmed.includes('@');
+  const cleanIdentifier = isEmail ? rawTrimmed.toLowerCase() : rawTrimmed.toUpperCase();
+  const cleanMatricule = cleanIdentifier;
+  if (!cleanIdentifier || cleanIdentifier.length < 3) {
+    return { success: false, message: 'Veuillez saisir votre adresse e-mail ou votre numéro de matricule.' };
   }
 
   // 0. Voie principale serveur Cloudflare SQLite (/api/student/recovery-lookup)
@@ -336,7 +339,7 @@ export async function lookupStudentForRecovery(matricule: string): Promise<{
     const apiRes = await fetch('/api/student/recovery-lookup', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ matricule: cleanMatricule })
+      body: JSON.stringify({ identifier: cleanIdentifier, matricule: cleanIdentifier })
     });
     const ct = apiRes.headers.get('content-type') || '';
     if (ct.includes('application/json')) {
@@ -432,11 +435,13 @@ export async function verifyAndResetStudentPassword(params: {
   expectedSecurityCode?: string;
   newPass: string;
 }): Promise<{ success: boolean; message: string; user?: UserProfile }> {
-  const cleanMatricule = (params.matricule || '').trim().toUpperCase();
+  const rawId = (params.matricule || '').trim();
+  const isEmailId = rawId.includes('@');
+  const cleanMatricule = isEmailId ? rawId.toLowerCase() : rawId.toUpperCase();
   const cleanNewPass = (params.newPass || '').trim();
 
   if (!cleanMatricule) {
-    return { success: false, message: 'Matricule manquant.' };
+    return { success: false, message: 'Identifiant ou matricule manquant.' };
   }
   if (!cleanNewPass || cleanNewPass.length < 4) {
     return { success: false, message: 'Le mot de passe doit comporter au moins 4 caractères.' };
@@ -458,6 +463,7 @@ export async function verifyAndResetStudentPassword(params: {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
+        identifier: cleanMatricule,
         matricule: cleanMatricule,
         phoneInput: params.phoneInput,
         nameInput: params.nameInput,
@@ -476,6 +482,9 @@ export async function verifyAndResetStudentPassword(params: {
         if (data.syncToken) {
           saveSyncToken(nextUser.matricule || cleanMatricule, String(data.syncToken));
         }
+        try {
+          localStorage.setItem(`crou_student_vault_${nextUser.matricule}`, JSON.stringify(nextUser.savedTickets));
+        } catch {}
         updateStudentInLocalRegistry(nextUser, cleanNewPass);
         saveLocalUserProfile(nextUser);
         return {
@@ -665,7 +674,7 @@ export function saveSyncToken(matricule: string, token: string): void {
 export async function loginStudentWithMatricule(
   matricule: string,
   password: string
-): Promise<{ success: boolean; user?: UserProfile; error?: string }> {
+): Promise<{ success: boolean; user?: UserProfile; needsVaultPasswordSetup?: boolean; error?: string }> {
   const cleanMatricule = (matricule || '').trim().toUpperCase();
   const cleanPass = (password || '').trim();
 
@@ -732,7 +741,11 @@ export async function loginStudentWithMatricule(
         return { success: true, user: studentProfile };
       }
       if (apiData && typeof apiData.success === 'boolean') {
-        return { success: false, error: apiData?.error || 'Identifiants invalides.' };
+        return {
+          success: false,
+          needsVaultPasswordSetup: Boolean(apiData.needsVaultPasswordSetup),
+          error: apiData?.error || 'Identifiants invalides.'
+        };
       }
     }
   } catch (apiErr) {
@@ -4233,6 +4246,7 @@ export async function hydrateOrCreateProfileForFirebaseUser(
     campus?: string;
     phone?: string;
     authProvider?: string;
+    vaultPassword?: string;
   }
 ): Promise<{ success: boolean; user?: UserProfile; error?: string }> {
   const pendingMeta = peekPendingFirebaseMeta(fbUser.uid) || {};
@@ -4273,16 +4287,21 @@ export async function hydrateOrCreateProfileForFirebaseUser(
           campus: overrideMeta?.campus || pendingMeta.campus || '',
           phone: overrideMeta?.phone || pendingMeta.phone || '',
           photoURL: fbUser.photoURL || '',
-          authProvider: resolvedProviderId
+          authProvider: resolvedProviderId,
+          ...(overrideMeta?.vaultPassword ? { vaultPassword: overrideMeta.vaultPassword } : {})
         })
       });
       const ct = apiRes.headers.get('content-type') || '';
       if (ct.includes('application/json')) {
         const data: any = await apiRes.json().catch(() => null);
         if (apiRes.ok && data?.success && data?.user) {
+          const syncedMat = String(data.user.matricule || rawMetaMat || '').toUpperCase();
+          if (data.syncToken && syncedMat) {
+            saveSyncToken(syncedMat, String(data.syncToken));
+          }
           const syncedUser: UserProfile = {
             ...data.user,
-            matricule: String(data.user.matricule || rawMetaMat || '').toUpperCase(),
+            matricule: syncedMat,
             savedTickets: deduplicateTickets(Array.isArray(data.user.savedTickets) ? data.user.savedTickets : [])
           };
           clearPendingFirebaseMeta(fbUser.uid);
@@ -4564,6 +4583,7 @@ export async function loginWithGoogleFirebase(options?: { requireAdmin?: boolean
   success: boolean;
   user?: UserProfile;
   isDomainError?: boolean;
+  isProjectSuspended?: boolean;
   error?: string;
 }> {
   const authRes = await signInWithGoogleFirebase();
@@ -4571,6 +4591,7 @@ export async function loginWithGoogleFirebase(options?: { requireAdmin?: boolean
     return {
       success: false,
       isDomainError: authRes.isDomainError,
+      isProjectSuspended: authRes.isProjectSuspended,
       error: authRes.error || 'Échec de la connexion Google.'
     };
   }
@@ -4601,7 +4622,7 @@ export async function loginWithGoogleFirebase(options?: { requireAdmin?: boolean
 }
 
 /**
- * Inscription étudiant par E-mail coordonnée par Firebase Authentication
+ * Inscription étudiant par E-mail (Firebase Auth avec repli automatique Cloudflare ProgramasVault)
  */
 export async function registerStudentWithEmail(data: {
   email: string;
@@ -4615,6 +4636,7 @@ export async function registerStudentWithEmail(data: {
   user?: UserProfile;
   needsEmailConfirmation?: boolean;
   isOperationNotAllowed?: boolean;
+  isProjectSuspended?: boolean;
   email?: string;
   error?: string;
 }> {
@@ -4630,7 +4652,7 @@ export async function registerStudentWithEmail(data: {
     return { success: false, error: 'Veuillez renseigner votre nom complet.' };
   }
   if (!cleanPass || cleanPass.length < 6) {
-    return { success: false, error: 'Le mot de passe doit contenir au moins 6 caractères (exigence Firebase Auth).' };
+    return { success: false, error: 'Le mot de passe doit contenir au moins 6 caractères.' };
   }
 
   const campus = data.ufr ? `UPGC Korhogo - ${data.ufr}` : 'Campus UPGC Korhogo';
@@ -4644,10 +4666,60 @@ export async function registerStudentWithEmail(data: {
   });
 
   if (!authRes.success || !authRes.user) {
+    // Repli automatique serveur Cloudflare SQLite si Firebase Auth est suspendu ou indisponible
+    if (authRes.isProjectSuspended || authRes.isOperationNotAllowed) {
+      try {
+        const regRes = await fetch('/api/student/email-register', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            email: cleanEmail,
+            password: cleanPass,
+            name: cleanName,
+            matricule: cleanMatricule,
+            campus,
+            phone: data.phone
+          })
+        });
+        const regData: any = await regRes.json().catch(() => null);
+        if (regRes.ok && regData?.success && regData?.user) {
+          const canonicalMat = String(regData.user.matricule || cleanMatricule || '').toUpperCase();
+          if (regData.syncToken && canonicalMat) {
+            saveSyncToken(canonicalMat, String(regData.syncToken));
+          }
+          const createdUser: UserProfile = {
+            ...regData.user,
+            matricule: canonicalMat,
+            savedTickets: deduplicateTickets(Array.isArray(regData.user.savedTickets) ? regData.user.savedTickets : [])
+          };
+          updateStudentInLocalRegistry(createdUser, cleanPass);
+          saveLocalUserProfile(createdUser);
+          return {
+            success: true,
+            user: createdUser,
+            needsEmailConfirmation: false,
+            email: cleanEmail
+          };
+        }
+        return {
+          success: false,
+          isProjectSuspended: authRes.isProjectSuspended,
+          error: regData?.error || 'Impossible de créer le compte étudiant.'
+        };
+      } catch {
+        return {
+          success: false,
+          isProjectSuspended: authRes.isProjectSuspended,
+          error: authRes.error || 'Erreur réseau lors de la création du compte.'
+        };
+      }
+    }
+
     return {
       success: false,
       isOperationNotAllowed: authRes.isOperationNotAllowed,
-      error: authRes.error || 'Impossible de créer le compte sur Firebase Auth.'
+      isProjectSuspended: authRes.isProjectSuspended,
+      error: authRes.error || 'Impossible de créer le compte.'
     };
   }
 
@@ -4664,7 +4736,8 @@ export async function registerStudentWithEmail(data: {
     matricule: cleanMatricule,
     campus,
     phone: data.phone,
-    authProvider: 'firebase_email'
+    authProvider: 'firebase_email',
+    vaultPassword: cleanPass
   });
   if (!hydrated.success || !hydrated.user) {
     return { success: false, error: hydrated.error };
@@ -4679,7 +4752,7 @@ export async function registerStudentWithEmail(data: {
 }
 
 /**
- * Connexion étudiant par E-mail coordonnée par Firebase Authentication
+ * Connexion étudiant par E-mail (Serveur Cloudflare ProgramasVault prioritaire + Firebase Auth)
  */
 export async function loginStudentWithEmail(
   email: string,
@@ -4689,6 +4762,9 @@ export async function loginStudentWithEmail(
   user?: UserProfile;
   needsEmailConfirmation?: boolean;
   isOperationNotAllowed?: boolean;
+  isProjectSuspended?: boolean;
+  needsVaultPasswordSetup?: boolean;
+  accountHint?: RecoveryAccountInfo;
   error?: string;
 }> {
   const cleanEmail = (email || '').trim().toLowerCase();
@@ -4701,22 +4777,102 @@ export async function loginStudentWithEmail(
     return { success: false, error: 'Veuillez saisir votre mot de passe.' };
   }
 
+  // 1. Vérification directe sur le serveur ProgramasVault (/api/student/email-login)
+  let vaultNotFound = false;
+  let vaultNeedsSetup: { account?: RecoveryAccountInfo; error?: string } | null = null;
+  let vaultWrongPassword = false;
+
+  try {
+    const apiRes = await fetch('/api/student/email-login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: cleanEmail, password: cleanPass })
+    });
+    const ct = apiRes.headers.get('content-type') || '';
+    if (ct.includes('application/json')) {
+      const apiData: any = await apiRes.json().catch(() => null);
+      if (apiRes.ok && apiData?.success && apiData?.user) {
+        const canonicalMat = String(apiData.user.matricule || '').trim().toUpperCase();
+        if (apiData.syncToken && canonicalMat) {
+          saveSyncToken(canonicalMat, String(apiData.syncToken));
+        }
+        const mergedTickets = deduplicateTickets(
+          Array.isArray(apiData.user.savedTickets) ? apiData.user.savedTickets : []
+        );
+        const loggedUser: UserProfile = {
+          ...apiData.user,
+          matricule: canonicalMat,
+          savedTickets: mergedTickets
+        };
+        const scopeId = sanitizeMatriculeId(canonicalMat);
+        try {
+          if (loggedUser.pinSalt && loggedUser.pinHash) {
+            localStorage.setItem(`programas_pin_${scopeId}`, JSON.stringify({ salt: loggedUser.pinSalt, hash: loggedUser.pinHash }));
+          }
+          localStorage.setItem(`crou_student_vault_${canonicalMat}`, JSON.stringify(mergedTickets));
+        } catch {}
+        updateStudentInLocalRegistry(loggedUser, cleanPass);
+        saveLocalUserProfile(loggedUser);
+        return { success: true, user: loggedUser };
+      }
+
+      if (apiData?.isBlocked) {
+        return { success: false, error: apiData.error || 'Compte bloqué.' };
+      }
+      if (apiData?.needsVaultPasswordSetup) {
+        vaultNeedsSetup = { account: apiData.account, error: apiData.error };
+      } else if (apiData?.notFoundInVault) {
+        vaultNotFound = true;
+      } else if (apiRes.status === 401) {
+        vaultWrongPassword = true;
+      }
+    }
+  } catch (err) {
+    console.warn('Worker /api/student/email-login note:', err);
+  }
+
+  // 2. Essayer Firebase Auth (utile si le compte vient de Firebase ou si le mot de passe a été modifié sur Firebase)
   const authRes = await signInWithFirebaseEmail({
     email: cleanEmail,
     password: cleanPass
   });
 
   if (!authRes.success || !authRes.user) {
+    if (vaultNeedsSetup) {
+      return {
+        success: false,
+        needsVaultPasswordSetup: true,
+        isProjectSuspended: authRes.isProjectSuspended,
+        accountHint: vaultNeedsSetup.account,
+        error: vaultNeedsSetup.error
+      };
+    }
+    if (vaultWrongPassword && authRes.isProjectSuspended) {
+      return {
+        success: false,
+        isProjectSuspended: true,
+        error: 'E-mail ou mot de passe incorrect.'
+      };
+    }
+    if (vaultNotFound && authRes.isProjectSuspended) {
+      return {
+        success: false,
+        isProjectSuspended: true,
+        error: `Aucun compte trouvé avec l'adresse ${cleanEmail}. Vérifiez votre e-mail ou créez un compte dans l'onglet Inscription.`
+      };
+    }
     return {
       success: false,
       needsEmailConfirmation: authRes.needsEmailConfirmation,
       isOperationNotAllowed: authRes.isOperationNotAllowed,
+      isProjectSuspended: authRes.isProjectSuspended,
       error: authRes.error || 'E-mail ou mot de passe incorrect.'
     };
   }
 
   const hydrated = await hydrateOrCreateProfileForFirebaseUser(authRes.user, {
-    authProvider: 'firebase_email'
+    authProvider: 'firebase_email',
+    vaultPassword: cleanPass
   });
   if (!hydrated.success || !hydrated.user) {
     return { success: false, error: hydrated.error };

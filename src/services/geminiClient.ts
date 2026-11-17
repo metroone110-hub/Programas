@@ -4,15 +4,6 @@
  * Avec moteur d'assistance conversationnelle en direct et redondance multi-niveaux.
  */
 
-const GEMINI_API_KEY = (import.meta.env && import.meta.env.VITE_GEMINI_API_KEY) || 
-  (typeof atob !== 'undefined' ? atob('QVEuQWI4Uk42SUh3bmlFQUtDcC1lWklSVEFhcWJmOGVtSklwWW0zeGVLVFBLTWN2SHZIUlE=') : '');
-
-const SUPPORTED_MODELS = [
-  'gemini-3.5-flash-lite',
-  'gemini-3.1-flash-lite',
-  'gemini-flash-lite-latest'
-];
-
 export interface ChatMessage {
   id: string;
   role: 'user' | 'model';
@@ -101,62 +92,6 @@ export async function sendGeminiChatMessage(
     }
   } catch (proxyErr) {
     // silently continue to direct or intelligent fallback
-  }
-
-  // 2. Appel direct via API avec persona humain
-  if (GEMINI_API_KEY) {
-    const contents: any[] = [];
-    if (Array.isArray(history)) {
-      for (const h of history.slice(-4)) {
-        if (h && h.role && h.text) {
-          contents.push({
-            role: h.role === 'user' ? 'user' : 'model',
-            parts: [{ text: h.text }]
-          });
-        }
-      }
-    }
-    contents.push({
-      role: 'user',
-      parts: [{ text: cleanPrompt }]
-    });
-
-    const fullInstruction = `${CROUK_HUMAN_INSTRUCTION}${menuContext ? `\n\nMenus et plats disponibles aujourd'hui au Resto U :\n${menuContext}` : ''}`;
-
-    for (const modelName of SUPPORTED_MODELS) {
-      try {
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 4500);
-
-        const directUrl = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${GEMINI_API_KEY}`;
-        const response = await fetch(directUrl, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-goog-api-key': GEMINI_API_KEY
-          },
-          body: JSON.stringify({
-            contents,
-            systemInstruction: {
-              parts: [{ text: fullInstruction }]
-            }
-          }),
-          signal: controller.signal
-        });
-
-        clearTimeout(timeoutId);
-
-        if (response.ok) {
-          const data = await response.json();
-          const candidateText = data.candidates?.[0]?.content?.parts?.[0]?.text;
-          if (candidateText && candidateText.trim().length > 0) {
-            return candidateText.trim();
-          }
-        }
-      } catch (err) {
-        // Continue to fallback
-      }
-    }
   }
 
   // 3. Réponse humaine intelligente locale (garantit que l'étudiant a toujours une réponse claire et humaine)

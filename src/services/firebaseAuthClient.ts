@@ -18,6 +18,7 @@ export interface FirebaseAuthResult {
   needsEmailConfirmation?: boolean;
   isDomainError?: boolean;
   isOperationNotAllowed?: boolean;
+  isProjectSuspended?: boolean;
   error?: string;
 }
 
@@ -62,9 +63,24 @@ export function consumePendingFirebaseMeta(uid: string): PendingRegistrationMeta
   return data;
 }
 
+export function isFirebaseProjectSuspendedError(err: any): boolean {
+  const code = String(err?.code || '').toLowerCase();
+  const raw = String(err?.message || '').toLowerCase();
+  return (
+    code === 'auth/permission-denied' ||
+    raw.includes('has-been-suspended') ||
+    raw.includes('has been suspended') ||
+    (raw.includes('consumer') && raw.includes('suspended'))
+  );
+}
+
 export function translateFirebaseAuthError(err: any): string {
   const code = String(err?.code || '').toLowerCase();
   const raw = String(err?.message || '').toLowerCase();
+
+  if (isFirebaseProjectSuspendedError(err)) {
+    return "La connexion Google / Firebase est momentanément en maintenance. Utilisez la connexion directe E-mail ou Matricule ci-dessous pour accéder à vos tickets.";
+  }
 
   if (code === 'auth/invalid-credential' || code === 'auth/wrong-password' || code === 'auth/user-not-found') {
     return 'E-mail ou mot de passe incorrect.';
@@ -117,6 +133,7 @@ export async function signInWithGoogleFirebase(): Promise<FirebaseAuthResult> {
     return {
       success: false,
       isDomainError: code === 'auth/unauthorized-domain',
+      isProjectSuspended: isFirebaseProjectSuspendedError(err),
       error: translateFirebaseAuthError(err)
     };
   }
@@ -161,6 +178,7 @@ export async function signUpWithFirebaseEmail(params: {
     return {
       success: false,
       isOperationNotAllowed: err?.code === 'auth/operation-not-allowed',
+      isProjectSuspended: isFirebaseProjectSuspendedError(err),
       error: translateFirebaseAuthError(err)
     };
   }
@@ -193,6 +211,7 @@ export async function signInWithFirebaseEmail(params: {
     return {
       success: false,
       isOperationNotAllowed: err?.code === 'auth/operation-not-allowed',
+      isProjectSuspended: isFirebaseProjectSuspendedError(err),
       error: translateFirebaseAuthError(err)
     };
   }

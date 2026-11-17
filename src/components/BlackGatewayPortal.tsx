@@ -23,7 +23,10 @@ import {
   loginWithGoogleFirebase,
   hydrateOrCreateProfileForFirebaseUser,
   syncStudentTicketsWithFirestore,
-  loginAdminDirect
+  loginAdminDirect,
+  lookupStudentForRecovery,
+  verifyAndResetStudentPassword,
+  RecoveryAccountInfo
 } from '../services/studentAuth';
 import {
   resendFirebaseVerificationEmail,
@@ -129,6 +132,100 @@ export const BlackGatewayPortal: React.FC<Props> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successNotice, setSuccessNotice] = useState<string | null>(null);
   const [pendingConfirmationEmail, setPendingConfirmationEmail] = useState<string | null>(null);
+  const [vaultSetupMode, setVaultSetupMode] = useState<boolean>(false);
+  const [vaultSetupIdentifier, setVaultSetupIdentifier] = useState<string>('');
+  const [vaultSetupAccount, setVaultSetupAccount] = useState<RecoveryAccountInfo | null>(null);
+  const [vaultSetupPhone, setVaultSetupPhone] = useState<string>('');
+  const [vaultSetupName, setVaultSetupName] = useState<string>('');
+  const [vaultSetupPassword, setVaultSetupPassword] = useState<string>('');
+  const [isLookingUpVault, setIsLookingUpVault] = useState<boolean>(false);
+  const [isResettingVault, setIsResettingVault] = useState<boolean>(false);
+  const [firebaseSuspendedHint, setFirebaseSuspendedHint] = useState<boolean>(false);
+
+  const openVaultRecoveryModal = async (prefillId?: string, preloadedHint?: RecoveryAccountInfo, prefillPass?: string) => {
+    const cleanId = (prefillId || (authMethod === 'email' ? loginEmail : loginMatricule) || '').trim();
+    setVaultSetupMode(true);
+    setVaultSetupIdentifier(cleanId);
+    setVaultSetupAccount(preloadedHint || null);
+    setVaultSetupPhone('');
+    setVaultSetupName('');
+    setVaultSetupPassword(prefillPass || loginPassword || '');
+    setErrorMsg(null);
+    if (!preloadedHint && cleanId.length >= 3) {
+      setIsLookingUpVault(true);
+      try {
+        const res = await lookupStudentForRecovery(cleanId);
+        if (res.success && res.account) {
+          setVaultSetupAccount(res.account);
+        }
+      } finally {
+        setIsLookingUpVault(false);
+      }
+    }
+  };
+
+  const handleVaultRecoveryLookup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    setSuccessNotice(null);
+    const cleanId = vaultSetupIdentifier.trim();
+    if (cleanId.length < 3) {
+      setErrorMsg('Veuillez saisir votre adresse e-mail ou votre numéro de matricule.');
+      return;
+    }
+    setIsLookingUpVault(true);
+    try {
+      const res = await lookupStudentForRecovery(cleanId);
+      if (res.success && res.account) {
+        triggerHaptic('success');
+        setVaultSetupAccount(res.account);
+      } else {
+        triggerHaptic('error');
+        setErrorMsg(res.message || 'Aucun compte trouvé avec cet identifiant.');
+      }
+    } finally {
+      setIsLookingUpVault(false);
+    }
+  };
+
+  const handleVaultRecoverySubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    setSuccessNotice(null);
+    if (vaultSetupPassword.trim().length < 6) {
+      setErrorMsg('Choisissez un mot de passe d’au moins 6 caractères.');
+      return;
+    }
+    if (!vaultSetupPhone.trim() && !vaultSetupName.trim()) {
+      setErrorMsg('Confirmez votre nom complet ou votre numéro de téléphone enregistré.');
+      return;
+    }
+    setIsResettingVault(true);
+    try {
+      const res = await verifyAndResetStudentPassword({
+        matricule: vaultSetupIdentifier.trim(),
+        phoneInput: vaultSetupPhone.trim() || undefined,
+        nameInput: vaultSetupName.trim() || undefined,
+        newPass: vaultSetupPassword.trim()
+      });
+      if (res.success && res.user) {
+        if (rememberMe) {
+          try {
+            if (res.user.email) localStorage.setItem('crou_remembered_email', res.user.email.toLowerCase());
+            if (res.user.matricule) localStorage.setItem('crou_remembered_matricule', res.user.matricule.toUpperCase());
+          } catch {}
+        }
+        triggerHaptic('success');
+        setVaultSetupMode(false);
+        onSuccess(res.user);
+      } else {
+        triggerHaptic('error');
+        setErrorMsg(res.message || 'Vérification échouée. Vérifiez votre nom complet ou numéro de téléphone.');
+      }
+    } finally {
+      setIsResettingVault(false);
+    }
+  };
 
   const handleGoogleLogin = async (requireAdmin: boolean = false) => {
     setErrorMsg(null);
@@ -142,7 +239,10 @@ export const BlackGatewayPortal: React.FC<Props> = ({
         onSuccess(res.user);
       } else {
         triggerHaptic('error');
-        setErrorMsg(res.error || 'Échec de la connexion avec Google (Firebase Auth).');
+        if (res.isProjectSuspended) {
+          setFirebaseSuspendedHint(true);
+        }
+        setErrorMsg(res.error || 'Échec de la connexion avec Google.');
       }
     } catch (err: any) {
       triggerHaptic('error');
@@ -179,6 +279,14 @@ export const BlackGatewayPortal: React.FC<Props> = ({
           if (res.needsEmailConfirmation) {
             setPendingConfirmationEmail(loginEmail.trim().toLowerCase());
           }
+          if (res.isProjectSuspended) {
+            setFirebaseSuspendedHint(true);
+          }
+          if (res.needsVaultPasswordSetup) {
+            await openVaultRecoveryModal(loginEmail.trim().toLowerCase(), res.accountHint, loginPassword);
+            setSuccessNotice('Compte retrouvé ! Confirmez votre nom ou téléphone ci-dessous pour activer votre accès direct et charger vos tickets.');
+            return;
+          }
           setErrorMsg(res.error || 'E-mail ou mot de passe incorrect.');
         }
         return;
@@ -201,6 +309,11 @@ export const BlackGatewayPortal: React.FC<Props> = ({
         onSuccess(res.user);
       } else {
         triggerHaptic('error');
+        if (res.needsVaultPasswordSetup) {
+          await openVaultRecoveryModal(loginMatricule.trim().toUpperCase(), undefined, loginPassword);
+          setSuccessNotice('Compte retrouvé ! Confirmez votre nom ou téléphone ci-dessous pour activer votre accès direct.');
+          return;
+        }
         setErrorMsg(res.error || 'Matricule ou mot de passe incorrect.');
       }
     } catch (err: any) {
@@ -311,24 +424,28 @@ export const BlackGatewayPortal: React.FC<Props> = ({
 
   const handleForgotPassword = async () => {
     const targetEmail = loginEmail.trim().toLowerCase();
-    if (!targetEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(targetEmail)) {
-      setErrorMsg("Saisissez d'abord votre adresse e-mail ci-dessus pour recevoir le lien de réinitialisation.");
-      return;
-    }
     setErrorMsg(null);
     setSuccessNotice(null);
+    if (!targetEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(targetEmail)) {
+      await openVaultRecoveryModal();
+      return;
+    }
     setIsLoading(true);
     try {
+      const lookup = await lookupStudentForRecovery(targetEmail);
+      if (lookup.success && lookup.account) {
+        await openVaultRecoveryModal(targetEmail, lookup.account);
+        return;
+      }
       const res = await sendFirebasePasswordReset(targetEmail);
       if (res.success) {
         triggerHaptic('success');
-        setSuccessNotice(`Un lien de réinitialisation de mot de passe Firebase a été envoyé à ${targetEmail}.`);
+        setSuccessNotice(`Un lien de réinitialisation de mot de passe a été envoyé à ${targetEmail}.`);
       } else {
-        triggerHaptic('error');
-        setErrorMsg(res.error || "Impossible d'envoyer le lien de réinitialisation.");
+        await openVaultRecoveryModal(targetEmail);
       }
-    } catch (err: any) {
-      setErrorMsg(err.message || 'Erreur réseau.');
+    } catch {
+      await openVaultRecoveryModal(targetEmail);
     } finally {
       setIsLoading(false);
     }
@@ -414,7 +531,7 @@ export const BlackGatewayPortal: React.FC<Props> = ({
                   {activeTab === 'admin' && 'Administration'}
                 </h1>
                 <p className="text-[15px] text-[var(--ios-fg-secondary)] mt-1">
-                  {activeTab === 'login' && 'Accédez à votre pass repas sécurisé Firebase'}
+                  {activeTab === 'login' && 'Accédez à votre pass repas sécurisé CROU Korhogo'}
                   {activeTab === 'register' && 'Créez votre compte étudiant CROU'}
                   {activeTab === 'admin' && 'Espace direction et contrôleurs'}
                 </p>
@@ -439,6 +556,7 @@ export const BlackGatewayPortal: React.FC<Props> = ({
                         setErrorMsg(null);
                         setSuccessNotice(null);
                         setPendingConfirmationEmail(null);
+                        setVaultSetupMode(false);
                       }}
                       className={`ios-btn-spring min-h-[42px] px-2 rounded-[12px] text-[13px] font-bold flex items-center justify-center gap-1.5 ${
                         active
@@ -485,6 +603,7 @@ export const BlackGatewayPortal: React.FC<Props> = ({
                         onClick={() => {
                           triggerHaptic('light');
                           setAuthMethod('email');
+                          setVaultSetupMode(false);
                           setErrorMsg(null);
                         }}
                         className={`ios-btn-spring min-h-[38px] px-3 rounded-[10px] text-[13px] font-semibold flex items-center justify-center gap-1.5 ${
@@ -501,6 +620,7 @@ export const BlackGatewayPortal: React.FC<Props> = ({
                         onClick={() => {
                           triggerHaptic('light');
                           setAuthMethod('matricule');
+                          setVaultSetupMode(false);
                           setErrorMsg(null);
                         }}
                         className={`ios-btn-spring min-h-[38px] px-3 rounded-[10px] text-[13px] font-semibold flex items-center justify-center gap-1.5 ${
@@ -515,7 +635,7 @@ export const BlackGatewayPortal: React.FC<Props> = ({
                     </div>
                   ) : (
                     <div className="text-[12px] text-[var(--ios-fg-secondary)] text-center">
-                      Inscription 100% en ligne avec Google ou E-mail vérifié + Matricule (aucun compte local)
+                      Inscription sécurisée CROU Korhogo (accès par E-mail et Matricule)
                     </div>
                   )}
                 </div>
@@ -527,6 +647,18 @@ export const BlackGatewayPortal: React.FC<Props> = ({
                     <AlertCircle className="w-5 h-5 flex-shrink-0 mt-0.5" />
                     <span>{errorMsg}</span>
                   </div>
+                  {firebaseSuspendedHint && !vaultSetupMode && activeTab === 'login' && (
+                    <div className="pt-1">
+                      <button
+                        type="button"
+                        onClick={() => openVaultRecoveryModal()}
+                        className="px-3.5 py-2 rounded-[12px] bg-[#ea580c] text-white text-[13px] font-bold inline-flex items-center gap-1.5 shadow-sm"
+                      >
+                        <KeyRound className="w-4 h-4" />
+                        <span>Activer mon accès direct / Récupérer mes tickets</span>
+                      </button>
+                    </div>
+                  )}
                   {pendingConfirmationEmail && (
                     <div className="flex flex-wrap items-center gap-2 pt-1">
                       <button
@@ -583,8 +715,126 @@ export const BlackGatewayPortal: React.FC<Props> = ({
                 </div>
               )}
 
+              {/* MODE ACTIVATION / RÉCUPÉRATION DIRECTE PROGRAMAS */}
+              {activeTab === 'login' && vaultSetupMode && (
+                <div className="p-4 rounded-[20px] bg-[var(--ios-bg)] border border-[#ea580c]/40 space-y-3.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <h2 className="text-[16px] font-extrabold text-[var(--ios-fg)]">
+                        Activer votre accès direct Programas
+                      </h2>
+                      <p className="text-[12.5px] text-[var(--ios-fg-secondary)] mt-0.5">
+                        Pour les comptes Google ou en cas d’oubli de mot de passe — retrouvez vos tickets immédiatement.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setVaultSetupMode(false);
+                        setErrorMsg(null);
+                      }}
+                      className="text-[12px] font-bold text-[var(--ios-fg-secondary)] hover:text-[var(--ios-fg)] px-2 py-1"
+                    >
+                      Retour
+                    </button>
+                  </div>
+
+                  {!vaultSetupAccount ? (
+                    <form onSubmit={handleVaultRecoveryLookup} className="space-y-3">
+                      <div>
+                        <label className="block text-[13px] font-semibold mb-1">
+                          E-mail ou Matricule du compte
+                        </label>
+                        <input
+                          type="text"
+                          value={vaultSetupIdentifier}
+                          onChange={(e) => setVaultSetupIdentifier(e.target.value)}
+                          placeholder="Ex : etudiant@gmail.com ou 55555555"
+                          className="w-full min-h-[48px] px-3.5 bg-[var(--ios-surface)] border border-[var(--ios-border)] rounded-[14px] text-[15px] focus:outline-none focus:ring-2 focus:ring-[#ea580c]"
+                          required
+                        />
+                      </div>
+                      <button
+                        type="submit"
+                        disabled={isLookingUpVault}
+                        className="ios-btn-spring w-full min-h-[48px] bg-[#ea580c] text-white font-bold text-[15px] rounded-[14px] disabled:opacity-50"
+                      >
+                        {isLookingUpVault ? 'Recherche...' : 'Retrouver mon compte'}
+                      </button>
+                    </form>
+                  ) : (
+                    <form onSubmit={handleVaultRecoverySubmit} className="space-y-3">
+                      <div className="p-3 rounded-[14px] bg-[var(--ios-surface)] border border-[var(--ios-border)] text-[13px] space-y-1">
+                        <div className="font-bold text-[var(--ios-fg)]">
+                          Titulaire : {vaultSetupAccount.maskedName}
+                        </div>
+                        <div className="text-[var(--ios-fg-secondary)]">
+                          Matricule : <span className="font-mono">{vaultSetupAccount.matricule}</span> · {vaultSetupAccount.campus}
+                        </div>
+                        {vaultSetupAccount.hasPhone && vaultSetupAccount.maskedPhone && (
+                          <div className="text-[var(--ios-fg-secondary)]">
+                            Téléphone enregistré : <span className="font-mono">{vaultSetupAccount.maskedPhone}</span>
+                          </div>
+                        )}
+                      </div>
+
+                      {vaultSetupAccount.hasPhone ? (
+                        <div>
+                          <label className="block text-[13px] font-semibold mb-1">
+                            Confirmez votre téléphone (ou nom complet)
+                          </label>
+                          <input
+                            type="text"
+                            value={vaultSetupPhone}
+                            onChange={(e) => setVaultSetupPhone(e.target.value)}
+                            placeholder="Numéro Wave / téléphone enregistré"
+                            className="w-full min-h-[48px] px-3.5 bg-[var(--ios-surface)] border border-[var(--ios-border)] rounded-[14px] text-[15px] focus:outline-none focus:ring-2 focus:ring-[#ea580c]"
+                          />
+                        </div>
+                      ) : null}
+
+                      <div>
+                        <label className="block text-[13px] font-semibold mb-1">
+                          {vaultSetupAccount.hasPhone ? 'Ou confirmez votre nom complet' : 'Confirmez votre nom complet *'}
+                        </label>
+                        <input
+                          type="text"
+                          value={vaultSetupName}
+                          onChange={(e) => setVaultSetupName(e.target.value)}
+                          placeholder="Nom et prénom(s) du compte"
+                          className="w-full min-h-[48px] px-3.5 bg-[var(--ios-surface)] border border-[var(--ios-border)] rounded-[14px] text-[15px] focus:outline-none focus:ring-2 focus:ring-[#ea580c]"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-[13px] font-semibold mb-1">
+                          Définir votre mot de passe Programas (6+ caractères) *
+                        </label>
+                        <input
+                          type={showPass ? 'text' : 'password'}
+                          minLength={6}
+                          value={vaultSetupPassword}
+                          onChange={(e) => setVaultSetupPassword(e.target.value)}
+                          placeholder="Au moins 6 caractères"
+                          className="w-full min-h-[48px] px-3.5 bg-[var(--ios-surface)] border border-[var(--ios-border)] rounded-[14px] text-[15px] focus:outline-none focus:ring-2 focus:ring-[#ea580c]"
+                          required
+                        />
+                      </div>
+
+                      <button
+                        type="submit"
+                        disabled={isResettingVault}
+                        className="ios-btn-spring w-full min-h-[50px] bg-[#ea580c] text-white font-bold text-[15px] rounded-[14px] disabled:opacity-50"
+                      >
+                        {isResettingVault ? 'Activation...' : 'Activer et me connecter'}
+                      </button>
+                    </form>
+                  )}
+                </div>
+              )}
+
               {/* TAB 1: CONNEXION ÉTUDIANT */}
-              {activeTab === 'login' && (
+              {activeTab === 'login' && !vaultSetupMode && (
                 <form onSubmit={handleStudentLogin} className="space-y-4">
                   {authMethod === 'email' ? (
                     <div>
@@ -671,9 +921,13 @@ export const BlackGatewayPortal: React.FC<Props> = ({
                           Mot de passe oublié ?
                         </button>
                       ) : (
-                        <span className="text-[12px] text-[var(--ios-fg-secondary)] text-right">
-                          Accès gérés par l'Admin CROU
-                        </span>
+                        <button
+                          type="button"
+                          onClick={() => openVaultRecoveryModal()}
+                          className="text-[13px] font-semibold text-[#ea580c] hover:underline text-right"
+                        >
+                          Activer / Mot de passe oublié ?
+                        </button>
                       )}
                     </div>
                   </div>
@@ -800,7 +1054,7 @@ export const BlackGatewayPortal: React.FC<Props> = ({
                     className="ios-btn-spring w-full min-h-[56px] bg-[#ea580c] hover:bg-[#d94d07] text-white font-bold text-[17px] rounded-[20px] shadow-md flex items-center justify-center gap-2 disabled:opacity-50"
                   >
                     <span>
-                      {isLoading ? 'Création...' : "S'inscrire avec Firebase"}
+                      {isLoading ? 'Création...' : 'Créer mon compte étudiant'}
                     </span>
                     <ArrowRight className="w-5 h-5" />
                   </button>
@@ -821,7 +1075,7 @@ export const BlackGatewayPortal: React.FC<Props> = ({
                   >
                     <GoogleBadgeIcon />
                     <span>
-                      {isGoogleLoading ? 'Connexion...' : 'Connexion Admin Google (Firebase Auth)'}
+                      {isGoogleLoading ? 'Connexion...' : 'Connexion Admin Google'}
                     </span>
                   </button>
 

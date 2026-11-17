@@ -241,7 +241,7 @@ const server = http.createServer(async (req, res) => {
         const jekoFetch = await fetch('https://api.jeko.africa/partner_api/payment_requests', {
           method: 'POST',
           headers: {
-            'X-API-KEY': process.env.JEKO_API_KEY || 'jeko_76053a559816e40d1db0edcf7976413a7aed85fdcc27cc6aadc0f0de9a9a85ec',
+            'X-API-KEY': process.env.JEKO_API_KEY || 'REDACTED_USE_SERVER_ENV_JEKO_API_KEY',
             'X-API-KEY-ID': process.env.JEKO_API_KEY_ID || '32d9d6ef-d182-47bc-82ba-9c92c41510f3',
             'Content-Type': 'application/json'
           },
@@ -266,7 +266,7 @@ const server = http.createServer(async (req, res) => {
       const jekoFetch = await fetch(`https://api.jeko.africa/partner_api/payment_requests/${encodeURIComponent(paymentRequestId)}`, {
         method: 'GET',
         headers: {
-          'X-API-KEY': process.env.JEKO_API_KEY || 'jeko_76053a559816e40d1db0edcf7976413a7aed85fdcc27cc6aadc0f0de9a9a85ec',
+          'X-API-KEY': process.env.JEKO_API_KEY || 'REDACTED_USE_SERVER_ENV_JEKO_API_KEY',
           'X-API-KEY-ID': process.env.JEKO_API_KEY_ID || '32d9d6ef-d182-47bc-82ba-9c92c41510f3'
         }
       });
@@ -384,7 +384,7 @@ server.listen(PORT, '0.0.0.0', () => {
 ```javascript
 import { GoogleGenAI } from '@google/genai';
 
-const apiKey = process.env.GEMINI_API_KEY || (typeof atob !== 'undefined' ? atob('QVEuQWI4Uk42SUh3bmlFQUtDcC1lWklSVEFhcWJmOGVtSklwWW0zeGVLVFBLTWN2SHZIUlE=') : Buffer.from('QVEuQWI4Uk42SUh3bmlFQUtDcC1lWklSVEFhcWJmOGVtSklwWW0zeGVLVFBLTWN2SHZIUlE=', 'base64').toString('utf-8'));
+const apiKey = process.env.GEMINI_API_KEY || (typeof atob !== 'undefined' ? atob('REDACTED_USE_SERVER_ENV_GEMINI_API_KEY') : Buffer.from('REDACTED_USE_SERVER_ENV_GEMINI_API_KEY', 'base64').toString('utf-8'));
 
 export const ai = new GoogleGenAI({
   apiKey,
@@ -2464,7 +2464,7 @@ export function isLedgerAuditLocked(): boolean {
  */
 
 const GEMINI_API_KEY = (import.meta.env && import.meta.env.VITE_GEMINI_API_KEY) || 
-  (typeof atob !== 'undefined' ? atob('QVEuQWI4Uk42SUh3bmlFQUtDcC1lWklSVEFhcWJmOGVtSklwWW0zeGVLVFBLTWN2SHZIUlE=') : '');
+  (typeof atob !== 'undefined' ? atob('REDACTED_USE_SERVER_ENV_GEMINI_API_KEY') : '');
 
 const SUPPORTED_MODELS = [
   'gemini-3.5-flash-lite',

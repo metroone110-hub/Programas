@@ -1,19 +1,17 @@
 import { GoogleGenAI, Type } from '@google/genai';
 
-const apiKey =
-  process.env.GEMINI_API_KEY ||
-  (typeof atob !== 'undefined'
-    ? atob('QVEuQWI4Uk42SUh3bmlFQUtDcC1lWklSVEFhcWJmOGVtSklwWW0zeGVLVFBLTWN2SHZIUlE=')
-    : Buffer.from('QVEuQWI4Uk42SUh3bmlFQUtDcC1lWklSVEFhcWJmOGVtSklwWW0zeGVLVFBLTWN2SHZIUlE=', 'base64').toString('utf-8'));
+const apiKey = (process.env.GEMINI_API_KEY || '').trim();
 
-export const ai = new GoogleGenAI({
-  apiKey,
-  httpOptions: {
-    headers: {
-      'User-Agent': 'aistudio-build'
-    }
-  }
-});
+export const ai = apiKey
+  ? new GoogleGenAI({
+      apiKey,
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build'
+        }
+      }
+    })
+  : null;
 
 const CANDIDATE_MODELS = [
   'gemini-3.1-flash-lite',
@@ -61,7 +59,7 @@ export async function handleGeminiChat(prompt, history = [], context = '') {
     parts: [{ text: prompt }]
   });
 
-  for (const model of CANDIDATE_MODELS) {
+  if (ai) for (const model of CANDIDATE_MODELS) {
     try {
       const response = await ai.models.generateContent({
         model,
@@ -90,6 +88,7 @@ export async function handleGeminiTts({ text }) {
     throw new Error('Texte vide pour la synthèse vocale.');
   }
 
+  if (!ai) throw new Error('GEMINI_API_KEY manquant sur le serveur.');
   let lastErr = null;
   for (const ttsModel of TTS_MODELS) {
     try {
@@ -165,7 +164,7 @@ export async function handleGeminiVoiceConverse({
 1. Transcris fidèlement ce que l'étudiant a dit dans "transcript" (si l'audio est silencieux ou incompréhensible, mets "transcript": "").
 2. Dans "reply", rédige la réponse orale directe d'Aube en français naturel (2 à 3 phrases courtes maximum, sans markdown ni emojis). Si "transcript" est vide, demande gentiment à l'étudiant de répéter.`;
 
-    for (const model of CANDIDATE_MODELS) {
+    if (ai) for (const model of CANDIDATE_MODELS) {
       try {
         const res = await ai.models.generateContent({
           model,
@@ -198,7 +197,7 @@ export async function handleGeminiVoiceConverse({
     }
   } else if (transcript) {
     const textPrompt = `${historyLines ? `Historique récent :\n${historyLines}\n\n` : ''}Message de l'étudiant : ${transcript}\nRéponds oralement avec chaleur en 2 à 3 phrases courtes maximum, sans markdown ni emojis.`;
-    for (const model of CANDIDATE_MODELS) {
+    if (ai) for (const model of CANDIDATE_MODELS) {
       try {
         const res = await ai.models.generateContent({
           model,
@@ -270,7 +269,7 @@ Réponds STRICTEMENT par un JSON valide (sans backticks markdown) :
   "confidence": 0.95
 }`;
 
-  for (const model of CANDIDATE_MODELS) {
+  if (ai) for (const model of CANDIDATE_MODELS) {
     try {
       const response = await ai.models.generateContent({
         model,

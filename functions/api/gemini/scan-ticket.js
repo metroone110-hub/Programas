@@ -1,12 +1,14 @@
 /**
  * Cloudflare Pages Function for /api/gemini/scan-ticket
  */
-const DEFAULT_KEY = typeof atob !== 'undefined' ? atob('QVEuQWI4Uk42SUh3bmlFQUtDcC1lWklSVEFhcWJmOGVtSklwWW0zeGVLVFBLTWN2SHZIUlE=') : '';
 const MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-flash-lite-latest'];
 
 export async function onRequestPost(context) {
   const { request, env } = context;
-  const apiKey = (env && env.GEMINI_API_KEY) || DEFAULT_KEY;
+  const apiKey = env && env.GEMINI_API_KEY ? String(env.GEMINI_API_KEY).trim() : '';
+  if (!apiKey) {
+    return new Response(JSON.stringify({ error: 'GEMINI_API_KEY missing' }), { status: 503, headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' } });
+  }
 
   try {
     const body = await request.json();
