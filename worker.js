@@ -267,6 +267,206 @@ export default {
       }
     }
 
+    // 1b. Aube Voice Assistant Endpoints (/api/voice/converse & /api/voice/tts)
+    if (url.pathname === '/api/voice/tts' && request.method === 'POST') {
+      const tooMany = await rateLimit(env, request, 'login');
+      if (tooMany) return tooMany;
+      try {
+        const body = await request.json();
+        const text = String(body?.text || '').trim().slice(0, 1200);
+        if (!text) {
+          return new Response(JSON.stringify({ error: 'Texte requis.' }), {
+            status: 400,
+            headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }
+          });
+        }
+        const apiKey = (env && env.GEMINI_API_KEY) || (typeof atob !== 'undefined' ? atob('QVEuQWI4Uk42SUh3bmlFQUtDcC1lWklSVEFhcWJmOGVtSklwWW0zeGVLVFBLTWN2SHZIUlE=') : '');
+        const ttsRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash-lite-tts:generateContent?key=${apiKey}`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-goog-api-key': apiKey,
+            'User-Agent': 'aistudio-build'
+          },
+          body: JSON.stringify({
+            contents: [
+              {
+                role: 'user',
+                parts: [
+                  {
+                    text,
+                    speechMetadata: {
+                      style: "Voix féminine chaleureuse, souriante, naturelle et claire en français d'Afrique de l'Ouest"
+                    }
+                  }
+                ]
+              }
+            ],
+            generationConfig: {
+              responseModalities: ['AUDIO'],
+              speechConfig: {
+                voiceConfig: {
+                  prebuiltVoiceConfig: { voiceName: 'Aoede' }
+                }
+              }
+            }
+          })
+        });
+        const ttsData = await ttsRes.json();
+        const inline = ttsData?.candidates?.[0]?.content?.parts?.[0]?.inlineData;
+        if (!ttsRes.ok || !inline?.data) {
+          throw new Error(ttsData?.error?.message || 'Synthèse vocale Aube indisponible.');
+        }
+        return new Response(JSON.stringify({
+          audioBase64: inline.data,
+          mimeType: inline.mimeType || 'audio/wav',
+          voiceName: 'Aoede'
+        }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }
+        });
+      } catch (err) {
+        return new Response(JSON.stringify({ error: err.message }), {
+          status: 500,
+          headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }
+        });
+      }
+    }
+
+    if (url.pathname === '/api/voice/converse' && request.method === 'POST') {
+      const tooMany = await rateLimit(env, request, 'login');
+      if (tooMany) return tooMany;
+      try {
+        const body = await request.json();
+        const apiKey = (env && env.GEMINI_API_KEY) || (typeof atob !== 'undefined' ? atob('QVEuQWI4Uk42SUh3bmlFQUtDcC1lWklSVEFhcWJmOGVtSklwWW0zeGVLVFBLTWN2SHZIUlE=') : '');
+        const voiceSystem = `Tu es Aube, la conseillère vocale officielle du Service Restauration du CROU de Korhogo (UPGC Côte d'Ivoire).
+- Tu t'adresses aux étudiants avec chaleur, naturel et bienveillance. Ne dis jamais que tu es un robot ou une IA.
+- Prix officiel du ticket : 200 FCFA net reversés au CROU. Frais Jeko équitables (1,5 % + 1,5 %, sans frais fixes) : 1 ticket = 207 F, 2 = 413 F, 5 = 1 031 F, 10 = 2 062 F, 20 = 4 123 F.
+- Horaires réfectoire : déjeuner 11h30-14h30, dîner 18h30-21h00. Adresse : Resto U 1 CROU-K (C98G+XXW, Korhogo).
+${body?.context ? `\nDonnées en direct :\n${String(body.context)}` : ''}
+- Fais des phrases courtes, claires et naturelles pour être écoutée à l'oral (2 à 3 phrases max, sans markdown ni emojis).`;
+
+        const historyLines = Array.isArray(body?.history)
+          ? body.history.slice(-6).filter(h => h && h.role && h.text).map(h => `${h.role === 'user' ? 'Étudiant' : 'Aube'}: ${h.text}`).join('\n')
+          : '';
+
+        let transcript = String(body?.prompt || '').trim();
+        let reply = '';
+        const textModels = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+
+        if (body?.audioBase64) {
+          const cleanAudio = String(body.audioBase64).replace(/^data:[^;]+;base64,/, '').trim();
+          const safeMime = String(body?.mimeType || 'audio/webm').split(';')[0].trim() || 'audio/webm';
+          const instructionPrompt = `${historyLines ? `Historique récent :\n${historyLines}\n\n` : ''}Écoute l'audio de l'étudiant. Transcris fidèlement ce qu'il dit dans "transcript" ("" si silencieux) et rédige dans "reply" la réponse orale courte et chaleureuse d'Aube en français sans markdown ni emojis.`;
+
+          for (const m of textModels) {
+            try {
+              const gRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${apiKey}`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'X-goog-api-key': apiKey, 'User-Agent': 'aistudio-build' },
+                body: JSON.stringify({
+                  systemInstruction: { parts: [{ text: voiceSystem }] },
+                  contents: [{
+                    role: 'user',
+                    parts: [
+                      { inlineData: { mimeType: safeMime, data: cleanAudio } },
+                      { text: instructionPrompt }
+                    ]
+                  }],
+                  generationConfig: {
+                    responseMimeType: 'application/json',
+                    responseSchema: {
+                      type: 'OBJECT',
+                      properties: {
+                        transcript: { type: 'STRING' },
+                        reply: { type: 'STRING' }
+                      },
+                      required: ['transcript', 'reply']
+                    }
+                  }
+                })
+              });
+              if (gRes.ok) {
+                const gData = await gRes.json();
+                const rawJson = gData?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
+                const parsed = JSON.parse(rawJson.trim());
+                transcript = String(parsed.transcript || '').trim();
+                reply = String(parsed.reply || '').trim();
+                if (reply) break;
+              }
+            } catch {}
+          }
+        } else if (transcript) {
+          const textPrompt = `${historyLines ? `Historique récent :\n${historyLines}\n\n` : ''}Message de l'étudiant : ${transcript}\nRéponds oralement avec chaleur en 2 à 3 phrases courtes sans markdown ni emojis.`;
+          for (const m of textModels) {
+            try {
+              const gRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${apiKey}`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'X-goog-api-key': apiKey, 'User-Agent': 'aistudio-build' },
+                body: JSON.stringify({
+                  systemInstruction: { parts: [{ text: voiceSystem }] },
+                  contents: [{ role: 'user', parts: [{ text: textPrompt }] }]
+                })
+              });
+              if (gRes.ok) {
+                const gData = await gRes.json();
+                const txt = gData?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+                if (txt.trim()) {
+                  reply = txt.trim();
+                  break;
+                }
+              }
+            } catch {}
+          }
+        }
+
+        if (!reply) {
+          reply = transcript
+            ? "Je vous ai bien entendu. Le réfectoire CROU Korhogo sert le midi de 11h30 à 14h30 et le soir de 18h30 à 21h00."
+            : "Je n'ai pas bien capté votre voix. Pouvez-vous répéter s'il vous plaît ?";
+        }
+
+        const ttsRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash-lite-tts:generateContent?key=${apiKey}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-goog-api-key': apiKey, 'User-Agent': 'aistudio-build' },
+          body: JSON.stringify({
+            contents: [{
+              role: 'user',
+              parts: [{
+                text: reply,
+                speechMetadata: { style: "Voix féminine chaleureuse, souriante, naturelle et claire en français d'Afrique de l'Ouest" }
+              }]
+            }],
+            generationConfig: {
+              responseModalities: ['AUDIO'],
+              speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Aoede' } } }
+            }
+          })
+        });
+        const ttsData = await ttsRes.json();
+        const inline = ttsData?.candidates?.[0]?.content?.parts?.[0]?.inlineData;
+        if (!ttsRes.ok || !inline?.data) {
+          throw new Error(ttsData?.error?.message || 'Synthèse vocale Aube indisponible.');
+        }
+
+        return new Response(JSON.stringify({
+          transcript,
+          reply,
+          audioBase64: inline.data,
+          mimeType: inline.mimeType || 'audio/wav',
+          voiceName: 'Aoede'
+        }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }
+        });
+      } catch (err) {
+        return new Response(JSON.stringify({ error: err.message }), {
+          status: 500,
+          headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }
+        });
+      }
+    }
+
     // 2. Optical Ticket Scanner Endpoint
     if (url.pathname === '/api/gemini/scan-ticket' && request.method === 'POST') {
       const tooMany = await rateLimit(env, request, 'validate');

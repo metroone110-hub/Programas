@@ -86,6 +86,11 @@ import {
   toggleThemeMode,
   THEME_CHANGE_EVENT
 } from './utils/theme';
+import { AubeVoiceOrb } from './components/AubeVoiceOrb';
+import {
+  getStoredVoiceOrbEnabled,
+  setStoredVoiceOrbEnabled
+} from './services/voiceAssistant';
 
 export const App: React.FC = () => {
   const [canteens, setCanteens] = useState<Canteen[]>(INITIAL_CANTEENS);
@@ -179,6 +184,16 @@ export const App: React.FC = () => {
   const [mapsQuotaExceeded, setMapsQuotaExceeded] = useState<boolean>(false);
   const [introDone, setIntroDone] = useState<boolean>(false);
   const [pinUnlocked, setPinUnlocked] = useState<boolean>(false);
+  const [voiceOrbEnabled, setVoiceOrbEnabled] = useState<boolean>(() => getStoredVoiceOrbEnabled());
+  const handleToggleVoiceOrb = (next: boolean) => {
+    setVoiceOrbEnabled(next);
+    setStoredVoiceOrbEnabled(next);
+    showToast(
+      next
+        ? "Bulle vocale Aube activée ! Touchez la sphère bleue en bas pour lui parler."
+        : "Bulle vocale Aube désactivée."
+    );
+  };
   const recoveringPendingRef = useRef<boolean>(false);
   const [theme, setTheme] = useState<ThemeMode>(() => getSavedTheme());
 
@@ -1565,6 +1580,8 @@ export const App: React.FC = () => {
                     onToast={showToast}
                     theme={theme}
                     onChangeTheme={handleChangeTheme}
+                    voiceOrbEnabled={voiceOrbEnabled}
+                    onToggleVoiceOrb={handleToggleVoiceOrb}
                   />
                 </motion.div>
               )}
@@ -1578,6 +1595,22 @@ export const App: React.FC = () => {
             validTicketsCount={validTicketsCount}
             user={user}
             radarActiveCount={radarSummary?.activeCount}
+          />
+
+          {/* Floating Aube (Aoede) Voice Assistant Orb */}
+          <AubeVoiceOrb
+            enabled={voiceOrbEnabled}
+            studentName={user?.displayName}
+            contextSummary={[
+              `Restaurant sélectionné : ${selectedCanteen.name} (${selectedCanteen.campus || 'UPGC Korhogo'})`,
+              user ? `Étudiant : ${user.displayName} (${user.matricule}), ${validTicketsCount} ticket(s) valide(s)` : 'Étudiant non connecté',
+              dishes.filter(d => d.isAvailable).length > 0
+                ? `Plats disponibles aujourd'hui : ${dishes.filter(d => d.isAvailable).slice(0, 8).map(d => `${d.name} (${d.mealType})`).join(', ')}`
+                : 'Aucun plat publié pour le moment.',
+              radarSummary ? `Radar file 65m : ${radarSummary.activeCount} personne(s), attente ~${radarSummary.estimatedWaitMinutes} min (${radarSummary.crowdLevel})` : '',
+              liveWeather ? `Météo campus : ${liveWeather.temperatureC}°C, ${liveWeather.labelFr}` : ''
+            ].filter(Boolean).join('\n')}
+            onDisable={() => handleToggleVoiceOrb(false)}
           />
 
           {/* Interactive Sheets & Modals */}

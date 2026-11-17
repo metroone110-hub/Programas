@@ -14,7 +14,8 @@ import {
   Check,
   Phone,
   Sun,
-  Moon
+  Moon,
+  AudioWaveform
 } from 'lucide-react';
 import { Canteen, UserProfile } from '../types';
 import { lockAppNow } from './PinLock';
@@ -42,6 +43,8 @@ interface Props {
   onToast?: (msg: string) => void;
   theme?: ThemeMode;
   onChangeTheme?: (mode: ThemeMode) => void;
+  voiceOrbEnabled?: boolean;
+  onToggleVoiceOrb?: (enabled: boolean) => void;
 }
 
 export const ProfileView: React.FC<Props> = ({
@@ -61,7 +64,9 @@ export const ProfileView: React.FC<Props> = ({
   onUpdateUser,
   onToast,
   theme = 'light',
-  onChangeTheme
+  onChangeTheme,
+  voiceOrbEnabled = false,
+  onToggleVoiceOrb
 }) => {
   const [isEditingCoords, setIsEditingCoords] = useState(false);
   const [coordName, setCoordName] = useState(user?.displayName || '');
@@ -305,6 +310,52 @@ export const ProfileView: React.FC<Props> = ({
 
       {/* Push Notifications Card */}
       <PushNotificationsCard user={user} onToast={onToast} />
+
+      {/* Aube Floating Voice Assistant Toggle */}
+      {onToggleVoiceOrb && (
+        <div className="ios-card p-4 sm:p-5 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3.5 min-w-0">
+            <div className="w-11 h-11 rounded-[14px] bg-gradient-to-br from-blue-600 to-sky-400 text-white flex items-center justify-center flex-shrink-0 shadow-sm">
+              <AudioWaveform className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <h3 className="text-[16px] font-extrabold text-[var(--ios-fg)] truncate">
+                  Aube · Voix Gemini
+                </h3>
+                {voiceOrbEnabled && (
+                  <span className="w-2 h-2 rounded-full bg-blue-500 animate-pulse flex-shrink-0" />
+                )}
+              </div>
+              <p className="text-[13px] text-[var(--ios-fg-secondary)] leading-snug">
+                {voiceOrbEnabled
+                  ? "Activée · La bulle vocale survole le bas de l'écran"
+                  : 'Activer la bulle vocale flottante pour parler à Aube'}
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            role="switch"
+            aria-checked={voiceOrbEnabled}
+            aria-label="Activer la bulle vocale Aube"
+            onClick={() => {
+              triggerHaptic('medium');
+              onToggleVoiceOrb(!voiceOrbEnabled);
+            }}
+            className={`ios-btn-spring relative w-[52px] h-[32px] rounded-full transition-colors flex-shrink-0 p-0.5 ${
+              voiceOrbEnabled ? 'bg-blue-600' : 'bg-[var(--ios-grouped)] border border-[var(--ios-border)]'
+            }`}
+          >
+            <span
+              className={`block w-[28px] h-[28px] rounded-full bg-white shadow-sm transition-transform ${
+                voiceOrbEnabled ? 'translate-x-[20px]' : 'translate-x-0'
+              }`}
+            />
+          </button>
+        </div>
+      )}
 
       {/* Restaurant Selector */}
       <div className="ios-card p-4 sm:p-5 space-y-2">

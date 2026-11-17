@@ -49,6 +49,44 @@ function geminiDevPlugin() {
           return;
         }
 
+        if (req.url === '/api/voice/converse' && req.method === 'POST') {
+          let body = '';
+          req.on('data', (chunk: any) => { body += chunk; });
+          req.on('end', async () => {
+            try {
+              const { handleGeminiVoiceConverse } = await import('./server/geminiService.js');
+              const payload = JSON.parse(body || '{}');
+              const result = await handleGeminiVoiceConverse(payload);
+              res.setHeader('Content-Type', 'application/json');
+              res.end(JSON.stringify(result));
+            } catch (err: any) {
+              res.statusCode = 500;
+              res.setHeader('Content-Type', 'application/json');
+              res.end(JSON.stringify({ error: err.message }));
+            }
+          });
+          return;
+        }
+
+        if (req.url === '/api/voice/tts' && req.method === 'POST') {
+          let body = '';
+          req.on('data', (chunk: any) => { body += chunk; });
+          req.on('end', async () => {
+            try {
+              const { handleGeminiTts } = await import('./server/geminiService.js');
+              const payload = JSON.parse(body || '{}');
+              const result = await handleGeminiTts(payload);
+              res.setHeader('Content-Type', 'application/json');
+              res.end(JSON.stringify(result));
+            } catch (err: any) {
+              res.statusCode = 500;
+              res.setHeader('Content-Type', 'application/json');
+              res.end(JSON.stringify({ error: err.message }));
+            }
+          });
+          return;
+        }
+
         next();
       });
     }
