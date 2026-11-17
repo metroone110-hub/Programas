@@ -111,15 +111,15 @@ function getSkyPalette(condition: WeatherConditionKind, isDay: boolean): SkyPale
         };
       default:
         return {
-          skyTop: '#09142b',
-          skyMid: '#142952',
-          skyHorizon: '#2a4a7f',
+          skyTop: '#0b1936',
+          skyMid: '#183366',
+          skyHorizon: '#315794',
           sunColor: '#f8fafc',
-          sunGlow: 'rgba(226, 238, 255, 0.34)',
-          cloudLight: [204, 218, 238],
-          cloudMid: [132, 152, 186],
-          cloudShadow: [64, 82, 118],
-          hazeRgba: 'rgba(42, 74, 127, 0.12)'
+          sunGlow: 'rgba(226, 238, 255, 0.42)',
+          cloudLight: [232, 240, 255],
+          cloudMid: [158, 178, 214],
+          cloudShadow: [74, 96, 138],
+          hazeRgba: 'rgba(49, 87, 148, 0.14)'
         };
     }
   }
@@ -381,8 +381,8 @@ export const LiveWeatherSky: React.FC<Props> = ({
         : Math.max(0.38, effectiveCloudCover / 100);
 
     const widthScale = Math.max(1, width / 420);
-    const totalClouds = Math.max(3, Math.min(18, Math.round((3 + coverFactor * 9) * Math.min(1.6, widthScale))));
-    const baseWindSpeed = Math.max(8, Math.min(46, 7 + effectiveWindKmh * 1.15)); // px per sec
+    const totalClouds = Math.max(5, Math.min(18, Math.round((4 + coverFactor * 9) * Math.min(1.6, widthScale))));
+    const baseWindSpeed = Math.max(10, Math.min(48, 8 + effectiveWindKmh * 1.15)); // px per sec
 
     const clouds: CloudInstance[] = Array.from({ length: totalClouds }).map((_, idx) => {
       const layer = (idx % 3) as 0 | 1 | 2; // 0 = far, 1 = mid, 2 = near
@@ -396,10 +396,10 @@ export const LiveWeatherSky: React.FC<Props> = ({
 
       const alphaBase =
         effectiveCondition === 'clear'
-          ? 0.52 + layer * 0.11
+          ? 0.68 + layer * 0.1
           : effectiveCondition === 'fog'
-          ? 0.62 + layer * 0.1
-          : 0.68 + layer * 0.12;
+          ? 0.7 + layer * 0.09
+          : 0.74 + layer * 0.1;
 
       return {
         x: xPos,
