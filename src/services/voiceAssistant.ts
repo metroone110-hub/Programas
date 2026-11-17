@@ -84,7 +84,7 @@ export async function converseWithAubeVoice(params: {
         body
       });
       const data = await res.json().catch(() => ({}));
-      if (res.ok && data?.audioBase64) {
+      if (res.ok && (data?.audioBase64 || data?.reply)) {
         return data as VoiceConverseResponse;
       }
       if (data?.error) {

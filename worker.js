@@ -268,6 +268,45 @@ export default {
     }
 
     // 1b. Aube Voice Assistant Endpoints (/api/voice/converse & /api/voice/tts)
+    const runWorkerAubeTts = async (textToSpeak, apiKey) => {
+      const ttsModels = ['gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts'];
+      let lastErrMsg = 'Synthèse vocale Aube indisponible.';
+      for (const tm of ttsModels) {
+        try {
+          const ttsRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${tm}:generateContent?key=${apiKey}`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-goog-api-key': apiKey,
+              'User-Agent': 'aistudio-build'
+            },
+            body: JSON.stringify({
+              contents: [{
+                role: 'user',
+                parts: [{
+                  text: textToSpeak,
+                  speechMetadata: { style: "Voix féminine chaleureuse, souriante, naturelle et claire en français d'Afrique de l'Ouest" }
+                }]
+              }],
+              generationConfig: {
+                responseModalities: ['AUDIO'],
+                speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Aoede' } } }
+              }
+            })
+          });
+          const ttsData = await ttsRes.json();
+          const inline = ttsData?.candidates?.[0]?.content?.parts?.[0]?.inlineData;
+          if (ttsRes.ok && inline?.data) {
+            return { audioBase64: inline.data, mimeType: inline.mimeType || 'audio/wav', voiceName: 'Aoede' };
+          }
+          if (ttsData?.error?.message) lastErrMsg = ttsData.error.message;
+        } catch (e) {
+          if (e?.message) lastErrMsg = e.message;
+        }
+      }
+      return { audioBase64: '', mimeType: 'audio/wav', voiceName: 'Aoede', ttsError: lastErrMsg };
+    };
+
     if (url.pathname === '/api/voice/tts' && request.method === 'POST') {
       const tooMany = await rateLimit(env, request, 'login');
       if (tooMany) return tooMany;
@@ -281,48 +320,9 @@ export default {
           });
         }
         const apiKey = (env && env.GEMINI_API_KEY) || (typeof atob !== 'undefined' ? atob('QVEuQWI4Uk42SUh3bmlFQUtDcC1lWklSVEFhcWJmOGVtSklwWW0zeGVLVFBLTWN2SHZIUlE=') : '');
-        const ttsRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash-lite-tts:generateContent?key=${apiKey}`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-goog-api-key': apiKey,
-            'User-Agent': 'aistudio-build'
-          },
-          body: JSON.stringify({
-            contents: [
-              {
-                role: 'user',
-                parts: [
-                  {
-                    text,
-                    speechMetadata: {
-                      style: "Voix féminine chaleureuse, souriante, naturelle et claire en français d'Afrique de l'Ouest"
-                    }
-                  }
-                ]
-              }
-            ],
-            generationConfig: {
-              responseModalities: ['AUDIO'],
-              speechConfig: {
-                voiceConfig: {
-                  prebuiltVoiceConfig: { voiceName: 'Aoede' }
-                }
-              }
-            }
-          })
-        });
-        const ttsData = await ttsRes.json();
-        const inline = ttsData?.candidates?.[0]?.content?.parts?.[0]?.inlineData;
-        if (!ttsRes.ok || !inline?.data) {
-          throw new Error(ttsData?.error?.message || 'Synthèse vocale Aube indisponible.');
-        }
-        return new Response(JSON.stringify({
-          audioBase64: inline.data,
-          mimeType: inline.mimeType || 'audio/wav',
-          voiceName: 'Aoede'
-        }), {
-          status: 200,
+        const ttsOut = await runWorkerAubeTts(text, apiKey);
+        return new Response(JSON.stringify(ttsOut), {
+          status: ttsOut.audioBase64 ? 200 : 200,
           headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }
         });
       } catch (err) {
@@ -426,35 +426,14 @@ ${body?.context ? `\nDonnées en direct :\n${String(body.context)}` : ''}
             : "Je n'ai pas bien capté votre voix. Pouvez-vous répéter s'il vous plaît ?";
         }
 
-        const ttsRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash-lite-tts:generateContent?key=${apiKey}`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-goog-api-key': apiKey, 'User-Agent': 'aistudio-build' },
-          body: JSON.stringify({
-            contents: [{
-              role: 'user',
-              parts: [{
-                text: reply,
-                speechMetadata: { style: "Voix féminine chaleureuse, souriante, naturelle et claire en français d'Afrique de l'Ouest" }
-              }]
-            }],
-            generationConfig: {
-              responseModalities: ['AUDIO'],
-              speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Aoede' } } }
-            }
-          })
-        });
-        const ttsData = await ttsRes.json();
-        const inline = ttsData?.candidates?.[0]?.content?.parts?.[0]?.inlineData;
-        if (!ttsRes.ok || !inline?.data) {
-          throw new Error(ttsData?.error?.message || 'Synthèse vocale Aube indisponible.');
-        }
-
+        const ttsOut = await runWorkerAubeTts(reply, apiKey);
         return new Response(JSON.stringify({
           transcript,
           reply,
-          audioBase64: inline.data,
-          mimeType: inline.mimeType || 'audio/wav',
-          voiceName: 'Aoede'
+          audioBase64: ttsOut.audioBase64,
+          mimeType: ttsOut.mimeType,
+          voiceName: ttsOut.voiceName,
+          ttsFallback: !ttsOut.audioBase64
         }), {
           status: 200,
           headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }

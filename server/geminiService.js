@@ -20,7 +20,7 @@ const CANDIDATE_MODELS = [
   'gemini-4-hydrogen'
 ];
 
-const TTS_MODEL = 'gemini-3.8-flash-lite-tts';
+const TTS_MODELS = ['gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts'];
 const AUBE_VOICE_NAME = 'Aoede';
 
 function buildCrouSystemInstruction(context = '', isVoice = false) {
@@ -90,41 +90,49 @@ export async function handleGeminiTts({ text }) {
     throw new Error('Texte vide pour la synthèse vocale.');
   }
 
-  const response = await ai.models.generateContent({
-    model: TTS_MODEL,
-    contents: [
-      {
-        role: 'user',
-        parts: [
+  let lastErr = null;
+  for (const ttsModel of TTS_MODELS) {
+    try {
+      const response = await ai.models.generateContent({
+        model: ttsModel,
+        contents: [
           {
-            text: cleanText,
-            speechMetadata: {
-              style: "Voix féminine chaleureuse, souriante, naturelle et claire en français d'Afrique de l'Ouest"
+            role: 'user',
+            parts: [
+              {
+                text: cleanText,
+                speechMetadata: {
+                  style: "Voix féminine chaleureuse, souriante, naturelle et claire en français d'Afrique de l'Ouest"
+                }
+              }
+            ]
+          }
+        ],
+        config: {
+          responseModalities: ['AUDIO'],
+          speechConfig: {
+            voiceConfig: {
+              prebuiltVoiceConfig: { voiceName: AUBE_VOICE_NAME }
             }
           }
-        ]
-      }
-    ],
-    config: {
-      responseModalities: ['AUDIO'],
-      speechConfig: {
-        voiceConfig: {
-          prebuiltVoiceConfig: { voiceName: AUBE_VOICE_NAME }
         }
-      }
-    }
-  });
+      });
 
-  const inline = response.candidates?.[0]?.content?.parts?.[0]?.inlineData;
-  if (!inline?.data) {
-    throw new Error('Aucun flux audio généré par Aube.');
+      const inline = response.candidates?.[0]?.content?.parts?.[0]?.inlineData;
+      if (inline?.data) {
+        return {
+          audioBase64: inline.data,
+          mimeType: inline.mimeType || 'audio/wav',
+          voiceName: AUBE_VOICE_NAME
+        };
+      }
+    } catch (err) {
+      lastErr = err;
+      console.warn(`TTS model ${ttsModel} notice:`, err?.message);
+    }
   }
 
-  return {
-    audioBase64: inline.data,
-    mimeType: inline.mimeType || 'audio/wav',
-    voiceName: AUBE_VOICE_NAME
-  };
+  throw lastErr || new Error('Aucun flux audio généré par Aube.');
 }
 
 /**
@@ -213,14 +221,26 @@ export async function handleGeminiVoiceConverse({
       : "Je n'ai pas bien capté votre voix. Pouvez-vous répéter s'il vous plaît ?";
   }
 
-  const tts = await handleGeminiTts({ text: reply });
-  return {
-    transcript,
-    reply,
-    audioBase64: tts.audioBase64,
-    mimeType: tts.mimeType,
-    voiceName: tts.voiceName
-  };
+  try {
+    const tts = await handleGeminiTts({ text: reply });
+    return {
+      transcript,
+      reply,
+      audioBase64: tts.audioBase64,
+      mimeType: tts.mimeType,
+      voiceName: tts.voiceName
+    };
+  } catch (ttsErr) {
+    console.warn('TTS fallback notice:', ttsErr?.message);
+    return {
+      transcript,
+      reply,
+      audioBase64: '',
+      mimeType: 'audio/wav',
+      voiceName: AUBE_VOICE_NAME,
+      ttsFallback: true
+    };
+  }
 }
 
 /**

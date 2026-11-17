@@ -114,6 +114,11 @@ export const AubeVoiceOrb: React.FC<Props> = ({
       } catch {}
       audioUrlRef.current = null;
     }
+    try {
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+      }
+    } catch {}
     amplitudeRef.current = 0;
   }, []);
 
@@ -395,6 +400,61 @@ export const AubeVoiceOrb: React.FC<Props> = ({
     [stopPlayback]
   );
 
+  const speakWithBrowserFallback = useCallback(
+    (text: string, canAutoResumeMic: boolean) => {
+      if (typeof window === 'undefined' || !('speechSynthesis' in window) || !text) {
+        setPhase('idle');
+        return;
+      }
+      try {
+        window.speechSynthesis.cancel();
+        const utter = new SpeechSynthesisUtterance(text);
+        utter.lang = 'fr-FR';
+        utter.rate = 1.0;
+        utter.pitch = 1.05;
+        const voices = window.speechSynthesis.getVoices() || [];
+        const frFemale =
+          voices.find(
+            (v) =>
+              v.lang.toLowerCase().startsWith('fr') &&
+              /amelie|audrey|thomas|marie|aurelie|julie|hortense|denise|google/i.test(v.name)
+          ) || voices.find((v) => v.lang.toLowerCase().startsWith('fr'));
+        if (frFemale) utter.voice = frFemale;
+
+        setPhase('speaking');
+        let raf = 0;
+        const pulse = () => {
+          if (phaseRef.current !== 'speaking') return;
+          amplitudeRef.current = 0.35 + Math.abs(Math.sin(performance.now() * 0.01)) * 0.45;
+          raf = requestAnimationFrame(pulse);
+        };
+        raf = requestAnimationFrame(pulse);
+
+        utter.onend = () => {
+          cancelAnimationFrame(raf);
+          amplitudeRef.current = 0;
+          if (enabledRef.current && canAutoResumeMic && autoContinueRef.current) {
+            setTimeout(() => {
+              if (enabledRef.current) void startListeningRef.current();
+            }, 300);
+          } else {
+            setPhase('idle');
+          }
+        };
+        utter.onerror = () => {
+          cancelAnimationFrame(raf);
+          amplitudeRef.current = 0;
+          setPhase('idle');
+        };
+        window.speechSynthesis.speak(utter);
+      } catch {
+        amplitudeRef.current = 0;
+        setPhase('idle');
+      }
+    },
+    []
+  );
+
   const sendVoiceTurn = useCallback(
     async (payload: { audioBlob?: Blob; prompt?: string }) => {
       if (!enabledRef.current) return;
@@ -428,6 +488,8 @@ export const AubeVoiceOrb: React.FC<Props> = ({
 
         if (res.audioBase64) {
           await playAubeWav(res.audioBase64, res.mimeType || 'audio/wav', Boolean(payload.audioBlob));
+        } else if (cleanReply) {
+          speakWithBrowserFallback(cleanReply, Boolean(payload.audioBlob));
         } else {
           setPhase('idle');
         }
@@ -436,7 +498,7 @@ export const AubeVoiceOrb: React.FC<Props> = ({
         setErrorBanner(err?.message || "Erreur de communication avec Aube.");
       }
     },
-    [playAubeWav]
+    [playAubeWav, speakWithBrowserFallback]
   );
 
   const startListening = useCallback(async () => {
@@ -605,10 +667,13 @@ export const AubeVoiceOrb: React.FC<Props> = ({
     try {
       setPhase('thinking');
       const tts = await speakWithAubeTts(lastAubeText);
-      await playAubeWav(tts.audioBase64, tts.mimeType || 'audio/wav', false);
-    } catch (err: any) {
-      setPhase('idle');
-      setErrorBanner(err?.message || "Impossible de rejouer l'audio.");
+      if (tts.audioBase64) {
+        await playAubeWav(tts.audioBase64, tts.mimeType || 'audio/wav', false);
+      } else {
+        speakWithBrowserFallback(lastAubeText, false);
+      }
+    } catch {
+      speakWithBrowserFallback(lastAubeText, false);
     }
   };
 
