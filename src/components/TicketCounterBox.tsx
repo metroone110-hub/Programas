@@ -12,6 +12,7 @@ import { UserProfile } from '../types';
 import { AsyncButton } from './AsyncButton';
 import { PaymentLogoBadge } from './PaymentLogoBadge';
 import { triggerHaptic } from '../utils/haptics';
+import { calculateTicketOrderPricing } from '../utils/pricing';
 
 export type QuickPaymentMethod = 'wave' | 'orange' | 'mtn' | 'moov' | 'djamo';
 
@@ -45,10 +46,10 @@ export const TicketCounterBox: React.FC<Props> = ({
   const [quantity, setQuantity] = useState<number>(1);
   const [selectedMethod, setSelectedMethod] = useState<QuickPaymentMethod>('wave');
 
-  const TICKET_UNIT_PRICE = 200;
-  const totalAmount = quantity * TICKET_UNIT_PRICE;
-  const feesAmount = quantity * 10; // 1,5 % + 7 F = 10 F par ticket
-  const grandTotal = totalAmount + feesAmount;
+  const pricing = calculateTicketOrderPricing(quantity);
+  const totalAmount = pricing.baseAmount;
+  const feesAmount = pricing.feesAmount;
+  const grandTotal = pricing.grandTotal;
 
   const validTicketsCount = user?.savedTickets?.filter(t => t.status === 'valid').length || 0;
 
@@ -255,7 +256,7 @@ export const TicketCounterBox: React.FC<Props> = ({
             })}
           </div>
 
-          {/* Récapitulatif Total avec Frais (1,5 % + 7 F) */}
+          {/* Récapitulatif Total avec Frais Jeko (1,5 % + 1,5 %) */}
           <div className="p-4 rounded-[20px] bg-[var(--ios-bg)] border border-[var(--ios-border)] space-y-2">
             <div className="flex items-center justify-between text-[14px] text-[var(--ios-fg-secondary)]">
               <span>{quantity} ticket{quantity > 1 ? 's' : ''} × 200 F</span>
@@ -264,7 +265,7 @@ export const TicketCounterBox: React.FC<Props> = ({
               </span>
             </div>
             <div className="flex items-center justify-between text-[14px] text-[var(--ios-fg-secondary)]">
-              <span>Frais opérateur (1,5 % + 7 F)</span>
+              <span>Frais Jeko (1,5 % + 1,5 %)</span>
               <span className="font-semibold text-[var(--ios-fg)] tabular-nums whitespace-nowrap">
                 +{feesAmount.toLocaleString('fr-FR')} FCFA
               </span>
@@ -275,7 +276,7 @@ export const TicketCounterBox: React.FC<Props> = ({
                   Total à payer
                 </span>
                 <span className="block text-[12px] text-[var(--ios-fg-secondary)]">
-                  Soit 210 FCFA / repas
+                  Soit {pricing.effectiveUnitLabel} FCFA / repas
                 </span>
               </div>
               <span className="text-[24px] font-extrabold text-[#ea580c] tracking-tight tabular-nums whitespace-nowrap">

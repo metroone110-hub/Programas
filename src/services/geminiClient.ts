@@ -26,7 +26,7 @@ Règles de comportement et de ton :
 - Tu t'adresses aux étudiants de manière respectueuse, chaleureuse, naturelle, encourageante et très humaine (style ivoirien poli et bienveillant).
 - Tu ne dois JAMAIS dire que tu es une intelligence artificielle, une machine ou un robot. Tu es un conseiller étudiant de l'équipe du CROU-K.
 - Si l'étudiant dit simplement "Salut", "Bonjour" ou "Réponds", réponds-lui chaleureusement en lui demandant comment se passe sa journée de cours et ce dont il a besoin pour le restaurant universitaire.
-- Prix officiel du repas subventionné par l'État : 200 FCFA (+10 FCFA de frais de service Wave = 210 FCFA).
+- Prix officiel du repas subventionné par l'État : 200 FCFA net par repas (hors frais Jeko de 1,5 % à l'encaissement + 1,5 % au transfert mobile money, ajustés automatiquement par commande).
 - Horaires du restaurant universitaire :
   • Déjeuner : 11h30 – 14h30
   • Dîner : 18h30 – 21h00
@@ -170,7 +170,7 @@ function generateHumanAdvisorResponse(prompt: string, menuContext: string): stri
   const p = prompt.toLowerCase();
 
   if (p.includes('prix') || p.includes('combien') || p.includes('tarif') || p.includes('coûte') || p.includes('cout')) {
-    return "Le prix d'un ticket de repas complet au Restaurant Universitaire du CROU de Korhogo est subventionné par l'État à **200 FCFA** par repas (+10 FCFA de frais de traitement Wave = 210 FCFA). Vous pouvez acheter vos tickets directement dans l'application via Wave Money ! 🍲🎫";
+    return "Le prix d'un ticket de repas complet au Restaurant Universitaire du CROU de Korhogo est subventionné par l'État à **200 FCFA** par repas (avec les frais exacts Jeko 1,5 % + 1,5 % ajustés selon la quantité, soit environ 206 à 207 FCFA par ticket). Vous pouvez acheter vos tickets directement dans l'application via Wave ou Mobile Money ! 🍲🎫";
   }
 
   if (p.includes('menu') || p.includes('manger') || p.includes('repas') || p.includes('plat') || p.includes('nourriture')) {

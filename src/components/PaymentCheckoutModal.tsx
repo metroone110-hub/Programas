@@ -17,6 +17,7 @@ import confetti from 'canvas-confetti';
 import { UserProfile, MealTicket } from '../types';
 import { claimPaymentAndIssueTickets, syncStudentTicketsWithFirestore, getLocalUserProfile } from '../services/studentAuth';
 import { recordRecharge } from '../utils/analytics';
+import { calculateTicketOrderPricing } from '../utils/pricing';
 import {
   initiateJekoPayment,
   pollPaymentStatus,
@@ -62,10 +63,10 @@ export const PaymentCheckoutModal: React.FC<Props> = ({
     items && items.length > 0
       ? items.reduce((sum, item) => sum + item.quantity, 0)
       : Math.max(1, Math.round((totalAmount || 200) / 200));
-  const ticketBasePrice = totalTicketCount * 200;
-  // Frais de transaction officiels : 1,5 % + 7 F (10 FCFA par ticket -> 210 FCFA / repas)
-  const transactionFee = totalTicketCount * 10;
-  const currentFinalAmount = ticketBasePrice + transactionFee;
+  const pricing = calculateTicketOrderPricing(totalTicketCount);
+  const ticketBasePrice = pricing.baseAmount;
+  const transactionFee = pricing.feesAmount;
+  const currentFinalAmount = pricing.grandTotal;
 
   const [selectedMethod, setSelectedMethod] = useState<MainPaymentMethod>('wave');
   const [selectedOperator, setSelectedOperator] = useState<MobileOperator>('orange');
@@ -615,7 +616,7 @@ export const PaymentCheckoutModal: React.FC<Props> = ({
                       </span>
                     </div>
                     <div className="px-4 py-3 flex items-center justify-between">
-                      <span className="text-[var(--ios-fg-secondary)]">Frais (1,5 % + 7 F)</span>
+                      <span className="text-[var(--ios-fg-secondary)]">Frais Jeko (1,5 % + 1,5 %)</span>
                       <span className="font-semibold tabular-nums">
                         +{transactionFee.toLocaleString('fr-FR')} F CFA
                       </span>
@@ -624,7 +625,7 @@ export const PaymentCheckoutModal: React.FC<Props> = ({
                       <div>
                         <span className="block">Total à payer</span>
                         <span className="text-[12px] font-normal text-[var(--ios-fg-secondary)]">
-                          Soit 210 F CFA / repas
+                          Soit {pricing.effectiveUnitLabel} F CFA / repas
                         </span>
                       </div>
                       <span className="text-[20px] text-[#ea580c] tabular-nums">

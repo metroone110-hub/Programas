@@ -2238,7 +2238,7 @@ export const AdminDashboard: React.FC<Props> = ({
                       id: 'bading-zero-monnaie',
                       label: 'Zéro galère monnaie',
                       title: 'Laisse la monnaie derrière nous ! 💳',
-                      body: '200 F + 10 F, zéro souci de jeton ! Wave ou Mobile Money sur Programas et tu manges calé au Resto U 🍽️✨',
+                      body: '200 F net, zéro souci de jeton ! Wave ou Mobile Money sur Programas et tu manges calé au Resto U 🍽️✨',
                       url: '/',
                     },
                     {

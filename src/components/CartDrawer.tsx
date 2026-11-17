@@ -4,6 +4,7 @@ import { AnimatePresence, motion } from 'framer-motion';
 import { Dish, UserProfile } from '../types';
 import { ImageWithLoader } from './ImageWithLoader';
 import { triggerHaptic } from '../utils/haptics';
+import { calculateTicketOrderPricing } from '../utils/pricing';
 
 export interface CartItem {
   dish: Dish;
@@ -33,9 +34,10 @@ export const CartDrawer: React.FC<Props> = ({
   onOpenTransfer
 }) => {
   const totalMealCount = items.reduce((sum, item) => sum + item.quantity, 0);
+  const pricing = calculateTicketOrderPricing(totalMealCount);
   const totalAmount = totalMealCount * 200;
-  const feesAmount = totalMealCount * 10;
-  const grandTotal = totalAmount + feesAmount;
+  const feesAmount = totalMealCount > 0 ? pricing.feesAmount : 0;
+  const grandTotal = totalMealCount > 0 ? pricing.grandTotal : 0;
 
   return (
     <AnimatePresence>
@@ -193,7 +195,7 @@ export const CartDrawer: React.FC<Props> = ({
                     </span>
                   </div>
                   <div className="flex justify-between text-[var(--ios-fg-secondary)]">
-                    <span>Frais (1,5 % + 7 F)</span>
+                    <span>Frais Jeko (1,5 % + 1,5 %)</span>
                     <span className="font-semibold text-[var(--ios-fg)] tabular-nums">
                       +{feesAmount.toLocaleString('fr-FR')} FCFA
                     </span>
