@@ -97,14 +97,7 @@ export async function handleGeminiTts({ text }) {
         contents: [
           {
             role: 'user',
-            parts: [
-              {
-                text: cleanText,
-                speechMetadata: {
-                  style: "Voix féminine chaleureuse, souriante, naturelle et claire en français d'Afrique de l'Ouest"
-                }
-              }
-            ]
+            parts: [{ text: cleanText }]
           }
         ],
         config: {
@@ -119,9 +112,31 @@ export async function handleGeminiTts({ text }) {
 
       const inline = response.candidates?.[0]?.content?.parts?.[0]?.inlineData;
       if (inline?.data) {
+        const rawBuf = Buffer.from(inline.data, 'base64');
+        const isRiff = rawBuf.length >= 4 && rawBuf.slice(0, 4).toString('ascii') === 'RIFF';
+        let finalBase64 = inline.data;
+        if (!isRiff) {
+          const rateMatch = String(inline.mimeType || '').match(/rate=(\d+)/i);
+          const sampleRate = rateMatch ? Number(rateMatch[1]) || 24000 : 24000;
+          const hdr = Buffer.alloc(44);
+          hdr.write('RIFF', 0);
+          hdr.writeUInt32LE(36 + rawBuf.length, 4);
+          hdr.write('WAVE', 8);
+          hdr.write('fmt ', 12);
+          hdr.writeUInt32LE(16, 16);
+          hdr.writeUInt16LE(1, 20);
+          hdr.writeUInt16LE(1, 22);
+          hdr.writeUInt32LE(sampleRate, 24);
+          hdr.writeUInt32LE(sampleRate * 2, 28);
+          hdr.writeUInt16LE(2, 32);
+          hdr.writeUInt16LE(16, 34);
+          hdr.write('data', 36);
+          hdr.writeUInt32LE(rawBuf.length, 40);
+          finalBase64 = Buffer.concat([hdr, rawBuf]).toString('base64');
+        }
         return {
-          audioBase64: inline.data,
-          mimeType: inline.mimeType || 'audio/wav',
+          audioBase64: finalBase64,
+          mimeType: 'audio/wav',
           voiceName: AUBE_VOICE_NAME
         };
       }

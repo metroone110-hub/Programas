@@ -196,6 +196,89 @@ export default {
     }
 
     // 1. Support & Student Assistance Chat Endpoint
+    const fetchWithTimeout = async (targetUrl, init, timeoutMs = 9500) => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        return await fetch(targetUrl, { ...init, signal: controller.signal });
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+
+    const ensureWavBase64 = (rawBase64, mimeType) => {
+      const clean = String(rawBase64 || '').trim();
+      if (!clean) return { audioBase64: '', mimeType: 'audio/wav' };
+      const bin = atob(clean);
+      const len = bin.length;
+      if (len >= 4 && bin.charCodeAt(0) === 82 && bin.charCodeAt(1) === 73 && bin.charCodeAt(2) === 70 && bin.charCodeAt(3) === 70) {
+        return { audioBase64: clean, mimeType: 'audio/wav' };
+      }
+      const rateMatch = String(mimeType || '').match(/rate=(\d+)/i);
+      const sampleRate = rateMatch ? Number(rateMatch[1]) || 24000 : 24000;
+      const wavBytes = new Uint8Array(44 + len);
+      const view = new DataView(wavBytes.buffer);
+      const writeStr = (off, str) => {
+        for (let i = 0; i < str.length; i++) wavBytes[off + i] = str.charCodeAt(i);
+      };
+      writeStr(0, 'RIFF');
+      view.setUint32(4, 36 + len, true);
+      writeStr(8, 'WAVE');
+      writeStr(12, 'fmt ');
+      view.setUint32(16, 16, true);
+      view.setUint16(20, 1, true);
+      view.setUint16(22, 1, true);
+      view.setUint32(24, sampleRate, true);
+      view.setUint32(28, sampleRate * 2, true);
+      view.setUint16(32, 2, true);
+      view.setUint16(34, 16, true);
+      writeStr(36, 'data');
+      view.setUint32(40, len, true);
+      for (let i = 0; i < len; i++) wavBytes[44 + i] = bin.charCodeAt(i);
+      let outBin = '';
+      const chunkSize = 0x8000;
+      for (let i = 0; i < wavBytes.length; i += chunkSize) {
+        outBin += String.fromCharCode(...wavBytes.subarray(i, i + chunkSize));
+      }
+      return { audioBase64: btoa(outBin), mimeType: 'audio/wav' };
+    };
+
+    const buildLocalCrouVoiceReply = (transcript, contextText) => {
+      const q = String(transcript || '').toLowerCase();
+      const ctx = String(contextText || '');
+      const dishLine = (ctx.match(/Plats disponibles[^\n]+/i) || [''])[0];
+      const radarLine = (ctx.match(/Radar file 65m[^\n]+/i) || [''])[0];
+      const weatherLine = (ctx.match(/Météo campus[^\n]+/i) || [''])[0];
+      const studentLine = (ctx.match(/Étudiant :[^\n]+/i) || [''])[0];
+
+      if (!q) {
+        return "Je n'ai pas bien capté votre voix. Approchez légèrement le micro ou touchez la bulle pour envoyer votre question.";
+      }
+      if (/menu|plat|mange|midi|soir|dîner|diner|déjeuner|dejeuner|aujourd/i.test(q)) {
+        return dishLine
+          ? `Voici le point du jour : ${dishLine.replace(/^Plats disponibles aujourd'hui\s*:\s*/i, '')}. Le déjeuner est servi de 11h30 à 14h30 et le dîner de 18h30 à 21h00.`
+          : "Le réfectoire CROU Korhogo sert le déjeuner de 11h30 à 14h30 et le dîner de 18h30 à 21h00.";
+      }
+      if (/file|monde|attente|radar|queue|affluence/i.test(q)) {
+        return radarLine
+          ? `Voici l'état en direct : ${radarLine.replace(/^Radar file 65m\s*:\s*/i, '')}.`
+          : "Le radar en direct est visible dans l'onglet Radar pour vérifier l'attente au Resto U 1.";
+      }
+      if (/prix|coût|cout|ticket|combien|jeko|wave|orange|mtn|moov|payer/i.test(q)) {
+        return "Le ticket repas est à 200 FCFA net, soit 207 FCFA frais Jeko inclus pour 1 ticket, 413 FCFA pour 2, ou 1 031 FCFA pour 5 tickets via Wave, Orange, MTN ou Moov.";
+      }
+      if (/météo|meteo|temps|chaud|pluie|degr/i.test(q)) {
+        return weatherLine
+          ? `${weatherLine}. Bon courage sur le campus UPGC !`
+          : "Consultez la météo du campus directement en haut de l'écran d'accueil.";
+      }
+      if (/bonjour|salut|bonsoir|coucou|ça va|ca va|aube/i.test(q)) {
+        const firstName = (studentLine.match(/Étudiant :\s*([^\s(]+)/i) || ['', ''])[1];
+        return `Bonjour${firstName ? ' ' + firstName : ''} ! Je suis ravie de vous entendre. Demandez-moi le menu du jour, le monde au réfectoire ou le prix des tickets.`;
+      }
+      return `J'ai bien noté votre demande. ${radarLine ? radarLine + '. ' : ''}Le Resto U 1 vous accueille de 11h30 à 14h30 et de 18h30 à 21h00.`;
+    };
+
     if ((url.pathname === '/api/support/chat' || url.pathname === '/api/gemini/chat') && request.method === 'POST') {
       const tooMany = await rateLimit(env, request, 'login');
       if (tooMany) return tooMany;
@@ -226,12 +309,16 @@ export default {
           parts: [{ text: body.prompt || '' }]
         });
 
-        const models = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-flash-lite-latest'];
+        const models = ['gemini-3.1-flash-lite', 'gemini-4-hydrogen'];
         let replyText = '';
+        let apiError = '';
 
         for (const m of models) {
           try {
-            const geminiRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${apiKey}`, {
+            const genConfig = m === 'gemini-4-hydrogen'
+              ? { thinkingConfig: { thinkingLevel: 'LOW' }, maxOutputTokens: 320 }
+              : { maxOutputTokens: 320 };
+            const geminiRes = await fetchWithTimeout(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${apiKey}`, {
               method: 'POST',
               headers: {
                 'Content-Type': 'application/json',
@@ -240,25 +327,29 @@ export default {
               },
               body: JSON.stringify({
                 contents,
+                generationConfig: genConfig,
                 systemInstruction: {
                   parts: [{
                     text: `Tu es M. Kouassi, conseiller officiel et humain du Service Restauration du CROU de Korhogo (UPGC). Tu réponds aux étudiants comme un conseiller chaleureux, bienveillant, poli, compréhensif et professionnel d'Afrique de l'Ouest (Côte d'Ivoire). Ne dis JAMAIS que tu es une intelligence artificielle, un modèle de langue ou un robot. Le ticket repas est subventionné à 200 FCFA net (hors frais Jeko 1,5 % + 1,5 % ajustés automatiquement par commande). Horaires du réfectoire : déjeuner 11h30-14h30, dîner 18h30-21h00. Aide les étudiants avec clarté et gentillesse.`
                   }]
                 }
               })
-            });
+            }, 9000);
 
+            const geminiData = await geminiRes.json().catch(() => ({}));
             if (geminiRes.ok) {
-              const geminiData = await geminiRes.json();
               replyText = geminiData.candidates?.[0]?.content?.parts?.[0]?.text || '';
               if (replyText) break;
+            } else {
+              apiError = geminiData?.error?.message || `HTTP ${geminiRes.status}`;
+              if (geminiRes.status === 401 || geminiRes.status === 403) break;
             }
           } catch (mErr) {
-            console.warn(`Worker model ${m} attempt note:`, mErr);
+            apiError = mErr?.message || 'Timeout Gemini';
           }
         }
 
-        return new Response(JSON.stringify({ text: replyText }), {
+        return new Response(JSON.stringify({ text: replyText, ...(apiError && !replyText ? { error: apiError } : {}) }), {
           status: 200,
           headers: {
             'Content-Type': 'application/json',
@@ -277,9 +368,10 @@ export default {
     const runWorkerAubeTts = async (textToSpeak, apiKey) => {
       const ttsModels = ['gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts'];
       let lastErrMsg = 'Synthèse vocale Aube indisponible.';
+      let lastStatus = 0;
       for (const tm of ttsModels) {
         try {
-          const ttsRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${tm}:generateContent?key=${apiKey}`, {
+          const ttsRes = await fetchWithTimeout(`https://generativelanguage.googleapis.com/v1beta/models/${tm}:generateContent?key=${apiKey}`, {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
@@ -289,28 +381,32 @@ export default {
             body: JSON.stringify({
               contents: [{
                 role: 'user',
-                parts: [{
-                  text: textToSpeak,
-                  speechMetadata: { style: "Voix féminine chaleureuse, souriante, naturelle et claire en français d'Afrique de l'Ouest" }
-                }]
+                parts: [{ text: textToSpeak }]
               }],
               generationConfig: {
                 responseModalities: ['AUDIO'],
-                speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Aoede' } } }
+                speechConfig: {
+                  voiceConfig: {
+                    prebuiltVoiceConfig: { voiceName: 'Aoede' }
+                  }
+                }
               }
             })
-          });
-          const ttsData = await ttsRes.json();
+          }, 9000);
+          lastStatus = ttsRes.status;
+          const ttsData = await ttsRes.json().catch(() => ({}));
           const inline = ttsData?.candidates?.[0]?.content?.parts?.[0]?.inlineData;
           if (ttsRes.ok && inline?.data) {
-            return { audioBase64: inline.data, mimeType: inline.mimeType || 'audio/wav', voiceName: 'Aoede' };
+            const wav = ensureWavBase64(inline.data, inline.mimeType || 'audio/L16;rate=24000');
+            return { audioBase64: wav.audioBase64, mimeType: wav.mimeType, voiceName: 'Aoede' };
           }
           if (ttsData?.error?.message) lastErrMsg = ttsData.error.message;
+          if (ttsRes.status === 401 || ttsRes.status === 403) break;
         } catch (e) {
           if (e?.message) lastErrMsg = e.message;
         }
       }
-      return { audioBase64: '', mimeType: 'audio/wav', voiceName: 'Aoede', ttsError: lastErrMsg };
+      return { audioBase64: '', mimeType: 'audio/wav', voiceName: 'Aoede', ttsError: lastErrMsg, statusCode: lastStatus };
     };
 
     if (url.pathname === '/api/voice/tts' && request.method === 'POST') {
@@ -334,7 +430,7 @@ export default {
         }
         const ttsOut = await runWorkerAubeTts(text, apiKey);
         return new Response(JSON.stringify(ttsOut), {
-          status: ttsOut.audioBase64 ? 200 : 200,
+          status: 200,
           headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }
         });
       } catch (err) {
@@ -352,11 +448,11 @@ export default {
         const body = await request.json();
         const apiKey = (env && env.GEMINI_API_KEY ? String(env.GEMINI_API_KEY).trim() : '');
         const voiceSystem = `Tu es Aube, la conseillère vocale officielle du Service Restauration du CROU de Korhogo (UPGC Côte d'Ivoire).
-- Tu t'adresses aux étudiants avec chaleur, naturel et bienveillance. Ne dis jamais que tu es un robot ou une IA.
+- Tu parles aux étudiants à l'oral avec chaleur, spontanéité et bienveillance humaine. Ne dis jamais que tu es un robot ou une IA.
 - Prix officiel du ticket : 200 FCFA net reversés au CROU. Frais Jeko équitables (1,5 % + 1,5 %, sans frais fixes) : 1 ticket = 207 F, 2 = 413 F, 5 = 1 031 F, 10 = 2 062 F, 20 = 4 123 F.
 - Horaires réfectoire : déjeuner 11h30-14h30, dîner 18h30-21h00. Adresse : Resto U 1 CROU-K (C98G+XXW, Korhogo).
 ${body?.context ? `\nDonnées en direct :\n${String(body.context)}` : ''}
-- Fais des phrases courtes, claires et naturelles pour être écoutée à l'oral (2 à 3 phrases max, sans markdown ni emojis).`;
+- Réponds en 1 à 2 phrases courtes, vivantes et naturelles pour l'oral (sans markdown ni emojis).`;
 
         const historyLines = Array.isArray(body?.history)
           ? body.history.slice(-6).filter(h => h && h.role && h.text).map(h => `${h.role === 'user' ? 'Étudiant' : 'Aube'}: ${h.text}`).join('\n')
@@ -364,16 +460,33 @@ ${body?.context ? `\nDonnées en direct :\n${String(body.context)}` : ''}
 
         let transcript = String(body?.prompt || '').trim();
         let reply = '';
+        let upstreamError = '';
+        let upstreamStatus = 0;
         const textModels = ['gemini-3.1-flash-lite', 'gemini-4-hydrogen'];
 
-        if (apiKey && body?.audioBase64) {
+        if (!apiKey) {
+          upstreamError = 'Clé GEMINI_API_KEY non configurée sur le serveur.';
+        } else if (body?.audioBase64) {
           const cleanAudio = String(body.audioBase64).replace(/^data:[^;]+;base64,/, '').trim();
           const safeMime = String(body?.mimeType || 'audio/webm').split(';')[0].trim() || 'audio/webm';
           const instructionPrompt = `${historyLines ? `Historique récent :\n${historyLines}\n\n` : ''}Écoute l'audio de l'étudiant. Transcris fidèlement ce qu'il dit dans "transcript" ("" si silencieux) et rédige dans "reply" la réponse orale courte et chaleureuse d'Aube en français sans markdown ni emojis.`;
 
           for (const m of textModels) {
             try {
-              const gRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${apiKey}`, {
+              const genConfig = {
+                responseMimeType: 'application/json',
+                responseSchema: {
+                  type: 'OBJECT',
+                  properties: {
+                    transcript: { type: 'STRING' },
+                    reply: { type: 'STRING' }
+                  },
+                  required: ['transcript', 'reply']
+                },
+                maxOutputTokens: 180,
+                ...(m === 'gemini-4-hydrogen' ? { thinkingConfig: { thinkingLevel: 'LOW' } } : {})
+              };
+              const gRes = await fetchWithTimeout(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${apiKey}`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', 'X-goog-api-key': apiKey, 'User-Agent': 'aistudio-build' },
                 body: JSON.stringify({
@@ -385,67 +498,82 @@ ${body?.context ? `\nDonnées en direct :\n${String(body.context)}` : ''}
                       { text: instructionPrompt }
                     ]
                   }],
-                  generationConfig: {
-                    responseMimeType: 'application/json',
-                    responseSchema: {
-                      type: 'OBJECT',
-                      properties: {
-                        transcript: { type: 'STRING' },
-                        reply: { type: 'STRING' }
-                      },
-                      required: ['transcript', 'reply']
-                    }
-                  }
+                  generationConfig: genConfig
                 })
-              });
+              }, 9500);
+              upstreamStatus = gRes.status;
+              const gData = await gRes.json().catch(() => ({}));
               if (gRes.ok) {
-                const gData = await gRes.json();
                 const rawJson = gData?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
                 const parsed = JSON.parse(rawJson.trim());
                 transcript = String(parsed.transcript || '').trim();
                 reply = String(parsed.reply || '').trim();
-                if (reply) break;
+                if (reply) {
+                  upstreamError = '';
+                  break;
+                }
+              } else {
+                upstreamError = gData?.error?.message || `HTTP ${gRes.status}`;
+                if (gRes.status === 401 || gRes.status === 403) break;
               }
-            } catch {}
+            } catch (e) {
+              upstreamError = e?.message || 'Délai dépassé vers Gemini.';
+            }
           }
-        } else if (apiKey && transcript) {
-          const textPrompt = `${historyLines ? `Historique récent :\n${historyLines}\n\n` : ''}Message de l'étudiant : ${transcript}\nRéponds oralement avec chaleur en 2 à 3 phrases courtes sans markdown ni emojis.`;
+        } else if (transcript) {
+          const textPrompt = `${historyLines ? `Historique récent :\n${historyLines}\n\n` : ''}Message de l'étudiant : ${transcript}\nRéponds oralement avec chaleur en 1 à 2 phrases courtes sans markdown ni emojis.`;
           for (const m of textModels) {
             try {
-              const gRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${apiKey}`, {
+              const genConfig = {
+                maxOutputTokens: 160,
+                ...(m === 'gemini-4-hydrogen' ? { thinkingConfig: { thinkingLevel: 'LOW' } } : {})
+              };
+              const gRes = await fetchWithTimeout(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${apiKey}`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', 'X-goog-api-key': apiKey, 'User-Agent': 'aistudio-build' },
                 body: JSON.stringify({
                   systemInstruction: { parts: [{ text: voiceSystem }] },
-                  contents: [{ role: 'user', parts: [{ text: textPrompt }] }]
+                  contents: [{ role: 'user', parts: [{ text: textPrompt }] }],
+                  generationConfig: genConfig
                 })
-              });
+              }, 9000);
+              upstreamStatus = gRes.status;
+              const gData = await gRes.json().catch(() => ({}));
               if (gRes.ok) {
-                const gData = await gRes.json();
                 const txt = gData?.candidates?.[0]?.content?.parts?.[0]?.text || '';
                 if (txt.trim()) {
                   reply = txt.trim();
+                  upstreamError = '';
                   break;
                 }
+              } else {
+                upstreamError = gData?.error?.message || `HTTP ${gRes.status}`;
+                if (gRes.status === 401 || gRes.status === 403) break;
               }
-            } catch {}
+            } catch (e) {
+              upstreamError = e?.message || 'Délai dépassé vers Gemini.';
+            }
           }
         }
 
         if (!reply) {
-          reply = transcript
-            ? "Je vous ai bien entendu. Le réfectoire CROU Korhogo sert le midi de 11h30 à 14h30 et le soir de 18h30 à 21h00."
-            : "Je n'ai pas bien capté votre voix. Pouvez-vous répéter s'il vous plaît ?";
+          reply = buildLocalCrouVoiceReply(transcript, body?.context);
         }
 
-        const ttsOut = apiKey ? await runWorkerAubeTts(reply, apiKey) : { audioBase64: '', mimeType: 'audio/wav', voiceName: 'Aoede' };
+        const shouldTryTts = apiKey && upstreamStatus !== 401 && upstreamStatus !== 403;
+        const ttsOut = shouldTryTts
+          ? await runWorkerAubeTts(reply, apiKey)
+          : { audioBase64: '', mimeType: 'audio/wav', voiceName: 'Aoede', ttsError: upstreamError || 'Clé API vocale inactive.' };
+
         return new Response(JSON.stringify({
           transcript,
           reply,
           audioBase64: ttsOut.audioBase64,
           mimeType: ttsOut.mimeType,
           voiceName: ttsOut.voiceName,
-          ttsFallback: !ttsOut.audioBase64
+          ttsFallback: !ttsOut.audioBase64,
+          ...(upstreamError ? { upstreamError } : {}),
+          ...(ttsOut.ttsError ? { ttsError: ttsOut.ttsError } : {})
         }), {
           status: 200,
           headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }
@@ -474,7 +602,7 @@ ${body?.context ? `\nDonnées en direct :\n${String(body.context)}` : ''}
           });
         }
 
-        const models = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-flash-lite-latest'];
+        const models = ['gemini-3.1-flash-lite', 'gemini-4-hydrogen'];
         let parsed = { detected: false, isAuthenticFormat: false, confidence: 0 };
 
         for (const m of models) {

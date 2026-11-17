@@ -11,6 +11,9 @@ export interface VoiceConverseResponse {
   audioBase64: string;
   mimeType: string;
   voiceName: string;
+  ttsFallback?: boolean;
+  upstreamError?: string;
+  ttsError?: string;
   error?: string;
 }
 
@@ -18,6 +21,7 @@ export interface VoiceTtsResponse {
   audioBase64: string;
   mimeType: string;
   voiceName: string;
+  ttsError?: string;
   error?: string;
 }
 
@@ -27,6 +31,18 @@ function buildVoiceEndpointUrls(path: string): string[] {
   const isSamePrimary =
     typeof window !== 'undefined' && window.location.origin === PRIMARY_WORKER_URL;
   return isSamePrimary ? [path] : [path, `${PRIMARY_WORKER_URL}${path}`];
+}
+
+async function fetchJsonWithTimeout(url: string, init: RequestInit, timeoutMs = 14000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { ...init, signal: controller.signal });
+    const data = await res.json().catch(() => ({}));
+    return { res, data };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export function getStoredVoiceOrbEnabled(): boolean {
@@ -78,12 +94,15 @@ export async function converseWithAubeVoice(params: {
 
   for (const url of urls) {
     try {
-      const res = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body
-      });
-      const data = await res.json().catch(() => ({}));
+      const { res, data } = await fetchJsonWithTimeout(
+        url,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body
+        },
+        15000
+      );
       if (res.ok && (data?.audioBase64 || data?.reply)) {
         return data as VoiceConverseResponse;
       }
@@ -91,7 +110,11 @@ export async function converseWithAubeVoice(params: {
         lastError = String(data.error);
       }
     } catch (err: any) {
-      if (err?.message) lastError = err.message;
+      if (err?.name === 'AbortError') {
+        lastError = 'Délai réseau dépassé. Vérifiez votre connexion et réessayez.';
+      } else if (err?.message) {
+        lastError = err.message;
+      }
     }
   }
 
@@ -104,17 +127,20 @@ export async function speakWithAubeTts(text: string): Promise<VoiceTtsResponse> 
 
   for (const url of urls) {
     try {
-      const res = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text })
-      });
-      const data = await res.json().catch(() => ({}));
+      const { res, data } = await fetchJsonWithTimeout(
+        url,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text })
+        },
+        12000
+      );
       if (res.ok && data?.audioBase64) {
         return data as VoiceTtsResponse;
       }
-      if (data?.error) {
-        lastError = String(data.error);
+      if (data?.ttsError || data?.error) {
+        lastError = String(data.ttsError || data.error);
       }
     } catch (err: any) {
       if (err?.message) lastError = err.message;
