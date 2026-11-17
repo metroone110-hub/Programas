@@ -43,11 +43,11 @@ export async function connectAubeRealtime(
     throw new Error(tokenData?.error || 'Impossible de préparer la session vocale Aube.');
   }
 
-  const peer = new RTCPeerConnection();
-  const channel = peer.createDataChannel('oai-events');
   const stream = await navigator.mediaDevices.getUserMedia({
     audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
   });
+  const peer = new RTCPeerConnection();
+  const channel = peer.createDataChannel('oai-events');
   const remoteAudio = new Audio();
   remoteAudio.autoplay = true;
   remoteAudio.setAttribute('playsinline', 'true');
@@ -121,6 +121,22 @@ export async function connectAubeRealtime(
   try {
     const offer = await peer.createOffer();
     await peer.setLocalDescription(offer);
+    if (peer.iceGatheringState !== 'complete') {
+      await new Promise<void>((resolve, reject) => {
+        const timeout = window.setTimeout(() => {
+          peer.removeEventListener('icegatheringstatechange', onIceState);
+          reject(new Error('Délai de préparation réseau dépassé.'));
+        }, 10000);
+        const onIceState = () => {
+          if (peer.iceGatheringState !== 'complete') return;
+          window.clearTimeout(timeout);
+          peer.removeEventListener('icegatheringstatechange', onIceState);
+          resolve();
+        };
+        peer.addEventListener('icegatheringstatechange', onIceState);
+        onIceState();
+      });
+    }
     const sdp = peer.localDescription?.sdp;
     if (!sdp) throw new Error('Impossible de préparer la connexion audio.');
 
