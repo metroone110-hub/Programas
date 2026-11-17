@@ -19,6 +19,7 @@ import {
   handleTicketTransferRequest,
   getServiceAccountTokenOptional,
   verifyAdminAuth,
+  lookupFirebaseUser,
 } from './worker/ticketTransfer.ts';
 import { handleBackendApiRequest, recordPendingJekoOrderAdmin, processJekoWebhookServer } from './worker/backendApi.ts';
 import {
