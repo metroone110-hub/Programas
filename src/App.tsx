@@ -61,9 +61,15 @@ import { AndroidApkModal } from './components/AndroidApkModal';
 import { TicketsView } from './components/TicketsView';
 import { ProfileView } from './components/ProfileView';
 import { RadarView } from './components/RadarView';
+import { LiveWeatherSky } from './components/LiveWeatherSky';
 import { QueueConsentModal } from './components/QueueConsentModal';
 import { useQueueLocation } from './hooks/useQueueLocation';
 import { QueueRadarSnapshot, subscribeToQueueRadar } from './services/queueRadar';
+import {
+  LiveWeatherData,
+  fetchLiveWeather,
+  getCachedWeather
+} from './services/weatherService';
 import { checkPaymentStatus, getPendingPayment, clearPendingPayment } from './services/jekoPayment';
 import {
   syncSavedPushTokenOnBoot,
@@ -163,6 +169,13 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('hashchange', syncHash);
   }, []);
   const [radarSummary, setRadarSummary] = useState<QueueRadarSnapshot | null>(null);
+  const [liveWeather, setLiveWeather] = useState<LiveWeatherData | null>(() =>
+    getCachedWeather(
+      INITIAL_CANTEENS[0].lat || 9.429,
+      INITIAL_CANTEENS[0].lng || -5.635
+    )
+  );
+  const [isRefreshingWeather, setIsRefreshingWeather] = useState<boolean>(false);
   const [mapsQuotaExceeded, setMapsQuotaExceeded] = useState<boolean>(false);
   const [introDone, setIntroDone] = useState<boolean>(false);
   const [pinUnlocked, setPinUnlocked] = useState<boolean>(false);
@@ -192,6 +205,71 @@ export const App: React.FC = () => {
     setTheme(next);
     showToast(next === 'dark' ? 'Thème Noir activé.' : 'Thème Blanc activé.');
   };
+
+  const loadWeatherForCanteen = async (forceRefresh = false) => {
+    if (forceRefresh) {
+      setIsRefreshingWeather(true);
+    }
+    try {
+      let targetLat = selectedCanteen.lat || 9.429;
+      let targetLng = selectedCanteen.lng || -5.635;
+      const targetCity = selectedCanteen.city || 'Korhogo';
+
+      if (
+        typeof navigator !== 'undefined' &&
+        navigator.permissions &&
+        navigator.geolocation
+      ) {
+        try {
+          const perm = await navigator.permissions.query({
+            name: 'geolocation' as PermissionName
+          });
+          if (perm.state === 'granted') {
+            const pos = await new Promise<GeolocationPosition>((resolve, reject) => {
+              navigator.geolocation.getCurrentPosition(resolve, reject, {
+                maximumAge: 5 * 60 * 1000,
+                timeout: 2500
+              });
+            });
+            targetLat = pos.coords.latitude;
+            targetLng = pos.coords.longitude;
+          }
+        } catch {
+          // Conserve les coordonnees du campus selectionne
+        }
+      }
+
+      const data = await fetchLiveWeather({
+        lat: targetLat,
+        lng: targetLng,
+        city: targetCity,
+        forceRefresh
+      });
+      setLiveWeather(data);
+    } finally {
+      if (forceRefresh) {
+        setIsRefreshingWeather(false);
+      }
+    }
+  };
+
+  useEffect(() => {
+    void loadWeatherForCanteen(false);
+    const interval = setInterval(() => {
+      void loadWeatherForCanteen(true);
+    }, 10 * 60 * 1000);
+
+    const onVisibility = () => {
+      if (!document.hidden) {
+        void loadWeatherForCanteen(false);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [selectedCanteen.id]);
 
   useEffect(() => {
     const onQuota = () => setMapsQuotaExceeded(true);
@@ -992,8 +1070,25 @@ export const App: React.FC = () => {
             onToggleTheme={handleToggleTheme}
           />
 
+          {/* Ciel meteo temps reel avec nuages en mouvement sur toute la largeur en haut de l'Accueil */}
+          {activeBottomTab === 'home' && (
+            <LiveWeatherSky
+              canteen={selectedCanteen}
+              weather={liveWeather}
+              isRefreshing={isRefreshingWeather}
+              onRefresh={() => {
+                triggerHaptic('light');
+                void loadWeatherForCanteen(true);
+              }}
+            />
+          )}
+
           {/* Main Tabbed Screens */}
-          <main className="flex-1 max-w-5xl w-full mx-auto px-4 pt-5 pb-32">
+          <main
+            className={`flex-1 max-w-5xl w-full mx-auto px-4 pb-32 ${
+              activeBottomTab === 'home' ? 'pt-0 -mt-5 relative z-10' : 'pt-5'
+            }`}
+          >
             <AnimatePresence mode="wait">
               {activeBottomTab === 'home' && (
                 <motion.div
@@ -1006,6 +1101,7 @@ export const App: React.FC = () => {
                   <TicketCounterBox
                     user={user}
                     canteenName={selectedCanteen.name}
+                    hideHeader
                     onBuyTickets={handleBuyTickets}
                     onOpenAuth={() => setShowBlackPortal(true)}
                     onOpenMyTickets={() => {

@@ -22,6 +22,7 @@ interface Props {
   onOpenMyTickets: () => void;
   onOpenTransfer?: () => void;
   canteenName?: string;
+  hideHeader?: boolean;
 }
 
 const QUICK_METHODS: Array<{ id: QuickPaymentMethod; label: string }> = [
@@ -38,7 +39,8 @@ export const TicketCounterBox: React.FC<Props> = ({
   onOpenAuth,
   onOpenMyTickets,
   onOpenTransfer,
-  canteenName
+  canteenName,
+  hideHeader = false
 }) => {
   const [quantity, setQuantity] = useState<number>(1);
   const [selectedMethod, setSelectedMethod] = useState<QuickPaymentMethod>('wave');
@@ -73,14 +75,16 @@ export const TicketCounterBox: React.FC<Props> = ({
   return (
     <section className="space-y-5 select-none">
       {/* Apple Large Title Header */}
-      <div className="px-0.5">
-        <h1 className="ios-large-title">Accueil</h1>
-        {canteenName && (
-          <p className="text-[15px] text-[var(--ios-fg-secondary)] font-medium mt-1 truncate">
-            {canteenName}
-          </p>
-        )}
-      </div>
+      {!hideHeader && (
+        <div className="px-0.5">
+          <h1 className="ios-large-title">Accueil</h1>
+          {canteenName && (
+            <p className="text-[15px] text-[var(--ios-fg-secondary)] font-medium mt-1 truncate">
+              {canteenName}
+            </p>
+          )}
+        </div>
+      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
         {/* 1. CARTE TICKET SOLDE — BLANCHE, PERFORÉE, SANS ICÔNE TICKET EN HAUT À DROITE */}
