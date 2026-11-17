@@ -17,6 +17,7 @@ import {
   VoiceHistoryTurn
 } from '../services/voiceAssistant';
 import { triggerHaptic } from '../utils/haptics';
+import { connectAubeRealtime, AubeRealtimeSession } from '../services/aubeRealtime';
 
 type VoicePhase = 'idle' | 'listening' | 'thinking' | 'speaking';
 
@@ -128,6 +129,7 @@ export const AubeVoiceOrb: React.FC<Props> = ({
   const autoContinueRef = useRef<boolean>(autoContinue);
   const historyRef = useRef<VoiceHistoryTurn[]>(history);
   const contextRef = useRef<string>(contextSummary);
+  const realtimeSessionRef = useRef<AubeRealtimeSession | null>(null);
 
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
@@ -260,11 +262,22 @@ export const AubeVoiceOrb: React.FC<Props> = ({
     [releaseMicStream]
   );
 
+  const disconnectRealtime = useCallback(() => {
+    realtimeSessionRef.current?.disconnect();
+    realtimeSessionRef.current = null;
+    releaseMicStream();
+    amplitudeRef.current = 0;
+    setVoiceDetected(false);
+    setMicLevel(0);
+    setPhase('idle');
+  }, [releaseMicStream]);
+
   const stopEverything = useCallback(() => {
+    disconnectRealtime();
     stopMicCapture(true);
     stopPlayback();
     setPhase('idle');
-  }, [stopMicCapture, stopPlayback]);
+  }, [disconnectRealtime, stopMicCapture, stopPlayback]);
 
   useEffect(() => {
     if (!enabled) {
@@ -602,6 +615,13 @@ export const AubeVoiceOrb: React.FC<Props> = ({
 
   const sendVoiceTurn = useCallback(
     async (payload: { audioBlob?: Blob; prompt?: string }) => {
+      if (realtimeSessionRef.current && payload.prompt) {
+        realtimeSessionRef.current.sendText(payload.prompt);
+        setLastUserText(payload.prompt);
+        setPhase('thinking');
+        setErrorBanner(null);
+        return;
+      }
       if (!enabledRef.current) return;
       setPhase('thinking');
       setErrorBanner(null);
@@ -654,188 +674,71 @@ export const AubeVoiceOrb: React.FC<Props> = ({
   );
 
   const startListening = useCallback(async () => {
-    if (!enabledRef.current) return;
+    if (!enabledRef.current || realtimeSessionRef.current) return;
     ensureAudioUnlocked();
     stopPlayback();
-    stopMicCapture(false);
+    disconnectRealtime();
     setErrorBanner(null);
     setVoiceDetected(false);
     setMicLevel(0);
+    setPanelOpen(true);
 
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      setPanelOpen(true);
+    if (!navigator.mediaDevices?.getUserMedia) {
       setShowTextInput(true);
-      setPhase('idle');
       setErrorBanner("Microphone indisponible ici : écrivez à Aube ci-dessous.");
       return;
     }
 
+    setPhase('thinking');
     try {
-      let stream = mediaStreamRef.current;
-      const hasLiveTrack = Boolean(
-        stream && stream.getAudioTracks().some((t) => t.readyState === 'live')
-      );
-
-      if (!hasLiveTrack || !stream) {
-        stream = await navigator.mediaDevices.getUserMedia({
-          audio: {
-            echoCancellation: true,
-            noiseSuppression: true,
-            autoGainControl: true
+      const session = await connectAubeRealtime(contextRef.current, {
+        onPhase: (nextPhase) => {
+          if (!enabledRef.current) return;
+          setPhase(nextPhase);
+          setVoiceDetected(nextPhase === 'speaking');
+          amplitudeRef.current = nextPhase === 'speaking' ? 0.48 : nextPhase === 'listening' ? 0.12 : 0.22;
+        },
+        onUserTranscript: (text) => {
+          const clean = text.trim();
+          if (!clean) return;
+          setLastUserText(clean);
+          setHistory((prev) => [...prev, { role: 'user', text: clean }].slice(-10));
+        },
+        onAssistantTranscript: (text) => {
+          const clean = text.trim();
+          if (!clean) return;
+          setLastAubeText(clean);
+          setHistory((prev) => {
+            const next = [...prev];
+            if (next[next.length - 1]?.role === 'model') next[next.length - 1] = { role: 'model', text: clean };
+            else next.push({ role: 'model', text: clean });
+            return next.slice(-10);
+          });
+        },
+        onError: (message) => {
+          setErrorBanner(message);
+          if (message.toLowerCase().includes('connexion') || message.toLowerCase().includes('interrompue')) {
+            disconnectRealtime();
           }
-        });
-        mediaStreamRef.current = stream;
-      } else {
-        muteMicStream(false);
+        }
+      });
+      if (!enabledRef.current) {
+        session.disconnect();
+        return;
       }
-
-      const mimeType = pickSupportedRecorderMime();
-      const recorder = mimeType
-        ? new MediaRecorder(stream, { mimeType })
-        : new MediaRecorder(stream);
-      mediaRecorderRef.current = recorder;
-      chunksRef.current = [];
-      discardOnStopRef.current = false;
-
-      recorder.ondataavailable = (ev) => {
-        if (ev.data && ev.data.size > 0) {
-          chunksRef.current.push(ev.data);
-        }
-      };
-
-      recorder.onstop = () => {
-        const shouldDiscard = discardOnStopRef.current;
-        const recordedType = recorder.mimeType || mimeType || 'audio/mp4';
-        const parts = [...chunksRef.current];
-        chunksRef.current = [];
-        mediaRecorderRef.current = null;
-
-        if (shouldDiscard || !autoContinueRef.current) {
-          releaseMicStream();
-        } else {
-          // Keep permission alive across turns on iOS Safari while Aube thinks/speaks
-          muteMicStream(true);
-        }
-
-        if (shouldDiscard || parts.length === 0 || !enabledRef.current) {
-          return;
-        }
-        const blob = new Blob(parts, { type: recordedType });
-        if (blob.size < 450) {
-          setPhase('idle');
-          setErrorBanner("Audio trop court. Parlez un peu plus près du micro.");
-          return;
-        }
-        void sendVoiceTurn({ audioBlob: blob });
-      };
-
-      recorder.start();
+      realtimeSessionRef.current = session;
       setPhase('listening');
-      setPanelOpen(true);
-
-      // Adaptive VAD & real-time orb/meter animation
-      if (audioCtxRef.current && audioCtxRef.current.state !== 'closed') {
-        if (audioCtxRef.current.state === 'suspended') {
-          await audioCtxRef.current.resume().catch(() => {});
-        }
-        if (streamSourceRef.current) {
-          try {
-            streamSourceRef.current.disconnect();
-          } catch {}
-        }
-        const source = audioCtxRef.current.createMediaStreamSource(stream);
-        streamSourceRef.current = source;
-        const analyser = audioCtxRef.current.createAnalyser();
-        analyser.fftSize = 256;
-        source.connect(analyser);
-        analyserRef.current = analyser;
-
-        const timeData = new Uint8Array(analyser.fftSize);
-        const startedAt = performance.now();
-        let ambientSum = 0;
-        let ambientSamples = 0;
-        let noiseFloor = 0.006;
-        let speechFrames = 0;
-        let heardSpeech = false;
-        let lastSpeechAt = startedAt;
-        let lastUiMeterAt = 0;
-
-        const monitor = () => {
-          if (phaseRef.current !== 'listening' || !analyserRef.current) return;
-          analyserRef.current.getByteTimeDomainData(timeData);
-          let sumSq = 0;
-          for (let i = 0; i < timeData.length; i++) {
-            const v = (timeData[i] - 128) / 128;
-            sumSq += v * v;
-          }
-          const rms = Math.sqrt(sumSq / timeData.length);
-          const level = Math.min(1, rms * 6.5);
-          amplitudeRef.current = level;
-
-          const now = performance.now();
-          if (now - lastUiMeterAt > 80) {
-            lastUiMeterAt = now;
-            setMicLevel(level);
-          }
-
-          if (now - startedAt < 220) {
-            ambientSum += rms;
-            ambientSamples += 1;
-            noiseFloor = ambientSum / Math.max(1, ambientSamples);
-          } else {
-            const threshold = Math.max(0.012, Math.min(0.042, noiseFloor * 2.25));
-            if (rms > threshold) {
-              speechFrames += 1;
-              lastSpeechAt = now;
-              if (speechFrames >= 3 && !heardSpeech) {
-                heardSpeech = true;
-                setVoiceDetected(true);
-              }
-            } else {
-              speechFrames = 0;
-            }
-          }
-
-          // Fast silence send (750ms after speech), 9.5s max speech, or 6.5s timeout if completely silent
-          if (
-            (heardSpeech && now - lastSpeechAt > 750) ||
-            now - startedAt > 9500 ||
-            (!heardSpeech && now - startedAt > 6500)
-          ) {
-            if (!heardSpeech) {
-              stopMicCapture(true);
-              setPhase('idle');
-              setErrorBanner("Je n'ai pas entendu de voix. Touchez la bulle et parlez directement.");
-              return;
-            }
-            stopMicCapture(false);
-            return;
-          }
-
-          vadRafRef.current = requestAnimationFrame(monitor);
-        };
-        vadRafRef.current = requestAnimationFrame(monitor);
-      }
     } catch (err: any) {
-      stopMicCapture(true);
+      disconnectRealtime();
       setPhase('idle');
-      setPanelOpen(true);
       setShowTextInput(true);
       setErrorBanner(
         err?.name === 'NotAllowedError'
           ? "Autorisez le micro pour parler à Aube, ou écrivez-lui ci-dessous."
-          : formatFriendlyVoiceError(err?.message) ||
-              "Impossible d'accéder au micro. Écrivez votre question ci-dessous."
+          : formatFriendlyVoiceError(err?.message) || "Impossible de démarrer Aube en direct. Vérifiez votre connexion."
       );
     }
-  }, [
-    ensureAudioUnlocked,
-    muteMicStream,
-    releaseMicStream,
-    sendVoiceTurn,
-    stopMicCapture,
-    stopPlayback
-  ]);
+  }, [disconnectRealtime, ensureAudioUnlocked, stopPlayback]);
 
   useEffect(() => {
     startListeningRef.current = startListening;
@@ -846,12 +749,12 @@ export const AubeVoiceOrb: React.FC<Props> = ({
     ensureAudioUnlocked();
 
     if (phase === 'listening') {
-      stopMicCapture(false);
+      disconnectRealtime();
       return;
     }
 
     if (phase === 'speaking') {
-      stopPlayback();
+      disconnectRealtime();
       void startListening();
       return;
     }
@@ -1030,7 +933,7 @@ export const AubeVoiceOrb: React.FC<Props> = ({
                     type="button"
                     onClick={() => {
                       triggerHaptic('light');
-                      stopMicCapture(false);
+                      disconnectRealtime();
                     }}
                     className="px-2.5 py-1 rounded-[10px] bg-blue-600 text-white text-[11px] font-bold flex-shrink-0"
                   >
