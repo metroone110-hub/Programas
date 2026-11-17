@@ -21,7 +21,8 @@ function endpoint(path: string): string {
 
 export async function connectAubeRealtime(
   context: string,
-  callbacks: AubeRealtimeCallbacks
+  callbacks: AubeRealtimeCallbacks,
+  greet = true
 ): Promise<AubeRealtimeSession> {
   if (!navigator.mediaDevices?.getUserMedia || typeof RTCPeerConnection === 'undefined') {
     throw new Error('Ce navigateur ne prend pas en charge la conversation vocale en direct.');
@@ -142,10 +143,12 @@ export async function connectAubeRealtime(
       channel.addEventListener('open', () => { window.clearTimeout(timeout); resolve(); }, { once: true });
       channel.addEventListener('error', () => { window.clearTimeout(timeout); reject(new Error('Canal vocal indisponible.')); }, { once: true });
     });
-    channel.send(JSON.stringify({
-      type: 'response.create',
-      response: { instructions: "Salue chaleureusement l'étudiant en français et dis simplement : Bonjour, je suis Aube. Comment puis-je t'aider ?" }
-    }));
+    if (greet) {
+      channel.send(JSON.stringify({
+        type: 'response.create',
+        response: { instructions: "Salue chaleureusement l'étudiant en français et dis simplement : Bonjour, je suis Aube. Comment puis-je t'aider ?" }
+      }));
+    }
   } catch (error) {
     stream.getTracks().forEach((track) => track.stop());
     peer.close();
