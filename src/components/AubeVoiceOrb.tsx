@@ -787,7 +787,7 @@ export const AubeVoiceOrb: React.FC<Props> = ({
     setTextDraft('');
     stopMicCapture(true);
     stopPlayback();
-    if (!realtimeSessionRef.current) await startListening();
+    if (!realtimeSessionRef.current) await startListening(false);
     if (realtimeSessionRef.current) await sendVoiceTurn({ prompt: trimmed });
   };
 
