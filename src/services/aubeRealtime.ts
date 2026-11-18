@@ -15,7 +15,7 @@ export interface AubeRealtimeSession {
 const PRIMARY_WORKER_URL = 'https://programas-upgc.metroone110.workers.dev';
 
 function endpoint(path: string): string {
-  if (typeof window !== 'undefined' && window.location.origin === PRIMARY_WORKER_URL) return path;
+  if (typeof window !== 'undefined' && window.location.hostname.endsWith('.workers.dev')) return path;
   return `${PRIMARY_WORKER_URL}${path}`;
 }
 
