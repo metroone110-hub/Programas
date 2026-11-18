@@ -20,6 +20,9 @@ import {
   getServiceAccountTokenOptional,
   verifyAdminAuth,
   lookupFirebaseUser,
+  verifySyncToken,
+  shortPassTag,
+  resolveStudentDocByMatriculeAdmin,
 } from './worker/ticketTransfer.ts';
 import { handleBackendApiRequest, recordPendingJekoOrderAdmin, processJekoWebhookServer } from './worker/backendApi.ts';
 import {
@@ -365,25 +368,60 @@ export default {
       }
     }
 
-    // 1a. Secure OpenAI Realtime session token for Aube (the standard API key never leaves the Worker)
+    // 1a. Secure OpenAI Realtime session token for Aube.
+    // Accept either a verified Firebase session OR the app's HMAC-protected matricule session.
     if (url.pathname === '/api/aube/realtime-token' && request.method === 'POST') {
       const tooMany = await rateLimit(env, request, 'login');
       if (tooMany) return tooMany;
       try {
+        const body = await request.json().catch(() => ({}));
         const authHeader = (request.headers.get('Authorization') || '').trim();
-        if (!authHeader.startsWith('Bearer ')) {
-          return new Response(JSON.stringify({ error: 'Connectez-vous à PROGRAMAS pour utiliser Aube.' }), {
-            status: 401,
-            headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' }
-          });
+        let firebaseUser: any = null;
+        if (authHeader.startsWith('Bearer ')) {
+          firebaseUser = await lookupFirebaseUser(authHeader.slice(7).trim());
+          if (!firebaseUser?.emailVerified) firebaseUser = null;
         }
-        const firebaseUser = await lookupFirebaseUser(authHeader.slice(7).trim());
-        if (!firebaseUser || !firebaseUser.emailVerified) {
-          return new Response(JSON.stringify({ error: 'Votre session étudiant est invalide ou non vérifiée. Reconnectez-vous.' }), {
-            status: 401,
-            headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' }
-          });
+
+        let studentMatricule = '';
+        let safetyIdentity = '';
+        if (firebaseUser?.uid) {
+          safetyIdentity = firebaseUser.uid;
+          const oauthToken = await getServiceAccountTokenOptional(env);
+          const byUid = await resolveStudentDocByMatriculeAdmin(
+            env,
+            oauthToken,
+            String(body?.matricule || '')
+          ).catch(() => null);
+          studentMatricule = String(byUid?.studentDoc?.data?.matricule || body?.matricule || '').trim().toUpperCase();
+        } else {
+          const syncToken = String(body?.syncToken || '').trim();
+          const verified = syncToken ? await verifySyncToken(env, syncToken) : null;
+          if (!verified) {
+            return new Response(JSON.stringify({ error: 'Connectez-vous à PROGRAMAS pour utiliser Aube.' }), {
+              status: 401,
+              headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' }
+            });
+          }
+          const oauthToken = await getServiceAccountTokenOptional(env);
+          const resolved = await resolveStudentDocByMatriculeAdmin(env, oauthToken, verified.matricule);
+          const studentDoc = resolved?.studentDoc;
+          if (!studentDoc || studentDoc.data?.isBlocked) {
+            return new Response(JSON.stringify({ error: 'Compte étudiant introuvable ou bloqué.' }), {
+              status: 401,
+              headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' }
+            });
+          }
+          const currentTag = await shortPassTag(String(studentDoc.data.passwordHash || '').trim());
+          if (!currentTag || currentTag !== verified.passTag) {
+            return new Response(JSON.stringify({ error: 'Votre session a expiré. Reconnectez-vous à PROGRAMAS.' }), {
+              status: 401,
+              headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' }
+            });
+          }
+          studentMatricule = String(studentDoc.data.matricule || verified.matricule).trim().toUpperCase();
+          safetyIdentity = `matricule:${studentMatricule}`;
         }
+
         const openAiKey = String(env?.OPENAI_API_KEY || '').trim();
         if (!openAiKey) {
           return new Response(JSON.stringify({ error: 'La voix temps réel Aube n’est pas encore configurée sur le serveur.' }), {
@@ -391,7 +429,6 @@ export default {
             headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' }
           });
         }
-        const body = await request.json().catch(() => ({}));
         const context = String(body?.context || '').slice(0, 4000);
         const instructions = `Tu es Aube, l’assistante conversationnelle de PROGRAMAS, l’application des étudiants du CROU de Korhogo et de l’UPGC en Côte d’Ivoire.
 Tu parles en français naturel, avec une voix chaleureuse, douce, féminine dans le style, sans exagération. Tu es spontanée, claire, concise et bienveillante.
@@ -399,7 +436,7 @@ Tu échanges oralement : réponds comme dans une vraie conversation, sans markdo
 Tu aides à comprendre PROGRAMAS, la vie étudiante, les services du CROU et les informations du campus. Ne prétends jamais avoir effectué une action dans l’application. Si une information n’est pas dans le contexte, dis-le franchement et invite à vérifier dans l’application.
 Contexte actuel de l’application :
 ${context || 'Aucune donnée contextuelle supplémentaire.'}`;
-        const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(firebaseUser.uid));
+        const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(safetyIdentity));
         const safetyId = Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('');
         const tokenRes = await fetch('https://api.openai.com/v1/realtime/client_secrets', {
           method: 'POST',
@@ -424,26 +461,32 @@ ${context || 'Aucune donnée contextuelle supplémentaire.'}`;
           })
         });
         const tokenData = await tokenRes.json().catch(() => ({}));
-        if (!tokenRes.ok || !tokenData?.value) {
-          console.error('Aube Realtime token error:', tokenData?.error?.type || tokenRes.status);
-          return new Response(JSON.stringify({ error: 'OpenAI Realtime ne peut pas démarrer la session pour le moment.' }), {
+        if (!tokenRes.ok) {
+          console.error('OpenAI Realtime client secret error:', tokenRes.status, tokenData);
+          return new Response(JSON.stringify({ error: 'OpenAI ne peut pas préparer la session vocale pour le moment.' }), {
             status: 502,
             headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' }
           });
         }
-        return new Response(JSON.stringify({ value: tokenData.value, expires_at: tokenData.expires_at }), {
+        const value = tokenData?.value || tokenData?.client_secret?.value;
+        if (!value) {
+          return new Response(JSON.stringify({ error: 'Réponse de session vocale invalide.' }), {
+            status: 502,
+            headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' }
+          });
+        }
+        return new Response(JSON.stringify({ value }), {
           status: 200,
           headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' }
         });
-      } catch (err) {
-        console.error('Aube Realtime token route error:', err?.message || 'unknown');
-        return new Response(JSON.stringify({ error: 'Impossible de préparer la session Aube. Réessayez dans un instant.' }), {
+      } catch (err: any) {
+        console.error('Aube realtime token error:', err);
+        return new Response(JSON.stringify({ error: 'Impossible de préparer Aube. Réessayez dans un instant.' }), {
           status: 500,
           headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' }
         });
       }
     }
-
     // 1b. Aube Voice Assistant Endpoints (/api/voice/converse & /api/voice/tts)
     const runWorkerAubeTts = async (textToSpeak, apiKey) => {
       const ttsModels = ['gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts'];
