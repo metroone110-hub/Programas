@@ -20,6 +20,7 @@ import {
   getServiceAccountTokenOptional,
   verifyAdminAuth,
   lookupFirebaseUser,
+  resolveStudentDocByMatriculeAdmin,
   verifySyncToken,
   shortPassTag,
 } from './worker/ticketTransfer.ts';
