@@ -63,5 +63,17 @@
     "crons": [
       "30 10 * * 1-6"
     ]
+  },
+  "previews": {
+    "ratelimits": [
+      {
+        "name": "API_LIMITER",
+        "namespace_id": "1002",
+        "simple": {
+          "limit": 100,
+          "period": 60
+        }
+      }
+    ]
   }
 }
