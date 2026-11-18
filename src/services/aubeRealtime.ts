@@ -1,4 +1,5 @@
 import { auth } from './firebase';
+import { getLocalUserProfile, getSavedSyncToken } from './studentAuth';
 
 export interface AubeRealtimeCallbacks {
   onPhase: (phase: 'listening' | 'thinking' | 'speaking') => void;
@@ -28,14 +29,23 @@ export async function connectAubeRealtime(
     throw new Error('Ce navigateur ne prend pas en charge la conversation vocale en direct.');
   }
 
-  const idToken = await auth.currentUser?.getIdToken().catch(() => undefined);
+  const profile = getLocalUserProfile();
+  const matricule = String(profile?.matricule || '').trim().toUpperCase();
+  const syncToken = matricule ? getSavedSyncToken(matricule) : null;
+  const idToken = auth.currentUser?.emailVerified
+    ? await auth.currentUser.getIdToken().catch(() => undefined)
+    : undefined;
   const tokenResponse = await fetch(endpoint('/api/aube/realtime-token'), {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       ...(idToken ? { Authorization: `Bearer ${idToken}` } : {})
     },
-    body: JSON.stringify({ context: String(context || '').slice(0, 4000) }),
+    body: JSON.stringify({
+      context: String(context || '').slice(0, 4000),
+      ...(matricule ? { matricule } : {}),
+      ...(!idToken && syncToken ? { syncToken } : {})
+    }),
     cache: 'no-store'
   });
   const tokenData = await tokenResponse.json().catch(() => ({}));
