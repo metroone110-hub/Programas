@@ -469,7 +469,7 @@ ${context || 'Aucune donnée contextuelle supplémentaire.'}`;
           status: 200,
           headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' }
         });
-      } catch (err: any) {
+      } catch (err) {
         console.error('Aube realtime token error:', err);
         return new Response(JSON.stringify({ error: 'Impossible de préparer Aube. Réessayez dans un instant.' }), {
           status: 500,
