@@ -19,6 +19,7 @@ import {
   handleTicketTransferRequest,
   getServiceAccountTokenOptional,
   verifyAdminAuth,
+  lookupFirebaseUser,
 } from './worker/ticketTransfer.ts';
 import { handleBackendApiRequest, recordPendingJekoOrderAdmin, processJekoWebhookServer } from './worker/backendApi.ts';
 import {
@@ -360,6 +361,85 @@ export default {
         return new Response(JSON.stringify({ error: err.message }), {
           status: 500,
           headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }
+        });
+      }
+    }
+
+    // 1a. Secure OpenAI Realtime session token for Aube (the standard API key never leaves the Worker)
+    if (url.pathname === '/api/aube/realtime-token' && request.method === 'POST') {
+      const tooMany = await rateLimit(env, request, 'login');
+      if (tooMany) return tooMany;
+      try {
+        const authHeader = (request.headers.get('Authorization') || '').trim();
+        if (!authHeader.startsWith('Bearer ')) {
+          return new Response(JSON.stringify({ error: 'Connectez-vous à PROGRAMAS pour utiliser Aube.' }), {
+            status: 401,
+            headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' }
+          });
+        }
+        const firebaseUser = await lookupFirebaseUser(authHeader.slice(7).trim());
+        if (!firebaseUser || !firebaseUser.emailVerified) {
+          return new Response(JSON.stringify({ error: 'Votre session étudiant est invalide ou non vérifiée. Reconnectez-vous.' }), {
+            status: 401,
+            headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' }
+          });
+        }
+        const openAiKey = String(env?.OPENAI_API_KEY || '').trim();
+        if (!openAiKey) {
+          return new Response(JSON.stringify({ error: 'La voix temps réel Aube n’est pas encore configurée sur le serveur.' }), {
+            status: 503,
+            headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' }
+          });
+        }
+        const body = await request.json().catch(() => ({}));
+        const context = String(body?.context || '').slice(0, 4000);
+        const instructions = `Tu es Aube, l’assistante conversationnelle de PROGRAMAS, l’application des étudiants du CROU de Korhogo et de l’UPGC en Côte d’Ivoire.
+Tu parles en français naturel, avec une voix chaleureuse, douce, féminine dans le style, sans exagération. Tu es spontanée, claire, concise et bienveillante.
+Tu échanges oralement : réponds comme dans une vraie conversation, sans markdown, sans listes sauf si elles sont utiles à l’oral. Laisse l’étudiant finir, écoute les interruptions et ne monopolise pas la parole.
+Tu aides à comprendre PROGRAMAS, la vie étudiante, les services du CROU et les informations du campus. Ne prétends jamais avoir effectué une action dans l’application. Si une information n’est pas dans le contexte, dis-le franchement et invite à vérifier dans l’application.
+Contexte actuel de l’application :
+${context || 'Aucune donnée contextuelle supplémentaire.'}`;
+        const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(firebaseUser.uid));
+        const safetyId = Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('');
+        const tokenRes = await fetch('https://api.openai.com/v1/realtime/client_secrets', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${openAiKey}`,
+            'Content-Type': 'application/json',
+            'OpenAI-Safety-Identifier': safetyId
+          },
+          body: JSON.stringify({
+            session: {
+              type: 'realtime',
+              model: 'gpt-realtime-2.1',
+              instructions,
+              audio: {
+                input: {
+                  transcription: { model: 'gpt-4o-mini-transcribe', language: 'fr' },
+                  turn_detection: { type: 'server_vad', create_response: true, interrupt_response: true }
+                },
+                output: { voice: 'coral' }
+              }
+            }
+          })
+        });
+        const tokenData = await tokenRes.json().catch(() => ({}));
+        if (!tokenRes.ok || !tokenData?.value) {
+          console.error('Aube Realtime token error:', tokenData?.error?.type || tokenRes.status);
+          return new Response(JSON.stringify({ error: 'OpenAI Realtime ne peut pas démarrer la session pour le moment.' }), {
+            status: 502,
+            headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' }
+          });
+        }
+        return new Response(JSON.stringify({ value: tokenData.value, expires_at: tokenData.expires_at }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' }
+        });
+      } catch (err) {
+        console.error('Aube Realtime token route error:', err?.message || 'unknown');
+        return new Response(JSON.stringify({ error: 'Impossible de préparer la session Aube. Réessayez dans un instant.' }), {
+          status: 500,
+          headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' }
         });
       }
     }

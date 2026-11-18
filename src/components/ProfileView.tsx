@@ -321,7 +321,7 @@ export const ProfileView: React.FC<Props> = ({
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <h3 className="text-[16px] font-extrabold text-[var(--ios-fg)] truncate">
-                  Aube · Voix Gemini
+                  Aube · Voix OpenAI Realtime
                 </h3>
                 {voiceOrbEnabled && (
                   <span className="w-2 h-2 rounded-full bg-blue-500 animate-pulse flex-shrink-0" />
