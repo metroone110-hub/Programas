@@ -732,10 +732,14 @@ export const AubeVoiceOrb: React.FC<Props> = ({
       disconnectRealtime();
       setPhase('idle');
       setShowTextInput(true);
+      const rawMessage = String(err?.message || '');
+      const isRealtimeBilling = /429|no credits|billing|quota|insufficient_quota/i.test(rawMessage);
       setErrorBanner(
         err?.name === 'NotAllowedError'
           ? "Autorisez le micro pour parler à Aube, ou écrivez-lui ci-dessous."
-          : formatFriendlyVoiceError(err?.message) || "Impossible de démarrer Aube en direct. Vérifiez votre connexion."
+          : isRealtimeBilling
+            ? "Le mode vocal direct OpenAI est indisponible sans crédits. Vous pouvez toujours écrire à Aube : le mode Gemini gratuit prend le relais."
+            : `${formatFriendlyVoiceError(rawMessage) || "Impossible de démarrer Aube en direct."} Vous pouvez aussi écrire à Aube.`
       );
     }
   }, [disconnectRealtime, ensureAudioUnlocked, stopPlayback]);
@@ -775,7 +779,9 @@ export const AubeVoiceOrb: React.FC<Props> = ({
     stopPlayback();
     setPanelOpen(true);
     if (!realtimeSessionRef.current) await startListening(false);
-    if (realtimeSessionRef.current) await sendVoiceTurn({ prompt: q });
+    // If OpenAI Realtime is unavailable (for example, no paid credits),
+    // continue with the existing Gemini text conversation instead of failing silently.
+    await sendVoiceTurn({ prompt: q });
   };
 
   const handleSendTextMessage = async (e: React.FormEvent) => {
@@ -788,7 +794,8 @@ export const AubeVoiceOrb: React.FC<Props> = ({
     stopMicCapture(true);
     stopPlayback();
     if (!realtimeSessionRef.current) await startListening(false);
-    if (realtimeSessionRef.current) await sendVoiceTurn({ prompt: trimmed });
+    // Keep typed chat usable through the existing Gemini endpoint when Realtime is unavailable.
+    await sendVoiceTurn({ prompt: trimmed });
   };
 
   const handleReplayLastVoice = async () => {
