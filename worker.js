@@ -375,7 +375,7 @@ export default {
       try {
         const body = await request.json().catch(() => ({}));
         const authHeader = (request.headers.get('Authorization') || '').trim();
-        let firebaseUser: any = null;
+        let firebaseUser = null;
         if (authHeader.startsWith('Bearer ')) {
           firebaseUser = await lookupFirebaseUser(authHeader.slice(7).trim());
           if (!firebaseUser?.emailVerified) firebaseUser = null;
