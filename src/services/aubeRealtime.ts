@@ -150,7 +150,7 @@ export async function connectAubeRealtime(
     const sdp = peer.localDescription?.sdp;
     if (!sdp) throw new Error('Impossible de préparer la connexion audio.');
 
-    const sdpResponse = await fetch('https://api.openai.com/v1/realtime/calls?model=gpt-realtime-2.1', {
+    const sdpResponse = await fetch('https://api.openai.com/v1/realtime/calls', {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${tokenData.value}`,
@@ -160,7 +160,13 @@ export async function connectAubeRealtime(
     });
     const answer = await sdpResponse.text();
     if (!sdpResponse.ok) {
-      throw new Error('OpenAI Realtime a refusé la connexion. Vérifiez la configuration de la clé serveur.');
+      let detail = answer.trim();
+      try {
+        const parsed = JSON.parse(answer);
+        detail = parsed?.error?.message || parsed?.message || detail;
+      } catch {}
+      const safeDetail = detail.replace(/\s+/g, ' ').slice(0, 220);
+      throw new Error(`OpenAI Realtime (${sdpResponse.status}) : ${safeDetail || 'connexion refusée'}`);
     }
     await peer.setRemoteDescription({ type: 'answer', sdp: answer });
     await new Promise<void>((resolve, reject) => {
