@@ -370,6 +370,7 @@ export default {
     // 1a. Secure OpenAI Realtime session token for Aube.
     // Accept either a verified Firebase session OR the app's HMAC-protected matricule session.
     if (url.pathname === '/api/aube/realtime-token' && request.method === 'POST') {
+      let aubeStage = 'contrôle de la session';
       const tooMany = await rateLimit(env, request, 'login');
       if (tooMany) return tooMany;
       try {
@@ -393,6 +394,7 @@ export default {
               headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' }
             });
           }
+          aubeStage = 'vérification du dossier étudiant';
           const oauthToken = await getServiceAccountTokenOptional(env);
           const resolved = await resolveStudentDocByMatriculeAdmin(env, oauthToken, verified.matricule);
           const studentDoc = resolved?.studentDoc;
@@ -412,6 +414,7 @@ export default {
           safetyIdentity = `matricule:${String(studentDoc.data.matricule || verified.matricule).trim().toUpperCase()}`;
         }
 
+        aubeStage = 'vérification de la configuration OpenAI';
         const openAiKey = String(env?.OPENAI_API_KEY || '').trim();
         if (!openAiKey) {
           return new Response(JSON.stringify({ error: 'La voix temps réel Aube n’est pas encore configurée sur le serveur.' }), {
@@ -428,7 +431,8 @@ Contexte actuel de l’application :
 ${context || 'Aucune donnée contextuelle supplémentaire.'}`;
         const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(safetyIdentity));
         const safetyId = Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('');
-        const tokenRes = await fetch('https://api.openai.com/v1/realtime/client_secrets', {
+        aubeStage = 'création du jeton vocal OpenAI';
+        const tokenRes = await fetch('https://api.openai.com/v1/realtime/client_secrets',
           method: 'POST',
           headers: {
             Authorization: `Bearer ${openAiKey}`,
@@ -470,8 +474,8 @@ ${context || 'Aucune donnée contextuelle supplémentaire.'}`;
           headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' }
         });
       } catch (err) {
-        console.error('Aube realtime token error:', err);
-        return new Response(JSON.stringify({ error: 'Impossible de préparer Aube. Réessayez dans un instant.' }), {
+        console.error('Aube realtime token error at stage:', aubeStage, err);
+        return new Response(JSON.stringify({ error: `Aube : échec pendant ${aubeStage}. Réessayez dans un instant.` }), {
           status: 500,
           headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' }
         });
