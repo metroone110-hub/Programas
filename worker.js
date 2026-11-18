@@ -432,7 +432,7 @@ ${context || 'Aucune donnée contextuelle supplémentaire.'}`;
         const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(safetyIdentity));
         const safetyId = Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('');
         aubeStage = 'création du jeton vocal OpenAI';
-        const tokenRes = await fetch('https://api.openai.com/v1/realtime/client_secrets',
+        const tokenRes = await fetch('https://api.openai.com/v1/realtime/client_secrets', {
           method: 'POST',
           headers: {
             Authorization: `Bearer ${openAiKey}`,
