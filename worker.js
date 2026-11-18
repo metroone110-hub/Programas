@@ -22,7 +22,6 @@ import {
   lookupFirebaseUser,
   verifySyncToken,
   shortPassTag,
-  resolveStudentDocByMatriculeAdmin,
 } from './worker/ticketTransfer.ts';
 import { handleBackendApiRequest, recordPendingJekoOrderAdmin, processJekoWebhookServer } from './worker/backendApi.ts';
 import {
