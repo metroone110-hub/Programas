@@ -702,7 +702,7 @@ export const AubeVoiceOrb: React.FC<Props> = ({
           const clean = text.trim();
           if (!clean) return;
           setLastUserText(clean);
-          setHistory((prev) => [...prev, { role: 'user', text: clean }].slice(-10));
+          setHistory((prev) => [...prev, { role: 'user' as const, text: clean }].slice(-10));
         },
         onAssistantTranscript: (text) => {
           const clean = text.trim();
