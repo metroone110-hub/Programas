@@ -382,17 +382,9 @@ export default {
           if (!firebaseUser?.emailVerified) firebaseUser = null;
         }
 
-        let studentMatricule = '';
         let safetyIdentity = '';
         if (firebaseUser?.uid) {
           safetyIdentity = firebaseUser.uid;
-          const oauthToken = await getServiceAccountTokenOptional(env);
-          const byUid = await resolveStudentDocByMatriculeAdmin(
-            env,
-            oauthToken,
-            String(body?.matricule || '')
-          ).catch(() => null);
-          studentMatricule = String(byUid?.studentDoc?.data?.matricule || body?.matricule || '').trim().toUpperCase();
         } else {
           const syncToken = String(body?.syncToken || '').trim();
           const verified = syncToken ? await verifySyncToken(env, syncToken) : null;
@@ -418,8 +410,7 @@ export default {
               headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' }
             });
           }
-          studentMatricule = String(studentDoc.data.matricule || verified.matricule).trim().toUpperCase();
-          safetyIdentity = `matricule:${studentMatricule}`;
+          safetyIdentity = `matricule:${String(studentDoc.data.matricule || verified.matricule).trim().toUpperCase()}`;
         }
 
         const openAiKey = String(env?.OPENAI_API_KEY || '').trim();
