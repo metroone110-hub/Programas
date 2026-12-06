@@ -5476,6 +5476,7 @@ export async function sendStudentTurnstileP2pTap(params: {
   sessionCode: string;
   lat?: number;
   lng?: number;
+  accuracy?: number;
   currentProfile: UserProfile;
 }): Promise<{
   success: boolean;
@@ -5502,7 +5503,7 @@ export async function sendStudentTurnstileP2pTap(params: {
       body: JSON.stringify({
         sessionCode: params.sessionCode,
         ...(typeof params.lat === 'number' && typeof params.lng === 'number'
-          ? { lat: params.lat, lng: params.lng }
+          ? { lat: params.lat, lng: params.lng, ...(typeof params.accuracy === 'number' ? { accuracy: params.accuracy } : {}) }
           : {}),
         ...(syncTok ? { syncToken: syncTok } : {}),
       }),

@@ -1353,10 +1353,21 @@ export const TurnstileWaveScanner: React.FC<Props> = ({
     if (typeof navigator === 'undefined' || !navigator.geolocation) return;
     navigator.geolocation.getCurrentPosition(
       (pos) => {
-        adminCoordsRef.current = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+        const nextCoords = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+        adminCoordsRef.current = nextCoords;
+        void registerTurnstileP2pSession({
+          sessionCode: p2pSessionCode,
+          canteenId: 'resto-upgc-1',
+          canteenName: 'Resto U UPGC Korhogo',
+          targetCount: waveTargetCountRef.current,
+          strictGeo: waveStrictGeoRef.current,
+          adminLat: nextCoords.lat,
+          adminLng: nextCoords.lng,
+          active: true,
+        });
       },
       () => {},
-      { enableHighAccuracy: true, timeout: 3000, maximumAge: 60000 }
+      { enableHighAccuracy: true, timeout: 5000, maximumAge: 30000 }
     );
   }, [isWaveModalOpen, waveTab]);
 

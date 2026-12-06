@@ -5420,39 +5420,59 @@ async function handleTurnstileP2pSendPost(request: Request, env: any): Promise<R
       );
     }
 
-    // Anti-intrus : contrôle périmètre GPS (contrôleur <= 95m ou Resto U <= 110m)
+    // Anti-intrus : contrôle périmètre GPS strict (priorité position réelle du contrôleur <= 60 m)
     const lat = typeof body?.lat === 'number' && Number.isFinite(body.lat) ? body.lat : null;
     const lng = typeof body?.lng === 'number' && Number.isFinite(body.lng) ? body.lng : null;
+    const accuracy = typeof body?.accuracy === 'number' && Number.isFinite(body.accuracy) ? body.accuracy : null;
     let gpsVerified = false;
     let distanceMeters: number | undefined;
 
     if (lat !== null && lng !== null) {
-      const distances: number[] = [];
-      if (typeof session.adminLat === 'number' && typeof session.adminLng === 'number') {
-        distances.push(haversineDistanceMeters(lat, lng, session.adminLat, session.adminLng));
+      if (session.strictGeo && accuracy !== null && accuracy > 150) {
+        return jsonResponse(
+          {
+            success: false,
+            error: `Signal GPS trop imprécis (±${Math.round(accuracy)} m). Activez la localisation précise.`,
+          },
+          403
+        );
       }
-      const canteenGeo = CANTEENS_GEO[session.canteenId] || CANTEENS_GEO['resto-upgc-1'];
-      if (canteenGeo) {
-        distances.push(haversineDistanceMeters(lat, lng, canteenGeo.lat, canteenGeo.lng));
-      }
-      if (distances.length > 0) {
-        distanceMeters = Math.round(Math.min(...distances));
-        if (distanceMeters > 110) {
+      const hasAdminCoords = typeof session.adminLat === 'number' && typeof session.adminLng === 'number';
+      if (hasAdminCoords) {
+        distanceMeters = Math.round(haversineDistanceMeters(lat, lng, session.adminLat, session.adminLng));
+        const maxAllowed = session.strictGeo ? 65 : 110;
+        if (distanceMeters > maxAllowed) {
           return jsonResponse(
             {
               success: false,
-              error: `Hors zone réfectoire (${distanceMeters} m). Approchez-vous du tourniquet.`,
+              error: `Trop loin du contrôleur (${distanceMeters} m). Approchez-vous du tourniquet.`,
             },
             403
           );
         }
         gpsVerified = true;
+      } else {
+        const canteenGeo = CANTEENS_GEO[session.canteenId] || CANTEENS_GEO['resto-upgc-1'];
+        if (canteenGeo) {
+          distanceMeters = Math.round(haversineDistanceMeters(lat, lng, canteenGeo.lat, canteenGeo.lng));
+          const maxAllowed = session.strictGeo ? 85 : 120;
+          if (distanceMeters > maxAllowed) {
+            return jsonResponse(
+              {
+                success: false,
+                error: `Hors zone réfectoire (${distanceMeters} m). Approchez-vous du tourniquet.`,
+              },
+              403
+            );
+          }
+          gpsVerified = true;
+        }
       }
     } else if (session.strictGeo) {
       return jsonResponse(
         {
           success: false,
-          error: 'Position GPS requise pour éviter les validations à distance.',
+          error: 'Position GPS requise. Autorisez la localisation sur votre téléphone.',
         },
         403
       );

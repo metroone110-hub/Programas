@@ -26,7 +26,9 @@ interface Props {
   compact?: boolean;
 }
 
-function getFastPosition(): Promise<{ lat: number; lng: number } | null> {
+let cachedGeoCoords: { lat: number; lng: number; accuracy: number; at: number } | null = null;
+
+function readGeolocationOnce(highAccuracy: boolean, timeoutMs: number): Promise<{ lat: number; lng: number; accuracy: number } | null> {
   return new Promise((resolve) => {
     if (typeof navigator === 'undefined' || !navigator.geolocation) {
       resolve(null);
@@ -38,13 +40,19 @@ function getFastPosition(): Promise<{ lat: number; lng: number } | null> {
         settled = true;
         resolve(null);
       }
-    }, 2800);
+    }, timeoutMs + 200);
     navigator.geolocation.getCurrentPosition(
       (pos) => {
         if (settled) return;
         settled = true;
         window.clearTimeout(timer);
-        resolve({ lat: pos.coords.latitude, lng: pos.coords.longitude });
+        const coords = {
+          lat: pos.coords.latitude,
+          lng: pos.coords.longitude,
+          accuracy: Math.round(pos.coords.accuracy || 0),
+        };
+        cachedGeoCoords = { ...coords, at: Date.now() };
+        resolve(coords);
       },
       () => {
         if (settled) return;
@@ -52,9 +60,18 @@ function getFastPosition(): Promise<{ lat: number; lng: number } | null> {
         window.clearTimeout(timer);
         resolve(null);
       },
-      { enableHighAccuracy: true, timeout: 2600, maximumAge: 20000 }
+      { enableHighAccuracy: highAccuracy, timeout: timeoutMs, maximumAge: 15000 }
     );
   });
+}
+
+async function getFastPosition(): Promise<{ lat: number; lng: number; accuracy: number } | null> {
+  if (cachedGeoCoords && Date.now() - cachedGeoCoords.at < 15000) {
+    return { lat: cachedGeoCoords.lat, lng: cachedGeoCoords.lng, accuracy: cachedGeoCoords.accuracy };
+  }
+  const precise = await readGeolocationOnce(true, 4500);
+  if (precise) return precise;
+  return await readGeolocationOnce(false, 2500);
 }
 
 export const StudentNfcBadgeCard: React.FC<Props> = React.memo(
@@ -90,6 +107,7 @@ export const StudentNfcBadgeCard: React.FC<Props> = React.memo(
 
     useEffect(() => {
       if (!expanded || needsRealMatricule) return;
+      void getFastPosition();
       void loadActiveTurnstiles();
       const iv = window.setInterval(() => {
         void loadActiveTurnstiles();
@@ -127,7 +145,7 @@ export const StudentNfcBadgeCard: React.FC<Props> = React.memo(
         const coords = await getFastPosition();
         const res = await sendStudentTurnstileP2pTap({
           sessionCode: targetCode,
-          ...(coords ? { lat: coords.lat, lng: coords.lng } : {}),
+          ...(coords ? { lat: coords.lat, lng: coords.lng, accuracy: coords.accuracy } : {}),
           currentProfile: user,
         });
         if (res.success) {
