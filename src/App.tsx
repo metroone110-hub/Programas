@@ -1846,8 +1846,8 @@ export const App: React.FC = () => {
                     <div className="ios-card overflow-hidden">
                       <div className="relative h-44 sm:h-52 w-full bg-[var(--ios-grouped)] overflow-hidden">
                         <ImageWithLoader
-                          src="https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcQyAVgRpsTegr6VslAkLV9msfRo9QTM1KR9gvcbE9ZK4Q&s=10"
-                          alt="Restaurant Universitaire du CROU Korhogo (UPGC)"
+                          src="https://lh3.googleusercontent.com/gps-cs-s/ANWiy9REdr6Ay4t_b82cXx6mq_wKi4hb0EYo1zlg6EJpXIDL2-qqFN5Chpwjl2QFew0kjGMvDz3MAXPbV6pQG676w5dTNWMUSMwWfXR9ncHHnGMDwoTcHgmRkcMlFgX2TmhPSMmCanhF=w186-h133-n-k-no-nu"
+                          alt="Université Peleforo Gon Coulibaly (UPGC Korhogo)"
                           className="w-full h-full"
                           imgClassName="object-cover"
                         />

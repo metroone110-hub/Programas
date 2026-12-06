@@ -239,6 +239,196 @@ class _LoginScreenState extends State<LoginScreen> {
     }
   }
 
+  void _handleGoogleLogin({required bool isAdmin}) {
+    HapticFeedback.lightImpact();
+    final c = context.pColors;
+    final googleEmailCtrl = TextEditingController(
+      text: _identifierController.text.contains('@') ? _identifierController.text.trim() : '',
+    );
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => Padding(
+        padding: EdgeInsets.only(bottom: MediaQuery.of(ctx).viewInsets.bottom),
+        child: Container(
+          decoration: BoxDecoration(
+            color: c.surface,
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+            border: Border.all(color: c.border),
+          ),
+          padding: const EdgeInsets.fromLTRB(20, 16, 20, 26),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Center(
+                child: Container(
+                  width: 38,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: c.fgSecondary.withValues(alpha: 0.3),
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 16),
+              Row(
+                children: [
+                  Container(
+                    width: 44,
+                    height: 44,
+                    decoration: BoxDecoration(
+                      color: c.bg,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: c.border),
+                    ),
+                    alignment: Alignment.center,
+                    child: const GoogleBadgeIcon(size: 22),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          isAdmin ? 'Connexion Admin Google' : 'Connexion Google',
+                          style: TextStyle(
+                            fontSize: 17,
+                            fontWeight: FontWeight.w800,
+                            color: c.fg,
+                          ),
+                        ),
+                        Text(
+                          'Accès instantané par votre compte Google / Gmail',
+                          style: TextStyle(fontSize: 12.5, color: c.fgSecondary),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 18),
+              Text(
+                'Entrez votre adresse Gmail pour recevoir votre code à 6 chiffres ou vous connecter :',
+                style: TextStyle(fontSize: 13, color: c.fgSecondary, height: 1.35),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: googleEmailCtrl,
+                keyboardType: TextInputType.emailAddress,
+                autofocus: true,
+                decoration: InputDecoration(
+                  hintText: 'mon.compte@gmail.com',
+                  labelText: 'Adresse Gmail',
+                  prefixIcon: const Icon(Icons.mail_outline_rounded, size: 20),
+                  filled: true,
+                  fillColor: c.bg,
+                ),
+              ),
+              const SizedBox(height: 16),
+              SizedBox(
+                height: 52,
+                child: ElevatedButton.icon(
+                  onPressed: () {
+                    final email = googleEmailCtrl.text.trim();
+                    if (email.isEmpty || !email.contains('@')) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('Veuillez entrer une adresse Gmail valide.')),
+                      );
+                      return;
+                    }
+                    Navigator.of(ctx).pop();
+                    setState(() {
+                      _portalMode = 0;
+                      _useOtpMode = true;
+                      _otpEmailController.text = email;
+                    });
+                    _handleSendOtp();
+                  },
+                  icon: const Icon(Icons.arrow_forward_rounded, size: 18),
+                  label: const Text('Continuer avec ce compte Google'),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppTheme.primary,
+                    foregroundColor: Colors.white,
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildGoogleButton({required bool isAdmin}) {
+    final c = context.pColors;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        InkWell(
+          onTap: () => _handleGoogleLogin(isAdmin: isAdmin),
+          borderRadius: BorderRadius.circular(20),
+          child: Container(
+            height: 56,
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            decoration: BoxDecoration(
+              color: c.surface,
+              borderRadius: BorderRadius.circular(20),
+              border: Border.all(
+                color: AppTheme.primary.withValues(alpha: 0.38),
+                width: 1.8,
+              ),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.04),
+                  blurRadius: 8,
+                  offset: const Offset(0, 2),
+                ),
+              ],
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                const GoogleBadgeIcon(size: 21),
+                const SizedBox(width: 12),
+                Text(
+                  isAdmin ? 'Connexion Admin Google' : 'Continuer avec Google',
+                  style: TextStyle(
+                    fontSize: 15.5,
+                    fontWeight: FontWeight.w800,
+                    color: c.fg,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 14),
+        Row(
+          children: [
+            Expanded(child: Divider(color: c.border, height: 1)),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: Text(
+                isAdmin ? 'ou identifiants administrateur' : 'ou par identifiants',
+                style: TextStyle(
+                  fontSize: 12,
+                  color: c.fgSecondary,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+            ),
+            Expanded(child: Divider(color: c.border, height: 1)),
+          ],
+        ),
+        const SizedBox(height: 14),
+      ],
+    );
+  }
+
   void _showRecoverySheet() {
     final c = context.pColors;
     final idCtrl = TextEditingController(text: _identifierController.text.trim());
@@ -579,6 +769,8 @@ class _LoginScreenState extends State<LoginScreen> {
                           _BannerMsg(text: _infoMessage!, isError: false),
                           const SizedBox(height: 12),
                         ],
+
+                        _buildGoogleButton(isAdmin: _portalMode == 2),
 
                         if (_portalMode == 0) _buildConnexionTab(context),
                         if (_portalMode == 1) _buildRegisterForm(context),
@@ -1106,4 +1298,83 @@ class _BannerMsg extends StatelessWidget {
       ),
     );
   }
+}
+
+class GoogleBadgeIcon extends StatelessWidget {
+  final double size;
+  const GoogleBadgeIcon({super.key, this.size = 20});
+
+  @override
+  Widget build(BuildContext context) {
+    return CustomPaint(
+      size: Size(size, size),
+      painter: _GoogleLogoPainter(),
+    );
+  }
+}
+
+class _GoogleLogoPainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    final double s = size.width / 24.0;
+    canvas.save();
+    canvas.scale(s, s);
+
+    // Blue
+    final pBlue = Path()
+      ..moveTo(23.745, 12.27)
+      ..cubicTo(23.745, 11.57, 23.685, 10.87, 23.555, 10.2)
+      ..lineTo(12.0, 10.2)
+      ..lineTo(12.0, 14.71)
+      ..lineTo(18.6, 14.71)
+      ..cubicTo(18.31, 16.23, 17.46, 17.53, 16.2, 18.39)
+      ..lineTo(16.2, 21.44)
+      ..lineTo(20.08, 21.44)
+      ..cubicTo(22.35, 19.35, 23.745, 16.27, 23.745, 12.27)
+      ..close();
+    canvas.drawPath(pBlue, Paint()..color = const Color(0xFF4285F4)..style = PaintingStyle.fill);
+
+    // Green
+    final pGreen = Path()
+      ..moveTo(12.0, 24.0)
+      ..cubicTo(15.3, 24.0, 18.08, 22.91, 20.105, 21.04)
+      ..lineTo(16.225, 17.99)
+      ..cubicTo(15.145, 18.71, 13.755, 19.15, 12.0, 19.15)
+      ..cubicTo(8.75, 19.15, 5.99, 16.96, 5.005, 14.01)
+      ..lineTo(1.01, 14.01)
+      ..lineTo(1.01, 17.15)
+      ..cubicTo(3.05, 21.2, 7.21, 24.0, 12.0, 24.0)
+      ..close();
+    canvas.drawPath(pGreen, Paint()..color = const Color(0xFF34A853)..style = PaintingStyle.fill);
+
+    // Yellow
+    final pYellow = Path()
+      ..moveTo(5.005, 14.01)
+      ..cubicTo(4.755, 13.29, 4.615, 12.52, 4.615, 11.72)
+      ..cubicTo(4.615, 10.92, 4.755, 10.15, 5.005, 9.43)
+      ..lineTo(5.005, 6.29)
+      ..lineTo(1.01, 6.29)
+      ..cubicTo(0.37, 7.56, 0.0, 9.01, 0.0, 11.72)
+      ..cubicTo(0.0, 14.43, 0.37, 15.88, 1.01, 17.15)
+      ..lineTo(5.005, 14.01)
+      ..close();
+    canvas.drawPath(pYellow, Paint()..color = const Color(0xFFFBBC05)..style = PaintingStyle.fill);
+
+    // Red
+    final pRed = Path()
+      ..moveTo(12.0, 4.75)
+      ..cubicTo(13.8, 4.75, 15.41, 5.37, 16.68, 6.58)
+      ..lineTo(20.19, 3.07)
+      ..cubicTo(18.075, 1.19, 15.3, 0.0, 12.0, 0.0)
+      ..cubicTo(7.21, 0.0, 3.05, 2.8, 1.01, 6.86)
+      ..lineTo(5.005, 10.0)
+      ..cubicTo(5.99, 7.05, 8.75, 4.75, 12.0, 4.75)
+      ..close();
+    canvas.drawPath(pRed, Paint()..color = const Color(0xFFEA4335)..style = PaintingStyle.fill);
+
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }

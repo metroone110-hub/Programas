@@ -38,6 +38,7 @@ import { triggerHaptic } from '../utils/haptics';
 import { motion } from 'framer-motion';
 import { AnimatedNumber, Reveal, SwapPresence, TabPill, spring } from '../motion/kit';
 import { AnimatedTitle } from './AnimatedTitle';
+import { CampusRadarCanvas } from './CampusRadarCanvas';
 
 interface Props {
   canteens: Canteen[];
@@ -572,29 +573,17 @@ export const RadarView: React.FC<Props> = ({
       <div className="ios-card overflow-hidden relative" data-ptr-ignore="true">
         <div className="w-full h-[330px] sm:h-[410px] relative bg-[var(--ios-bg)]">
           {!mapsApiKey || mapsLoadError ? (
-            <div className="w-full h-full flex flex-col items-center justify-center p-6 text-center space-y-2.5">
-              {isResolvingMapsKey ? (
-                <>
-                  <RefreshCw className="w-7 h-7 text-[#ea580c] animate-spin" />
-                  <p className="text-[13.5px] font-bold text-[var(--ios-fg-secondary)]">Chargement de la carte...</p>
-                </>
-              ) : (
-                <>
-                  <AlertTriangle className="w-8 h-8 text-amber-500" />
-                  <p className="text-[14px] font-bold">Carte momentanément indisponible</p>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      triggerHaptic('light');
-                      resolveMapsKey();
-                    }}
-                    className="ios-btn-spring px-4 py-2 rounded-full bg-[#ea580c] text-white text-[12.5px] font-bold"
-                  >
-                    Réessayer
-                  </button>
-                </>
-              )}
-            </div>
+            <CampusRadarCanvas
+              canteen={selectedCanteen}
+              crowdLevel={snapshot?.crowdLevel || 'faible'}
+              activeCount={snapshot?.activeCount ?? 0}
+              markers={otherMarkers}
+              userCoords={userCoords}
+              sharingActive={sharingActive}
+              insideCircle={Boolean(lastHeartbeat?.insideCircle)}
+              distanceMeters={liveDistanceMeters}
+              mapMode={mapTypeId === 'hybrid' ? 'satellite' : 'plan'}
+            />
           ) : (
             <APIProvider
               apiKey={mapsApiKey}
