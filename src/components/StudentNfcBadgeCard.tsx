@@ -89,9 +89,12 @@ export const StudentNfcBadgeCard: React.FC<Props> = React.memo(
     }, [user, needsRealMatricule, codeInput]);
 
     useEffect(() => {
-      if (expanded && !needsRealMatricule) {
+      if (!expanded || needsRealMatricule) return;
+      void loadActiveTurnstiles();
+      const iv = window.setInterval(() => {
         void loadActiveTurnstiles();
-      }
+      }, 6000);
+      return () => window.clearInterval(iv);
     }, [expanded, needsRealMatricule, loadActiveTurnstiles]);
 
     useEffect(() => {
@@ -167,7 +170,7 @@ export const StudentNfcBadgeCard: React.FC<Props> = React.memo(
                       : 'bg-[var(--ios-bg)] text-[var(--ios-fg)] border-[var(--ios-border)]'
                   }`}
                 >
-                  #{sess.sessionCode} ({sess.entriesCount ?? 0}/{sess.targetCount ?? 10})
+                  #{sess.sessionCode} ({sess.validCount ?? 0}/{sess.targetCount ?? 10})
                 </button>
               );
             })}

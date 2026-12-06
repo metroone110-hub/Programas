@@ -186,6 +186,13 @@ export const TurnstileWaveScanner: React.FC<Props> = ({
   const [waveStrictGeo, setWaveStrictGeo] = useState<boolean>(true);
   const [waveEntries, setWaveEntries] = useState<WaveEntry[]>([]);
   const adminCoordsRef = useRef<{ lat: number; lng: number } | null>(null);
+  const onRefreshStatsRef = useRef(onRefreshStats);
+  onRefreshStatsRef.current = onRefreshStats;
+  const waveTargetCountRef = useRef(waveTargetCount);
+  waveTargetCountRef.current = waveTargetCount;
+  const waveStrictGeoRef = useRef(waveStrictGeo);
+  waveStrictGeoRef.current = waveStrictGeo;
+  const lastWaveCountRef = useRef<number>(0);
 
   const [cameraStatus, setCameraStatus] = useState<CameraLifecycleState>('idle');
   const [isCameraActive, setIsCameraActive] = useState<boolean>(false);
@@ -193,6 +200,8 @@ export const TurnstileWaveScanner: React.FC<Props> = ({
   const [availableCameras, setAvailableCameras] = useState<MediaDeviceInfo[]>([]);
   const [activeDeviceId, setActiveDeviceId] = useState<string | null>(null);
   const [soundEnabled, setSoundEnabled] = useState<boolean>(true);
+  const soundEnabledRef = useRef(soundEnabled);
+  soundEnabledRef.current = soundEnabled;
   const [torchOn, setTorchOn] = useState<boolean>(false);
   const [torchNotice, setTorchNotice] = useState<string | null>(null);
   const [zoomLevel, setZoomLevel] = useState<1 | 1.5 | 2>(1);
@@ -1332,6 +1341,7 @@ export const TurnstileWaveScanner: React.FC<Props> = ({
   const handleStartNewWave = useCallback(() => {
     const oldCode = p2pSessionCode;
     const nextCode = String(Math.floor(1000 + Math.random() * 9000));
+    lastWaveCountRef.current = 0;
     setWaveEntries([]);
     setP2pSessionCode(nextCode);
     void registerTurnstileP2pSession({ sessionCode: oldCode, active: false });
@@ -1350,63 +1360,87 @@ export const TurnstileWaveScanner: React.FC<Props> = ({
     );
   }, [isWaveModalOpen, waveTab]);
 
-  // Vague Peer-to-Peer + NFC temps réel
+  // Mise à jour taille groupe / GPS sans fermer la vague en cours
+  useEffect(() => {
+    if (!isWaveModalOpen || waveTab !== 'nfc') return;
+    const coords = adminCoordsRef.current;
+    void registerTurnstileP2pSession({
+      sessionCode: p2pSessionCode,
+      canteenId: 'resto-upgc-1',
+      canteenName: 'Resto U UPGC Korhogo',
+      targetCount: waveTargetCount,
+      strictGeo: waveStrictGeo,
+      ...(coords ? { adminLat: coords.lat, adminLng: coords.lng } : {}),
+      active: true,
+    });
+  }, [isWaveModalOpen, waveTab, p2pSessionCode, waveTargetCount, waveStrictGeo]);
+
+  // Vague Peer-to-Peer + NFC temps réel (ne se ferme JAMAIS lors des re-renders parents)
   useEffect(() => {
     if (!isWaveModalOpen || waveTab !== 'nfc') {
       setP2pSessionActive(false);
-      void registerTurnstileP2pSession({ sessionCode: p2pSessionCode, active: false });
       return;
     }
 
     let cancelled = false;
+    const applyServerEntries = (list: WaveEntry[]) => {
+      if (cancelled) return;
+      setWaveEntries(list);
+      const validList = list.filter((e) => e.status === 'valid');
+      if (validList.length > lastWaveCountRef.current) {
+        const diff = validList.length - lastWaveCountRef.current;
+        lastWaveCountRef.current = validList.length;
+        if (soundEnabledRef.current) soundSynthesizer.playSuccessBeep();
+        setSessionValidCount((c) => c + diff);
+        if (onRefreshStatsRef.current) onRefreshStatsRef.current();
+      }
+    };
+
     const syncSession = async () => {
       const coords = adminCoordsRef.current;
       const res = await registerTurnstileP2pSession({
         sessionCode: p2pSessionCode,
         canteenId: 'resto-upgc-1',
         canteenName: 'Resto U UPGC Korhogo',
-        targetCount: waveTargetCount,
-        strictGeo: waveStrictGeo,
+        targetCount: waveTargetCountRef.current,
+        strictGeo: waveStrictGeoRef.current,
         ...(coords ? { adminLat: coords.lat, adminLng: coords.lng } : {}),
         active: true,
       });
       if (!cancelled) {
         setP2pSessionActive(res.success);
         if (Array.isArray(res.session?.entries)) {
-          setWaveEntries(res.session!.entries);
+          applyServerEntries(res.session!.entries);
         }
       }
     };
 
     void syncSession();
-    const hb = window.setInterval(() => {
+    // Synchronisation rapide toutes les 2,5 s (en complément du WebSocket)
+    const poll = window.setInterval(() => {
       void syncSession();
-    }, 35000);
+    }, 2500);
 
     const unsubWave = subscribeLiveEvents(['turnstile:wave-update'], (msg) => {
       if (cancelled) return;
       const incomingCode = String(msg.payload?.sessionCode || '').trim().toUpperCase();
       if (incomingCode !== p2pSessionCode) return;
       const list = Array.isArray(msg.payload?.entries) ? (msg.payload.entries as WaveEntry[]) : [];
-      setWaveEntries(list);
+      applyServerEntries(list);
       const latest = msg.payload?.latestEntry as WaveEntry | undefined;
-      if (latest?.status === 'valid') {
-        if (soundEnabled) soundSynthesizer.playSuccessBeep();
-        setSessionValidCount((c) => c + 1);
-        if (onRefreshStats) onRefreshStats();
-      } else if (latest) {
-        if (soundEnabled) soundSynthesizer.playFraudBeep();
+      if (latest && latest.status !== 'valid') {
+        if (soundEnabledRef.current) soundSynthesizer.playFraudBeep();
       }
     });
 
     return () => {
       cancelled = true;
-      window.clearInterval(hb);
+      window.clearInterval(poll);
       unsubWave();
       setP2pSessionActive(false);
       void registerTurnstileP2pSession({ sessionCode: p2pSessionCode, active: false });
     };
-  }, [isWaveModalOpen, waveTab, p2pSessionCode, waveTargetCount, waveStrictGeo, soundEnabled, onRefreshStats]);
+  }, [isWaveModalOpen, waveTab, p2pSessionCode]);
 
   useEffect(() => {
     return () => {
@@ -2196,152 +2230,182 @@ export const TurnstileWaveScanner: React.FC<Props> = ({
                 ) : waveTab === 'nfc' ? (
                   <div
                     onClick={(e) => e.stopPropagation()}
-                    className="w-full max-w-md bg-neutral-950 border border-white/15 rounded-[28px] p-4 sm:p-5 text-white space-y-3.5 shadow-2xl"
+                    className="w-full max-w-md bg-neutral-950 border border-white/15 rounded-[28px] p-4 sm:p-5 text-white space-y-3 shadow-2xl"
                   >
-                    {/* En-tête Code + Compteur */}
-                    <div className="flex items-center justify-between gap-3">
-                      <div className="text-left">
-                        <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 block">
-                          {p2pSessionActive ? 'Code vague' : 'Connexion...'}
-                        </span>
-                        <span className="font-mono text-2xl font-black tracking-[0.18em] text-white tabular-nums">
-                          {p2pSessionCode}
-                        </span>
-                      </div>
-
-                      <div className="flex items-center gap-2">
-                        <div className="px-3 py-1.5 rounded-xl bg-white/10 text-xs font-extrabold tabular-nums">
-                          {waveEntries.filter((e) => e.status === 'valid').length} / {waveTargetCount} validés
-                        </div>
-                        <button
-                          type="button"
-                          onClick={handleStartNewWave}
-                          className="px-3 py-1.5 rounded-xl bg-[#ea580c] hover:bg-orange-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-                          title="Nouvelle vague"
-                        >
-                          <RefreshCw className="w-3.5 h-3.5" />
-                          <span>Nouvelle</span>
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* Taille groupe + Zone GPS */}
-                    <div className="flex items-center justify-between gap-2 text-xs">
-                      <div className="flex items-center gap-1.5 bg-white/5 border border-white/10 rounded-xl px-2.5 py-1.5">
-                        <Users className="w-3.5 h-3.5 text-slate-400" />
-                        <span className="text-slate-300 font-semibold">Groupe :</span>
-                        {[5, 10, 15].map((n) => (
-                          <button
-                            key={n}
-                            type="button"
-                            onClick={() => setWaveTargetCount(n)}
-                            className={`px-2 py-0.5 rounded-lg font-bold cursor-pointer ${
-                              waveTargetCount === n
-                                ? 'bg-white text-black'
-                                : 'text-slate-300 hover:bg-white/10'
-                            }`}
-                          >
-                            {n}
-                          </button>
-                        ))}
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={() => setWaveStrictGeo((v) => !v)}
-                        className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-bold flex items-center gap-1 cursor-pointer ${
-                          waveStrictGeo
-                            ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
-                            : 'bg-white/5 border-white/15 text-slate-400'
-                        }`}
-                      >
-                        <MapPin className="w-3.5 h-3.5" />
-                        <span>{waveStrictGeo ? 'GPS strict' : 'GPS souple'}</span>
-                      </button>
-                    </div>
-
-                    {/* Alertes concises (manquants / sans ticket) */}
                     {(() => {
-                      const validCnt = waveEntries.filter((e) => e.status === 'valid').length;
-                      const badCnt = waveEntries.filter((e) => e.status !== 'valid').length;
-                      const missingCnt = Math.max(0, waveTargetCount - waveEntries.length);
+                      const validEntries = waveEntries.filter((e) => e.status === 'valid');
+                      const badEntries = waveEntries.filter((e) => e.status !== 'valid');
+                      const missingCnt = Math.max(0, waveTargetCount - validEntries.length);
+                      const isComplete = missingCnt === 0;
                       return (
-                        <div className="flex flex-wrap gap-1.5 text-[11.5px] font-bold">
-                          {missingCnt > 0 && (
-                            <span className="px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-300">
-                              {missingCnt} en attente d’appui
-                            </span>
-                          )}
-                          {badCnt > 0 && (
-                            <span className="px-2.5 py-1 rounded-lg bg-red-500/20 border border-red-500/40 text-red-300">
-                              {badCnt} refusé{badCnt > 1 ? 's' : ''} (sans ticket)
-                            </span>
-                          )}
-                          {missingCnt === 0 && badCnt === 0 && validCnt >= waveTargetCount && (
-                            <span className="px-2.5 py-1 rounded-lg bg-emerald-500/20 border border-emerald-500/40 text-emerald-300">
-                              Vague complète
-                            </span>
-                          )}
-                        </div>
-                      );
-                    })()}
-
-                    {/* Liste des 10 personnes */}
-                    <div className="max-h-[38vh] overflow-y-auto space-y-1.5 pr-0.5 text-left">
-                      {waveEntries.map((entry) => {
-                        const ok = entry.status === 'valid';
-                        return (
-                          <div
-                            key={entry.matricule}
-                            className={`px-3 py-2 rounded-2xl border flex items-center justify-between gap-2.5 ${
-                              ok
-                                ? 'bg-emerald-500/10 border-emerald-500/25'
-                                : 'bg-red-500/15 border-red-500/35'
-                            }`}
-                          >
-                            <div className="flex items-center gap-2.5 min-w-0">
-                              <span className="text-[11px] font-mono font-bold text-slate-400 w-5 flex-shrink-0">
-                                #{entry.rank}
+                        <>
+                          {/* En-tête Code + Compteur */}
+                          <div className="flex items-center justify-between gap-3">
+                            <div className="text-left">
+                              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 block">
+                                {p2pSessionActive ? 'Code vague' : 'Connexion...'}
                               </span>
-                              <UserAvatar
-                                src={entry.photoURL}
-                                name={entry.displayName}
-                                size="sm"
-                                className="flex-shrink-0"
-                              />
-                              <div className="min-w-0">
-                                <p className="text-xs font-bold text-white truncate">
-                                  {entry.displayName}
-                                </p>
-                                <p className="text-[11px] font-mono text-slate-400 truncate">
-                                  {entry.matricule}
-                                  {!entry.gpsVerified ? ' · Hors GPS' : ''}
-                                </p>
-                              </div>
+                              <span className="font-mono text-2xl font-black tracking-[0.18em] text-white tabular-nums">
+                                {p2pSessionCode}
+                              </span>
                             </div>
-                            <span
-                              className={`px-2 py-0.5 rounded-lg text-[11px] font-bold flex-shrink-0 ${
-                                ok
-                                  ? 'bg-emerald-500/20 text-emerald-300'
-                                  : 'bg-red-500/25 text-red-200'
+
+                            <div className="flex items-center gap-2">
+                              <div
+                                className={`px-3 py-1.5 rounded-xl text-xs font-extrabold tabular-nums ${
+                                  isComplete
+                                    ? 'bg-emerald-500/25 text-emerald-300 border border-emerald-500/40'
+                                    : 'bg-white/10 text-white'
+                                }`}
+                              >
+                                {validEntries.length} / {waveTargetCount} validés
+                              </div>
+                              <button
+                                type="button"
+                                onClick={handleStartNewWave}
+                                className="px-3 py-1.5 rounded-xl bg-[#ea580c] hover:bg-orange-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                                title="Nouvelle vague"
+                              >
+                                <RefreshCw className="w-3.5 h-3.5" />
+                                <span>Nouvelle</span>
+                              </button>
+                            </div>
+                          </div>
+
+                          {/* Taille groupe + Zone GPS */}
+                          <div className="flex items-center justify-between gap-2 text-xs">
+                            <div className="flex items-center gap-1.5 bg-white/5 border border-white/10 rounded-xl px-2.5 py-1.5">
+                              <Users className="w-3.5 h-3.5 text-slate-400" />
+                              <span className="text-slate-300 font-semibold">Groupe :</span>
+                              {[5, 10, 15].map((n) => (
+                                <button
+                                  key={n}
+                                  type="button"
+                                  onClick={() => setWaveTargetCount(n)}
+                                  className={`px-2 py-0.5 rounded-lg font-bold cursor-pointer ${
+                                    waveTargetCount === n
+                                      ? 'bg-white text-black'
+                                      : 'text-slate-300 hover:bg-white/10'
+                                  }`}
+                                >
+                                  {n}
+                                </button>
+                              ))}
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={() => setWaveStrictGeo((v) => !v)}
+                              className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-bold flex items-center gap-1 cursor-pointer ${
+                                waveStrictGeo
+                                  ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                                  : 'bg-white/5 border-white/15 text-slate-400'
                               }`}
                             >
-                              {ok ? 'Validé' : entry.message}
-                            </span>
+                              <MapPin className="w-3.5 h-3.5" />
+                              <span>{waveStrictGeo ? 'GPS strict' : 'GPS souple'}</span>
+                            </button>
                           </div>
-                        );
-                      })}
 
-                      {Array.from({ length: Math.max(0, waveTargetCount - waveEntries.length) }).map((_, idx) => (
-                        <div
-                          key={`slot-${idx}`}
-                          className="px-3 py-2 rounded-2xl border border-dashed border-white/10 text-[11.5px] text-slate-500 flex items-center justify-between"
-                        >
-                          <span>#{waveEntries.length + idx + 1} · En attente</span>
-                          <span>Non validé</span>
-                        </div>
-                      ))}
-                    </div>
+                          {/* Statut clair (En attente des 10 / Alerte sans ticket) */}
+                          <div className="flex flex-wrap gap-1.5 text-[11.5px] font-bold">
+                            {missingCnt > 0 ? (
+                              <span className="px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-300">
+                                En attente : {missingCnt} personne{missingCnt > 1 ? 's' : ''} n’ont pas validé
+                              </span>
+                            ) : (
+                              <span className="px-2.5 py-1 rounded-lg bg-emerald-500/20 border border-emerald-500/40 text-emerald-300">
+                                {waveTargetCount} / {waveTargetCount} validés — Prêt pour la vague suivante
+                              </span>
+                            )}
+                            {badEntries.length > 0 && (
+                              <span className="px-2.5 py-1 rounded-lg bg-red-500/25 border border-red-500/50 text-red-200">
+                                {badEntries.length} sans ticket
+                              </span>
+                            )}
+                          </div>
+
+                          {/* Alertes sans ticket affichées en haut (n'empêchent pas d'attendre les 10 validés) */}
+                          {badEntries.length > 0 && (
+                            <div className="space-y-1.5 text-left">
+                              {badEntries.map((entry) => (
+                                <div
+                                  key={`bad-${entry.matricule}`}
+                                  className="px-3 py-2 rounded-2xl border bg-red-500/20 border-red-500/50 flex items-center justify-between gap-2.5"
+                                >
+                                  <div className="flex items-center gap-2.5 min-w-0">
+                                    <UserAvatar
+                                      src={entry.photoURL}
+                                      name={entry.displayName}
+                                      size="sm"
+                                      className="flex-shrink-0"
+                                    />
+                                    <div className="min-w-0">
+                                      <p className="text-xs font-extrabold text-white truncate">
+                                        {entry.displayName}
+                                      </p>
+                                      <p className="text-[11px] font-mono text-red-200 truncate">
+                                        {entry.matricule}
+                                      </p>
+                                    </div>
+                                  </div>
+                                  <span className="px-2 py-0.5 rounded-lg bg-red-600 text-white text-[11px] font-black flex-shrink-0">
+                                    {entry.message}
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+
+                          {/* Liste des 10 personnes validées + places restantes */}
+                          <div className="max-h-[34vh] overflow-y-auto space-y-1.5 pr-0.5 text-left">
+                            {validEntries
+                              .slice()
+                              .reverse()
+                              .map((entry) => (
+                                <div
+                                  key={entry.matricule}
+                                  className="px-3 py-2 rounded-2xl border bg-emerald-500/12 border-emerald-500/35 flex items-center justify-between gap-2.5"
+                                >
+                                  <div className="flex items-center gap-2.5 min-w-0">
+                                    <span className="text-[11px] font-mono font-bold text-emerald-300 w-5 flex-shrink-0">
+                                      #{entry.rank}
+                                    </span>
+                                    <UserAvatar
+                                      src={entry.photoURL}
+                                      name={entry.displayName}
+                                      size="sm"
+                                      className="flex-shrink-0"
+                                    />
+                                    <div className="min-w-0">
+                                      <p className="text-xs font-bold text-white truncate">
+                                        {entry.displayName}
+                                      </p>
+                                      <p className="text-[11px] font-mono text-slate-400 truncate">
+                                        {entry.matricule}
+                                        {!entry.gpsVerified ? ' · Hors GPS' : ''}
+                                      </p>
+                                    </div>
+                                  </div>
+                                  <span className="px-2 py-0.5 rounded-lg bg-emerald-500/25 text-emerald-200 text-[11px] font-bold flex-shrink-0">
+                                    Validé
+                                  </span>
+                                </div>
+                              ))}
+
+                            {Array.from({ length: missingCnt }).map((_, idx) => (
+                              <div
+                                key={`slot-${idx}`}
+                                className="px-3 py-2 rounded-2xl border border-dashed border-white/10 text-[11.5px] text-slate-500 flex items-center justify-between"
+                              >
+                                <span>#{validEntries.length + idx + 1} · En attente</span>
+                                <span>Non validé</span>
+                              </div>
+                            ))}
+                          </div>
+                        </>
+                      );
+                    })()}
 
                     {nfcStatusMsg && nfcListening && (
                       <p className="text-[11px] text-amber-300 font-semibold">{nfcStatusMsg}</p>
@@ -2359,7 +2423,7 @@ export const TurnstileWaveScanner: React.FC<Props> = ({
                         </button>
                       ) : (
                         <span className="text-[11px] text-slate-400">
-                          {nfcListening ? 'NFC prêt (téléphone à téléphone)' : 'Passage par code vague'}
+                          {nfcListening ? 'NFC actif' : 'Vague active'}
                         </span>
                       )}
                       <button

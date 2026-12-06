@@ -281,14 +281,17 @@ export class ProgramasLiveHub extends DurableObject {
         return jsonResp({ ok: false, notFound: true, error: 'Vague introuvable ou expirée.' });
       }
       const existingEntry = session.entries.find((e) => e.matricule === matricule);
-      if (existingEntry) {
+      // Anti double-appui : si déjà validé dans cette vague, ne jamais consommer un 2e ticket
+      if (existingEntry && existingEntry.status === 'valid') {
         return jsonResp({ ok: true, alreadyInWave: true, entry: existingEntry, session });
       }
       const claimKey = `${sessionCode}:${matricule}`;
       if (this.inFlightClaims.has(claimKey)) {
         return jsonResp({ ok: false, inFlight: true, error: 'Validation déjà en cours...' });
       }
-      if (session.entries.length >= session.targetCount) {
+      // On compte uniquement les tickets VALIDÉS pour la capacité de la vague (les sans-ticket ne bloquent pas le groupe)
+      const validCount = session.entries.filter((e) => e.status === 'valid').length;
+      if (validCount >= session.targetCount) {
         return jsonResp({
           ok: false,
           waveFull: true,
@@ -323,15 +326,20 @@ export class ProgramasLiveHub extends DurableObject {
       }
       const existingIdx = session.entries.findIndex((e) => e.matricule === cleanMat);
       let finalEntry: WaveEntry;
-      if (existingIdx >= 0) {
+      if (existingIdx >= 0 && session.entries[existingIdx].status === 'valid') {
         finalEntry = session.entries[existingIdx];
       } else {
+        const validCount = session.entries.filter((e) => e.status === 'valid').length;
         finalEntry = {
           ...entryInput,
           matricule: cleanMat,
-          rank: session.entries.length + 1,
+          rank: entryInput.status === 'valid' ? validCount + 1 : 0,
         };
-        session.entries.push(finalEntry);
+        if (existingIdx >= 0) {
+          session.entries[existingIdx] = finalEntry;
+        } else {
+          session.entries.push(finalEntry);
+        }
         session.expiresAt = Date.now() + 180000;
         map.set(sessionCode, session);
         await this.saveP2pSessions(map);
