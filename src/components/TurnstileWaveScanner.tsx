@@ -17,12 +17,14 @@ import {
   Loader2,
   SwitchCamera,
   SmartphoneNfc,
+  Users,
+  MapPin,
 } from 'lucide-react';
 import jsQR from 'jsqr';
 import { prepareZXingModule, readBarcodes, type ReaderOptions } from 'zxing-wasm/reader';
 import zxingWasmUrl from 'zxing-wasm/reader/zxing_reader.wasm?url';
 import { MealTicket } from '../types';
-import { verifyTurnstileTicket, registerTurnstileP2pSession, StudentCoordinates } from '../services/studentAuth';
+import { verifyTurnstileTicket, registerTurnstileP2pSession, StudentCoordinates, WaveEntry } from '../services/studentAuth';
 import { subscribeLiveEvents } from '../services/liveSync';
 import { recordMealValidatedInLedger } from '../services/dailyLedger';
 import { sendTurnstileScanPing } from '../services/queueRadar';
@@ -178,8 +180,12 @@ export const TurnstileWaveScanner: React.FC<Props> = ({
   const lastNfcTapRef = useRef<{ key: string; at: number }>({ key: '', at: 0 });
   const [nfcListening, setNfcListening] = useState<boolean>(false);
   const [nfcStatusMsg, setNfcStatusMsg] = useState<string | null>(null);
-  const [p2pSessionCode] = useState<string>(() => String(Math.floor(1000 + Math.random() * 9000)));
+  const [p2pSessionCode, setP2pSessionCode] = useState<string>(() => String(Math.floor(1000 + Math.random() * 9000)));
   const [p2pSessionActive, setP2pSessionActive] = useState<boolean>(false);
+  const [waveTargetCount, setWaveTargetCount] = useState<number>(10);
+  const [waveStrictGeo, setWaveStrictGeo] = useState<boolean>(true);
+  const [waveEntries, setWaveEntries] = useState<WaveEntry[]>([]);
+  const adminCoordsRef = useRef<{ lat: number; lng: number } | null>(null);
 
   const [cameraStatus, setCameraStatus] = useState<CameraLifecycleState>('idle');
   const [isCameraActive, setIsCameraActive] = useState<boolean>(false);
@@ -1004,7 +1010,7 @@ export const TurnstileWaveScanner: React.FC<Props> = ({
 
       try {
         const res = await Promise.race([
-          verifyTurnstileTicket(trimmed, mat),
+          verifyTurnstileTicket(trimmed, mat, waveTab === 'nfc' ? p2pSessionCode : undefined),
           new Promise<never>((_, reject) =>
             setTimeout(() => reject(new Error('TIMEOUT')), VALIDATION_TIMEOUT_MS)
           ),
@@ -1323,7 +1329,28 @@ export const TurnstileWaveScanner: React.FC<Props> = ({
     }
   }, [isWaveModalOpen, waveTab, verdict.status, nfcSupported, startNfcListener, stopNfcListener]);
 
-  // Session Peer-to-Peer Turnstile (ProgramasLiveHub) active dès que l'onglet NFC / P2P est ouvert
+  const handleStartNewWave = useCallback(() => {
+    const oldCode = p2pSessionCode;
+    const nextCode = String(Math.floor(1000 + Math.random() * 9000));
+    setWaveEntries([]);
+    setP2pSessionCode(nextCode);
+    void registerTurnstileP2pSession({ sessionCode: oldCode, active: false });
+  }, [p2pSessionCode]);
+
+  // Capture GPS contrôleur (best-effort) pour anti-intrus
+  useEffect(() => {
+    if (!isWaveModalOpen || waveTab !== 'nfc') return;
+    if (typeof navigator === 'undefined' || !navigator.geolocation) return;
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        adminCoordsRef.current = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+      },
+      () => {},
+      { enableHighAccuracy: true, timeout: 3000, maximumAge: 60000 }
+    );
+  }, [isWaveModalOpen, waveTab]);
+
+  // Vague Peer-to-Peer + NFC temps réel
   useEffect(() => {
     if (!isWaveModalOpen || waveTab !== 'nfc') {
       setP2pSessionActive(false);
@@ -1333,14 +1360,21 @@ export const TurnstileWaveScanner: React.FC<Props> = ({
 
     let cancelled = false;
     const syncSession = async () => {
+      const coords = adminCoordsRef.current;
       const res = await registerTurnstileP2pSession({
         sessionCode: p2pSessionCode,
         canteenId: 'resto-upgc-1',
         canteenName: 'Resto U UPGC Korhogo',
+        targetCount: waveTargetCount,
+        strictGeo: waveStrictGeo,
+        ...(coords ? { adminLat: coords.lat, adminLng: coords.lng } : {}),
         active: true,
       });
       if (!cancelled) {
         setP2pSessionActive(res.success);
+        if (Array.isArray(res.session?.entries)) {
+          setWaveEntries(res.session!.entries);
+        }
       }
     };
 
@@ -1349,23 +1383,30 @@ export const TurnstileWaveScanner: React.FC<Props> = ({
       void syncSession();
     }, 35000);
 
-    const unsub = subscribeLiveEvents(['turnstile:p2p-tap'], (msg) => {
-      if (cancelled || isProcessingRef.current) return;
+    const unsubWave = subscribeLiveEvents(['turnstile:wave-update'], (msg) => {
+      if (cancelled) return;
       const incomingCode = String(msg.payload?.sessionCode || '').trim().toUpperCase();
-      const rawText = String(msg.payload?.rawText || '').trim();
-      if (incomingCode === p2pSessionCode && rawText) {
-        processDecodedTicketRef.current(rawText, 'nfc');
+      if (incomingCode !== p2pSessionCode) return;
+      const list = Array.isArray(msg.payload?.entries) ? (msg.payload.entries as WaveEntry[]) : [];
+      setWaveEntries(list);
+      const latest = msg.payload?.latestEntry as WaveEntry | undefined;
+      if (latest?.status === 'valid') {
+        if (soundEnabled) soundSynthesizer.playSuccessBeep();
+        setSessionValidCount((c) => c + 1);
+        if (onRefreshStats) onRefreshStats();
+      } else if (latest) {
+        if (soundEnabled) soundSynthesizer.playFraudBeep();
       }
     });
 
     return () => {
       cancelled = true;
       window.clearInterval(hb);
-      unsub();
+      unsubWave();
       setP2pSessionActive(false);
       void registerTurnstileP2pSession({ sessionCode: p2pSessionCode, active: false });
     };
-  }, [isWaveModalOpen, waveTab, p2pSessionCode]);
+  }, [isWaveModalOpen, waveTab, p2pSessionCode, waveTargetCount, waveStrictGeo, soundEnabled, onRefreshStats]);
 
   useEffect(() => {
     return () => {
@@ -2155,85 +2196,184 @@ export const TurnstileWaveScanner: React.FC<Props> = ({
                 ) : waveTab === 'nfc' ? (
                   <div
                     onClick={(e) => e.stopPropagation()}
-                    className="w-full max-w-sm bg-neutral-900 border border-white/15 rounded-[32px] p-6 text-white text-center space-y-4 shadow-2xl"
+                    className="w-full max-w-md bg-neutral-950 border border-white/15 rounded-[28px] p-4 sm:p-5 text-white space-y-3.5 shadow-2xl"
                   >
-                    <div className="relative w-20 h-20 mx-auto flex items-center justify-center">
-                      {(nfcListening || p2pSessionActive) && !isValidating && (
-                        <div className="absolute inset-0 rounded-full bg-emerald-500/20 animate-ping" />
-                      )}
-                      <div
-                        className={`relative w-18 h-18 rounded-3xl flex items-center justify-center border p-4 ${
-                          isValidating
-                            ? 'bg-amber-500/20 border-amber-400/40 text-amber-300'
-                            : nfcListening || p2pSessionActive
-                            ? 'bg-emerald-500/20 border-emerald-400/40 text-emerald-400'
-                            : 'bg-white/10 border-white/20 text-slate-300'
-                        }`}
-                      >
-                        {isValidating ? (
-                          <Loader2 className="w-9 h-9 animate-spin" />
-                        ) : (
-                          <SmartphoneNfc className="w-9 h-9" />
-                        )}
+                    {/* En-tête Code + Compteur */}
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="text-left">
+                        <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 block">
+                          {p2pSessionActive ? 'Code vague' : 'Connexion...'}
+                        </span>
+                        <span className="font-mono text-2xl font-black tracking-[0.18em] text-white tabular-nums">
+                          {p2pSessionCode}
+                        </span>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <div className="px-3 py-1.5 rounded-xl bg-white/10 text-xs font-extrabold tabular-nums">
+                          {waveEntries.filter((e) => e.status === 'valid').length} / {waveTargetCount} validés
+                        </div>
+                        <button
+                          type="button"
+                          onClick={handleStartNewWave}
+                          className="px-3 py-1.5 rounded-xl bg-[#ea580c] hover:bg-orange-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                          title="Nouvelle vague"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5" />
+                          <span>Nouvelle</span>
+                        </button>
                       </div>
                     </div>
 
-                    <div className="space-y-1.5">
-                      <h4 className="font-extrabold text-lg">
-                        {isValidating
-                          ? 'Validation en cours...'
-                          : 'Peer-to-Peer & NFC (Sans carte)'}
-                      </h4>
-                      <p className="text-xs text-slate-300 leading-relaxed">
-                        {isValidating
-                          ? 'Contrôle instantané du ticket étudiant sur le serveur CROU...'
-                          : nfcListening
-                          ? 'Téléphone Android : approchez les deux téléphones dos à dos (NFC HCE) ou utilisez le code Peer-to-Peer ci-dessous.'
-                          : 'L’étudiant envoie son passage depuis son téléphone vers ce tourniquet (aucune carte plastique requise).'}
-                      </p>
+                    {/* Taille groupe + Zone GPS */}
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <div className="flex items-center gap-1.5 bg-white/5 border border-white/10 rounded-xl px-2.5 py-1.5">
+                        <Users className="w-3.5 h-3.5 text-slate-400" />
+                        <span className="text-slate-300 font-semibold">Groupe :</span>
+                        {[5, 10, 15].map((n) => (
+                          <button
+                            key={n}
+                            type="button"
+                            onClick={() => setWaveTargetCount(n)}
+                            className={`px-2 py-0.5 rounded-lg font-bold cursor-pointer ${
+                              waveTargetCount === n
+                                ? 'bg-white text-black'
+                                : 'text-slate-300 hover:bg-white/10'
+                            }`}
+                          >
+                            {n}
+                          </button>
+                        ))}
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => setWaveStrictGeo((v) => !v)}
+                        className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-bold flex items-center gap-1 cursor-pointer ${
+                          waveStrictGeo
+                            ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                            : 'bg-white/5 border-white/15 text-slate-400'
+                        }`}
+                      >
+                        <MapPin className="w-3.5 h-3.5" />
+                        <span>{waveStrictGeo ? 'GPS strict' : 'GPS souple'}</span>
+                      </button>
                     </div>
 
-                    {/* Code P2P universel (iPhone, Android, Web) */}
-                    <div className="p-3.5 rounded-2xl bg-black/60 border border-emerald-500/35 space-y-1">
-                      <span className="block text-[10px] font-extrabold uppercase tracking-[0.14em] text-emerald-300">
-                        {p2pSessionActive ? 'Code Tourniquet Peer-to-Peer Actif' : 'Initialisation canal Peer-to-Peer...'}
-                      </span>
-                      <span className="block font-mono text-3xl font-black tracking-[0.22em] text-white tabular-nums">
-                        {p2pSessionCode}
-                      </span>
-                      <span className="block text-[11px] text-slate-400">
-                        L’étudiant sélectionne ce tourniquet ou saisit ce code
-                      </span>
+                    {/* Alertes concises (manquants / sans ticket) */}
+                    {(() => {
+                      const validCnt = waveEntries.filter((e) => e.status === 'valid').length;
+                      const badCnt = waveEntries.filter((e) => e.status !== 'valid').length;
+                      const missingCnt = Math.max(0, waveTargetCount - waveEntries.length);
+                      return (
+                        <div className="flex flex-wrap gap-1.5 text-[11.5px] font-bold">
+                          {missingCnt > 0 && (
+                            <span className="px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-300">
+                              {missingCnt} en attente d’appui
+                            </span>
+                          )}
+                          {badCnt > 0 && (
+                            <span className="px-2.5 py-1 rounded-lg bg-red-500/20 border border-red-500/40 text-red-300">
+                              {badCnt} refusé{badCnt > 1 ? 's' : ''} (sans ticket)
+                            </span>
+                          )}
+                          {missingCnt === 0 && badCnt === 0 && validCnt >= waveTargetCount && (
+                            <span className="px-2.5 py-1 rounded-lg bg-emerald-500/20 border border-emerald-500/40 text-emerald-300">
+                              Vague complète
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })()}
+
+                    {/* Liste des 10 personnes */}
+                    <div className="max-h-[38vh] overflow-y-auto space-y-1.5 pr-0.5 text-left">
+                      {waveEntries.map((entry) => {
+                        const ok = entry.status === 'valid';
+                        return (
+                          <div
+                            key={entry.matricule}
+                            className={`px-3 py-2 rounded-2xl border flex items-center justify-between gap-2.5 ${
+                              ok
+                                ? 'bg-emerald-500/10 border-emerald-500/25'
+                                : 'bg-red-500/15 border-red-500/35'
+                            }`}
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <span className="text-[11px] font-mono font-bold text-slate-400 w-5 flex-shrink-0">
+                                #{entry.rank}
+                              </span>
+                              <UserAvatar
+                                src={entry.photoURL}
+                                name={entry.displayName}
+                                size="sm"
+                                className="flex-shrink-0"
+                              />
+                              <div className="min-w-0">
+                                <p className="text-xs font-bold text-white truncate">
+                                  {entry.displayName}
+                                </p>
+                                <p className="text-[11px] font-mono text-slate-400 truncate">
+                                  {entry.matricule}
+                                  {!entry.gpsVerified ? ' · Hors GPS' : ''}
+                                </p>
+                              </div>
+                            </div>
+                            <span
+                              className={`px-2 py-0.5 rounded-lg text-[11px] font-bold flex-shrink-0 ${
+                                ok
+                                  ? 'bg-emerald-500/20 text-emerald-300'
+                                  : 'bg-red-500/25 text-red-200'
+                              }`}
+                            >
+                              {ok ? 'Validé' : entry.message}
+                            </span>
+                          </div>
+                        );
+                      })}
+
+                      {Array.from({ length: Math.max(0, waveTargetCount - waveEntries.length) }).map((_, idx) => (
+                        <div
+                          key={`slot-${idx}`}
+                          className="px-3 py-2 rounded-2xl border border-dashed border-white/10 text-[11.5px] text-slate-500 flex items-center justify-between"
+                        >
+                          <span>#{waveEntries.length + idx + 1} · En attente</span>
+                          <span>Non validé</span>
+                        </div>
+                      ))}
                     </div>
 
                     {nfcStatusMsg && nfcListening && (
-                      <div className="p-2.5 rounded-2xl bg-amber-500/15 border border-amber-400/35 text-amber-200 text-xs font-semibold">
-                        {nfcStatusMsg}
-                      </div>
+                      <p className="text-[11px] text-amber-300 font-semibold">{nfcStatusMsg}</p>
                     )}
 
-                    {nfcSupported && !nfcListening && (
+                    <div className="flex items-center justify-between gap-2 pt-0.5">
+                      {nfcSupported && !nfcListening ? (
+                        <button
+                          type="button"
+                          onClick={() => void startNfcListener()}
+                          className="flex-1 py-2.5 bg-white/10 hover:bg-white/15 text-white font-bold text-xs rounded-xl cursor-pointer flex items-center justify-center gap-1.5"
+                        >
+                          <SmartphoneNfc className="w-4 h-4" />
+                          <span>NFC</span>
+                        </button>
+                      ) : (
+                        <span className="text-[11px] text-slate-400">
+                          {nfcListening ? 'NFC prêt (téléphone à téléphone)' : 'Passage par code vague'}
+                        </span>
+                      )}
                       <button
                         type="button"
-                        onClick={() => void startNfcListener()}
-                        className="w-full py-3 bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs uppercase tracking-wider rounded-2xl shadow-lg transition-all active:scale-95 cursor-pointer flex items-center justify-center gap-2"
+                        onClick={() => {
+                          setWaveTab('scan');
+                          startCamera();
+                        }}
+                        className="px-3.5 py-2.5 bg-white/10 hover:bg-white/15 text-white font-bold text-xs rounded-xl cursor-pointer flex items-center gap-1.5"
                       >
-                        <SmartphoneNfc className="w-4 h-4" />
-                        <span>Activer aussi le capteur NFC</span>
+                        <Camera className="w-3.5 h-3.5" />
+                        <span>Scanner QR</span>
                       </button>
-                    )}
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setWaveTab('scan');
-                        startCamera();
-                      }}
-                      className="w-full py-3 bg-white/10 hover:bg-white/15 text-white font-bold text-xs rounded-2xl transition-all cursor-pointer flex items-center justify-center gap-2"
-                    >
-                      <Camera className="w-4 h-4" />
-                      <span>Revenir au Scanner QR</span>
-                    </button>
+                    </div>
                   </div>
                 ) : (
                   <div className="w-full max-w-sm bg-neutral-900 border border-white/15 rounded-[32px] p-6 text-white text-center space-y-4 shadow-2xl">

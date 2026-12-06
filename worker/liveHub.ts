@@ -48,16 +48,38 @@ function jsonResp(body: unknown, status = 200): Response {
   });
 }
 
+export interface WaveEntry {
+  rank: number;
+  matricule: string;
+  displayName: string;
+  photoURL?: string;
+  status: 'valid' | 'no_ticket' | 'blocked';
+  ticketNumber?: string;
+  dishName?: string;
+  message: string;
+  source: 'p2p' | 'nfc';
+  gpsVerified: boolean;
+  distanceMeters?: number;
+  validatedAt: string;
+}
+
 export interface TurnstileP2pSession {
   sessionCode: string;
   canteenId: string;
   canteenName: string;
+  targetCount: number;
+  strictGeo: boolean;
+  adminLat?: number;
+  adminLng?: number;
+  entries: WaveEntry[];
   createdAt: number;
   expiresAt: number;
 }
 
 export class ProgramasLiveHub extends DurableObject {
+  private versionsCache: LiveVersions | null = null;
   private p2pSessionsCache: Map<string, TurnstileP2pSession> | null = null;
+  private inFlightClaims = new Set<string>();
 
   private async getP2pSessions(): Promise<Map<string, TurnstileP2pSession>> {
     if (!this.p2pSessionsCache) {
@@ -82,7 +104,28 @@ export class ProgramasLiveHub extends DurableObject {
     this.p2pSessionsCache = map;
     await this.ctx.storage.put('p2p_sessions', Object.fromEntries(map.entries()));
   }
-  private versionsCache: LiveVersions | null = null;
+
+  private async broadcastToAdmin(event: string, payload: Record<string, any>): Promise<void> {
+    const versions = await this.getVersions();
+    const packet = JSON.stringify({
+      type: 'event',
+      event,
+      channel: null,
+      versions,
+      payload,
+      ts: Date.now(),
+    });
+    const sockets = this.ctx.getWebSockets('admin');
+    for (const ws of sockets) {
+      try {
+        ws.send(packet);
+      } catch {
+        try {
+          ws.close(1011, 'Send failed');
+        } catch {}
+      }
+    }
+  }
 
   private async getVersions(): Promise<LiveVersions> {
     if (this.versionsCache) return this.versionsCache;
@@ -188,16 +231,27 @@ export class ProgramasLiveHub extends DurableObject {
       const sessionCode = String(body?.sessionCode || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
       if (!sessionCode) return jsonResp({ ok: false, error: 'Code P2P invalide' }, 400);
       const map = await this.getP2pSessions();
+      const existing = body?.reset ? undefined : map.get(sessionCode);
       const now = Date.now();
-      map.set(sessionCode, {
+      const targetCount = Math.max(1, Math.min(25, Math.round(Number(body?.targetCount ?? existing?.targetCount ?? 10))));
+      const strictGeo = body?.strictGeo !== undefined ? Boolean(body.strictGeo) : (existing?.strictGeo ?? true);
+      const adminLat = typeof body?.adminLat === 'number' && Number.isFinite(body.adminLat) ? body.adminLat : existing?.adminLat;
+      const adminLng = typeof body?.adminLng === 'number' && Number.isFinite(body.adminLng) ? body.adminLng : existing?.adminLng;
+
+      const session: TurnstileP2pSession = {
         sessionCode,
-        canteenId: String(body?.canteenId || 'resto-upgc-1').trim(),
-        canteenName: String(body?.canteenName || 'Resto U UPGC Korhogo').trim(),
-        createdAt: now,
-        expiresAt: now + 95000,
-      });
+        canteenId: String(body?.canteenId || existing?.canteenId || 'resto-upgc-1').trim(),
+        canteenName: String(body?.canteenName || existing?.canteenName || 'Resto U UPGC Korhogo').trim(),
+        targetCount,
+        strictGeo,
+        ...(adminLat !== undefined && adminLng !== undefined ? { adminLat, adminLng } : {}),
+        entries: Array.isArray(existing?.entries) ? existing!.entries : [],
+        createdAt: existing?.createdAt || now,
+        expiresAt: now + 180000,
+      };
+      map.set(sessionCode, session);
       await this.saveP2pSessions(map);
-      return jsonResp({ ok: true, sessionCode, count: map.size });
+      return jsonResp({ ok: true, sessionCode, count: map.size, session });
     }
 
     if (url.pathname === '/p2p/unregister' && request.method === 'POST') {
@@ -209,9 +263,103 @@ export class ProgramasLiveHub extends DurableObject {
       return jsonResp({ ok: true, count: map.size });
     }
 
+    if (url.pathname === '/p2p/get' && request.method === 'POST') {
+      const body: any = await request.json().catch(() => ({}));
+      const sessionCode = String(body?.sessionCode || '').trim().toUpperCase();
+      const map = await this.getP2pSessions();
+      const session = sessionCode ? map.get(sessionCode) || null : null;
+      return jsonResp({ ok: Boolean(session), session });
+    }
+
+    if (url.pathname === '/p2p/claim' && request.method === 'POST') {
+      const body: any = await request.json().catch(() => ({}));
+      const sessionCode = String(body?.sessionCode || '').trim().toUpperCase();
+      const matricule = String(body?.matricule || '').trim().toUpperCase();
+      const map = await this.getP2pSessions();
+      const session = sessionCode ? map.get(sessionCode) : undefined;
+      if (!session) {
+        return jsonResp({ ok: false, notFound: true, error: 'Vague introuvable ou expirée.' });
+      }
+      const existingEntry = session.entries.find((e) => e.matricule === matricule);
+      if (existingEntry) {
+        return jsonResp({ ok: true, alreadyInWave: true, entry: existingEntry, session });
+      }
+      const claimKey = `${sessionCode}:${matricule}`;
+      if (this.inFlightClaims.has(claimKey)) {
+        return jsonResp({ ok: false, inFlight: true, error: 'Validation déjà en cours...' });
+      }
+      if (session.entries.length >= session.targetCount) {
+        return jsonResp({
+          ok: false,
+          waveFull: true,
+          error: `Vague complète (${session.targetCount}/${session.targetCount}). Patientez pour la suivante.`,
+        });
+      }
+      this.inFlightClaims.add(claimKey);
+      return jsonResp({ ok: true, canConsume: true, session });
+    }
+
+    if (url.pathname === '/p2p/release-claim' && request.method === 'POST') {
+      const body: any = await request.json().catch(() => ({}));
+      const sessionCode = String(body?.sessionCode || '').trim().toUpperCase();
+      const matricule = String(body?.matricule || '').trim().toUpperCase();
+      this.inFlightClaims.delete(`${sessionCode}:${matricule}`);
+      return jsonResp({ ok: true });
+    }
+
+    if (url.pathname === '/p2p/commit-entry' && request.method === 'POST') {
+      const body: any = await request.json().catch(() => ({}));
+      const sessionCode = String(body?.sessionCode || '').trim().toUpperCase();
+      const entryInput = body?.entry as WaveEntry | undefined;
+      if (!sessionCode || !entryInput?.matricule) {
+        return jsonResp({ ok: false, error: 'Paramètres manquants' }, 400);
+      }
+      const cleanMat = String(entryInput.matricule).trim().toUpperCase();
+      this.inFlightClaims.delete(`${sessionCode}:${cleanMat}`);
+      const map = await this.getP2pSessions();
+      const session = map.get(sessionCode);
+      if (!session) {
+        return jsonResp({ ok: false, notFound: true, error: 'Vague expirée' });
+      }
+      const existingIdx = session.entries.findIndex((e) => e.matricule === cleanMat);
+      let finalEntry: WaveEntry;
+      if (existingIdx >= 0) {
+        finalEntry = session.entries[existingIdx];
+      } else {
+        finalEntry = {
+          ...entryInput,
+          matricule: cleanMat,
+          rank: session.entries.length + 1,
+        };
+        session.entries.push(finalEntry);
+        session.expiresAt = Date.now() + 180000;
+        map.set(sessionCode, session);
+        await this.saveP2pSessions(map);
+        await this.broadcastToAdmin('turnstile:wave-update', {
+          sessionCode,
+          targetCount: session.targetCount,
+          entries: session.entries,
+          latestEntry: finalEntry,
+        });
+      }
+      return jsonResp({ ok: true, entry: finalEntry, session });
+    }
+
     if (url.pathname === '/p2p/active' && request.method === 'GET') {
       const map = await this.getP2pSessions();
-      const sessions = Array.from(map.values()).sort((a, b) => b.createdAt - a.createdAt);
+      const sessions = Array.from(map.values())
+        .sort((a, b) => b.createdAt - a.createdAt)
+        .map((sess) => ({
+          sessionCode: sess.sessionCode,
+          canteenId: sess.canteenId,
+          canteenName: sess.canteenName,
+          targetCount: sess.targetCount,
+          entriesCount: sess.entries.length,
+          validCount: sess.entries.filter((e) => e.status === 'valid').length,
+          strictGeo: sess.strictGeo,
+          createdAt: sess.createdAt,
+          expiresAt: sess.expiresAt,
+        }));
       return jsonResp({ ok: true, sessions });
     }
 
@@ -276,7 +424,7 @@ export async function emitLiveEvent(env: any, msg: LiveBroadcastPayload): Promis
 
 export async function callLiveHubP2p(
   env: any,
-  path: '/p2p/register' | '/p2p/unregister' | '/p2p/active',
+  path: '/p2p/register' | '/p2p/unregister' | '/p2p/active' | '/p2p/get' | '/p2p/claim' | '/p2p/release-claim' | '/p2p/commit-entry',
   method: 'GET' | 'POST',
   body?: unknown
 ): Promise<any> {

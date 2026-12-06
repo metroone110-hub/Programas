@@ -64,7 +64,8 @@ import {
   vaultGetDailyReportMetrics,
   type VaultCommitOp,
 } from './crouStore.ts';
-import { emitLiveEvent, emitLiveEvents, callLiveHubP2p } from './liveHub.ts';
+import { emitLiveEvent, emitLiveEvents, callLiveHubP2p, type WaveEntry } from './liveHub.ts';
+import { CANTEENS_GEO, haversineDistanceMeters } from './queueRadar.ts';
 import { handleMysteryGameRequest } from './mysteryGame.ts';
 import { createGoogleWalletSaveUrl, getWalletPassCapabilities } from './walletPass.ts';
 
@@ -1533,7 +1534,24 @@ async function handleValidateTicketPost(request: Request, env: any): Promise<Res
         authProvider: String(stData.authProvider || ''),
       };
 
+      const waveCodeFromScan = String(body?.waveSessionCode || '').trim().toUpperCase();
       if (stData.isBlocked) {
+        if (waveCodeFromScan) {
+          await callLiveHubP2p(env, '/p2p/commit-entry', 'POST', {
+            sessionCode: waveCodeFromScan,
+            entry: {
+              rank: 0,
+              matricule: stCoords.matricule,
+              displayName: stCoords.displayName,
+              photoURL: stCoords.photoURL || undefined,
+              status: 'blocked',
+              message: 'Compte bloqué',
+              source: 'nfc',
+              gpsVerified: true,
+              validatedAt: getAbidjanDisplayTime(),
+            },
+          }).catch(() => {});
+        }
         await logFraudServer(env, {
           matricule: stCoords.matricule,
           studentName: stCoords.displayName,
@@ -1563,6 +1581,22 @@ async function handleValidateTicketPost(request: Request, env: any): Promise<Res
       }
 
       if (!chosenTicketNo) {
+        if (waveCodeFromScan) {
+          await callLiveHubP2p(env, '/p2p/commit-entry', 'POST', {
+            sessionCode: waveCodeFromScan,
+            entry: {
+              rank: 0,
+              matricule: stCoords.matricule,
+              displayName: stCoords.displayName,
+              photoURL: stCoords.photoURL || undefined,
+              status: 'no_ticket',
+              message: 'Sans ticket',
+              source: 'nfc',
+              gpsVerified: true,
+              validatedAt: getAbidjanDisplayTime(),
+            },
+          }).catch(() => {});
+        }
         await emitLiveEvent(env, {
           scope: 'student',
           matricule: stCoords.matricule,
@@ -1942,6 +1976,26 @@ async function handleValidateTicketPost(request: Request, env: any): Promise<Res
         payload: { matricule: studentCoordinates.matricule },
       },
     ]);
+
+    const waveCodeValid = String(body?.waveSessionCode || '').trim().toUpperCase();
+    if (waveCodeValid && badgeMat) {
+      await callLiveHubP2p(env, '/p2p/commit-entry', 'POST', {
+        sessionCode: waveCodeValid,
+        entry: {
+          rank: 0,
+          matricule: studentCoordinates.matricule,
+          displayName: studentCoordinates.displayName,
+          photoURL: studentCoordinates.photoURL || undefined,
+          status: 'valid',
+          ticketNumber: canonicalSerial,
+          dishName: usedTicket.dishName,
+          message: 'Validé NFC',
+          source: 'nfc',
+          gpsVerified: true,
+          validatedAt: nowTime,
+        },
+      }).catch(() => {});
+    }
 
     return jsonResponse({
       status: 'valid',
@@ -5052,7 +5106,7 @@ async function resolveAuthenticatedStudentForP2p(
   env: any,
   oauthToken: string,
   syncTokenBody?: string
-): Promise<{ matricule: string; displayName: string; studentDoc: { docId: string; data: Record<string, any> } | null } | null> {
+): Promise<{ matricule: string; displayName: string; photoURL?: string; studentDoc: { docId: string; data: Record<string, any> } | null } | null> {
   const authHeader = request.headers.get('Authorization') || '';
   const syncTok = String(syncTokenBody || request.headers.get('X-Sync-Token') || '').trim();
 
@@ -5069,6 +5123,7 @@ async function resolveAuthenticatedStudentForP2p(
         return {
           matricule: mat,
           displayName: String(doc?.data?.displayName || fb!.displayName || 'Étudiant UPGC'),
+          photoURL: String(doc?.data?.photoURL || '') || undefined,
           studentDoc: doc,
         };
       }
@@ -5081,12 +5136,186 @@ async function resolveAuthenticatedStudentForP2p(
       return {
         matricule: String(verified.matricule).trim().toUpperCase(),
         displayName: String(verified.studentDoc?.data?.displayName || 'Étudiant UPGC'),
+        photoURL: String(verified.studentDoc?.data?.photoURL || '') || undefined,
         studentDoc: verified.studentDoc,
       };
     }
   }
 
   return null;
+}
+
+async function consumeOneValidTicketForWave(
+  env: any,
+  oauthToken: string,
+  studentDoc: { docId: string; data: Record<string, any> } | null,
+  fallbackMat: string,
+  fallbackName: string
+): Promise<
+  | { outcome: 'valid'; ticket: any; studentCoordinates: any }
+  | { outcome: 'no_ticket' | 'blocked'; message: string; studentCoordinates: any }
+> {
+  const resolved = studentDoc
+    ? { studentDoc, dirDoc: null }
+    : await resolveStudentDocByMatriculeAdmin(env, oauthToken, fallbackMat);
+  const stData = resolved.studentDoc?.data || {};
+  const stCoords = {
+    displayName: String(stData.displayName || fallbackName || 'Étudiant UPGC'),
+    matricule: String(stData.matricule || fallbackMat).trim().toUpperCase(),
+    email: String(stData.email || ''),
+    phone: String(stData.phone || ''),
+    campus: String(stData.campus || resolved.dirDoc?.data?.campus || 'Campus UPGC Korhogo'),
+    university: String(stData.university || 'Université Peleforo Gbon Coulibaly (UPGC)'),
+    photoURL: String(stData.photoURL || ''),
+    authProvider: String(stData.authProvider || ''),
+  };
+
+  if (stData.isBlocked) {
+    await logFraudServer(env, {
+      matricule: stCoords.matricule,
+      studentName: stCoords.displayName,
+      ticketNumber: 'P2P-VAGUE',
+      reason: 'Passage Peer-to-Peer tenté sur un compte bloqué',
+      severity: 'critical',
+    }).catch(() => {});
+    return {
+      outcome: 'blocked',
+      message: 'Compte bloqué',
+      studentCoordinates: stCoords,
+    };
+  }
+
+  const savedList: any[] = Array.isArray(stData.savedTickets) ? stData.savedTickets : [];
+  const activeCandidates = savedList.filter(
+    (t) => t && t.status === 'valid' && typeof t.ticketNumber === 'string' && t.ticketNumber.trim()
+  );
+
+  for (const cand of activeCandidates) {
+    const cleanSerial = String(cand.ticketNumber).trim().toUpperCase();
+    const alreadyScanned = await vaultGetDoc(env, oauthToken, 'ticket_scans', cleanSerial);
+    if (alreadyScanned) continue;
+
+    let serverTicketDoc = await vaultGetDoc(env, oauthToken, 'tickets', cleanSerial);
+    if (!serverTicketDoc) {
+      const byNum = await vaultQueryField(env, oauthToken, 'tickets', 'ticketNumber', cleanSerial, 2);
+      if (byNum.length > 0) serverTicketDoc = byNum[0];
+    }
+    const baseTicket = serverTicketDoc?.data || cand;
+    if (baseTicket.status === 'used') continue;
+
+    const nowTime = getAbidjanDisplayTime();
+    const nowIso = new Date().toISOString();
+    const usedTicket = sanitizeMealTicketForFirestore({
+      ...baseTicket,
+      ticketNumber: cleanSerial,
+      studentName: stCoords.displayName,
+      studentMatricule: stCoords.matricule,
+      status: 'used',
+      usedTime: nowTime,
+      usedAtIso: nowIso,
+    });
+
+    const scanLockPayload = {
+      ticketNumber: cleanSerial,
+      ticketId: String(usedTicket.id || cleanSerial),
+      studentMatricule: stCoords.matricule,
+      studentName: stCoords.displayName,
+      dishName: String(usedTicket.dishName || 'Ticket Repas CROU'),
+      scannedAt: nowIso,
+      scannedTime: nowTime,
+      scannedBy: 'p2p-vague',
+    };
+
+    const ops: VaultCommitOp[] = [
+      {
+        type: 'put',
+        col: 'ticket_scans',
+        docId: cleanSerial,
+        data: scanLockPayload,
+        ifNotExists: true,
+      },
+      {
+        type: 'put',
+        col: 'tickets',
+        docId: cleanSerial,
+        data: usedTicket,
+      },
+    ];
+    if (serverTicketDoc && serverTicketDoc.docId && serverTicketDoc.docId !== cleanSerial) {
+      ops.push({
+        type: 'put',
+        col: 'tickets',
+        docId: serverTicketDoc.docId,
+        data: usedTicket,
+      });
+    }
+    if (resolved.studentDoc) {
+      const nextSaved = compactStudentProfileTickets(
+        savedList.map((t: any) =>
+          String(t?.ticketNumber || '').toUpperCase() === cleanSerial ||
+          (usedTicket.id && t?.id === usedTicket.id)
+            ? usedTicket
+            : t
+        )
+      );
+      ops.push({
+        type: 'put',
+        col: 'students',
+        docId: resolved.studentDoc.docId,
+        data: { savedTickets: nextSaved, lastSync: nowIso },
+        merge: true,
+      });
+    }
+
+    try {
+      await vaultCommit(env, ops);
+    } catch (commitErr: any) {
+      if (commitErr instanceof ConflictError || commitErr?.alreadyExists || commitErr?.status === 409) {
+        continue;
+      }
+      throw commitErr;
+    }
+
+    const updatedLedger = await updateDailyLedgerOnScanServer(env, oauthToken, usedTicket);
+    await emitLiveEvents(env, [
+      {
+        scope: 'student',
+        matricule: stCoords.matricule,
+        event: 'ticket:used',
+        payload: {
+          ticketNumber: cleanSerial,
+          usedTime: usedTicket.usedTime,
+          dishName: usedTicket.dishName,
+        },
+      },
+      {
+        scope: 'admin',
+        event: 'scan:new',
+        versionChannel: 'ledger',
+        payload: {
+          ticketNumber: cleanSerial,
+          matricule: stCoords.matricule,
+          studentName: stCoords.displayName,
+          dishName: usedTicket.dishName,
+          mealsValidated: updatedLedger?.mealsValidated,
+        },
+      },
+      {
+        scope: 'admin',
+        event: 'students:updated',
+        versionChannel: 'students',
+        payload: { matricule: stCoords.matricule },
+      },
+    ]);
+
+    return { outcome: 'valid', ticket: usedTicket, studentCoordinates: stCoords };
+  }
+
+  return {
+    outcome: 'no_ticket',
+    message: 'Aucun ticket actif',
+    studentCoordinates: stCoords,
+  };
 }
 
 async function handleTurnstileP2pSessionPost(request: Request, env: any): Promise<Response> {
@@ -5107,7 +5336,7 @@ async function handleTurnstileP2pSessionPost(request: Request, env: any): Promis
       .replace(/[^A-Z0-9]/g, '')
       .slice(0, 8);
     if (!sessionCode) {
-      return jsonResponse({ success: false, error: 'Code session P2P manquant.' }, 400);
+      return jsonResponse({ success: false, error: 'Code session manquant.' }, 400);
     }
 
     if (!active) {
@@ -5119,12 +5348,17 @@ async function handleTurnstileP2pSessionPost(request: Request, env: any): Promis
       sessionCode,
       canteenId: String(body?.canteenId || 'resto-upgc-1'),
       canteenName: String(body?.canteenName || 'Resto U UPGC Korhogo'),
+      targetCount: body?.targetCount,
+      strictGeo: body?.strictGeo,
+      adminLat: body?.adminLat,
+      adminLng: body?.adminLng,
+      reset: Boolean(body?.reset),
     });
     return jsonResponse({
       success: Boolean(res?.ok),
       active: true,
       sessionCode,
-      count: Number(res?.count || 1),
+      session: res?.session || null,
     });
   } catch (err: any) {
     return jsonResponse({ success: false, error: err?.message || 'Erreur session P2P.' }, 500);
@@ -5139,13 +5373,13 @@ async function handleTurnstileP2pActiveGet(request: Request, env: any): Promise<
     const oauthToken = await getServiceAccountTokenOptional(env);
     const student = await resolveAuthenticatedStudentForP2p(request, env, oauthToken);
     if (!student) {
-      return jsonResponse({ success: false, error: 'Connexion étudiante requise.' }, 401);
+      return jsonResponse({ success: false, error: 'Connexion requise.' }, 401);
     }
     const res = await callLiveHubP2p(env, '/p2p/active', 'GET');
     const sessions = Array.isArray(res?.sessions) ? res.sessions : [];
     return jsonResponse({ success: true, sessions });
   } catch (err: any) {
-    return jsonResponse({ success: false, error: err?.message || 'Erreur lecture tourniquets P2P.' }, 500);
+    return jsonResponse({ success: false, error: err?.message || 'Erreur tourniquets.' }, 500);
   }
 }
 
@@ -5158,26 +5392,13 @@ async function handleTurnstileP2pSendPost(request: Request, env: any): Promise<R
     const oauthToken = await getServiceAccountTokenOptional(env);
     const student = await resolveAuthenticatedStudentForP2p(request, env, oauthToken, body?.syncToken);
     if (!student) {
-      return jsonResponse({ success: false, error: 'Authentification requise pour envoyer un passage P2P.' }, 401);
+      return jsonResponse({ success: false, error: 'Connexion requise.' }, 401);
     }
 
     if (!student.matricule || student.matricule.startsWith('FB-')) {
       return jsonResponse(
-        {
-          success: false,
-          error: 'Complétez d’abord votre vrai matricule UPGC dans votre Profil avant d’utiliser le Peer-to-Peer.',
-        },
+        { success: false, error: 'Complétez votre matricule UPGC dans votre Profil.' },
         400
-      );
-    }
-
-    if (student.studentDoc?.data?.isBlocked) {
-      return jsonResponse(
-        {
-          success: false,
-          error: 'Votre compte est actuellement bloqué. Adressez-vous au guichet CROU.',
-        },
-        403
       );
     }
 
@@ -5187,52 +5408,163 @@ async function handleTurnstileP2pSendPost(request: Request, env: any): Promise<R
       .replace(/[^A-Z0-9]/g, '')
       .slice(0, 8);
     if (!sessionCode) {
-      return jsonResponse({ success: false, error: 'Saisissez le code P2P affiché sur l’écran du tourniquet.' }, 400);
+      return jsonResponse({ success: false, error: 'Saisissez le code affiché au tourniquet.' }, 400);
     }
 
-    const activeRes = await callLiveHubP2p(env, '/p2p/active', 'GET');
-    const sessions: any[] = Array.isArray(activeRes?.sessions) ? activeRes.sessions : [];
-    const matchedSession = sessions.find((sess) => String(sess?.sessionCode || '').toUpperCase() === sessionCode);
-    if (!matchedSession) {
+    const sessionLookup = await callLiveHubP2p(env, '/p2p/get', 'POST', { sessionCode });
+    const session = sessionLookup?.session;
+    if (!session) {
       return jsonResponse(
-        {
-          success: false,
-          error: `Aucun tourniquet actif avec le code P2P ${sessionCode}. Vérifiez l’écran du contrôleur.`,
-        },
+        { success: false, error: `Code ${sessionCode} inactif ou expiré.` },
         404
       );
     }
 
-    const nowIso = new Date().toISOString();
-    if (student.studentDoc && !student.studentDoc.data?.nfcP2pEnabled) {
-      await vaultPutDoc(
-        env,
-        'students',
-        student.studentDoc.docId,
-        { nfcP2pEnabled: true, nfcP2pUpdatedAt: nowIso },
-        { merge: true }
-      ).catch(() => {});
+    // Anti-intrus : contrôle périmètre GPS (contrôleur <= 95m ou Resto U <= 110m)
+    const lat = typeof body?.lat === 'number' && Number.isFinite(body.lat) ? body.lat : null;
+    const lng = typeof body?.lng === 'number' && Number.isFinite(body.lng) ? body.lng : null;
+    let gpsVerified = false;
+    let distanceMeters: number | undefined;
+
+    if (lat !== null && lng !== null) {
+      const distances: number[] = [];
+      if (typeof session.adminLat === 'number' && typeof session.adminLng === 'number') {
+        distances.push(haversineDistanceMeters(lat, lng, session.adminLat, session.adminLng));
+      }
+      const canteenGeo = CANTEENS_GEO[session.canteenId] || CANTEENS_GEO['resto-upgc-1'];
+      if (canteenGeo) {
+        distances.push(haversineDistanceMeters(lat, lng, canteenGeo.lat, canteenGeo.lng));
+      }
+      if (distances.length > 0) {
+        distanceMeters = Math.round(Math.min(...distances));
+        if (distanceMeters > 110) {
+          return jsonResponse(
+            {
+              success: false,
+              error: `Hors zone réfectoire (${distanceMeters} m). Approchez-vous du tourniquet.`,
+            },
+            403
+          );
+        }
+        gpsVerified = true;
+      }
+    } else if (session.strictGeo) {
+      return jsonResponse(
+        {
+          success: false,
+          error: 'Position GPS requise pour éviter les validations à distance.',
+        },
+        403
+      );
     }
 
-    await emitLiveEvent(env, {
-      scope: 'admin',
-      event: 'turnstile:p2p-tap',
-      payload: {
-        sessionCode,
-        matricule: student.matricule,
-        displayName: student.displayName,
-        rawText: `MAT:${student.matricule}`,
-        sentAt: nowIso,
-      },
+    // Verrou atomique par vague (anti double-appui & limite de capacité)
+    const claimRes = await callLiveHubP2p(env, '/p2p/claim', 'POST', {
+      sessionCode,
+      matricule: student.matricule,
     });
 
-    return jsonResponse({
-      success: true,
-      matricule: student.matricule,
-      sessionCode,
-      message: `Passage Peer-to-Peer envoyé (${student.matricule}) au tourniquet ${sessionCode} !`,
-    });
+    if (claimRes?.alreadyInWave && claimRes?.entry) {
+      const existing: WaveEntry = claimRes.entry;
+      return jsonResponse({
+        success: existing.status === 'valid',
+        alreadyValidated: true,
+        status: existing.status,
+        entry: existing,
+        message:
+          existing.status === 'valid'
+            ? `Déjà validé (#${existing.rank}/${session.targetCount}).`
+            : `Déjà vérifié : ${existing.message}`,
+      });
+    }
+
+    if (!claimRes?.ok) {
+      return jsonResponse(
+        { success: false, error: claimRes?.error || 'Impossible de rejoindre cette vague.' },
+        claimRes?.waveFull ? 409 : 400
+      );
+    }
+
+    try {
+      const validation = await consumeOneValidTicketForWave(
+        env,
+        oauthToken,
+        student.studentDoc,
+        student.matricule,
+        student.displayName
+      );
+
+      const nowTime = getAbidjanDisplayTime();
+      const entryDraft: WaveEntry =
+        validation.outcome === 'valid'
+          ? {
+              rank: 0,
+              matricule: validation.studentCoordinates.matricule,
+              displayName: validation.studentCoordinates.displayName,
+              photoURL: validation.studentCoordinates.photoURL || undefined,
+              status: 'valid',
+              ticketNumber: validation.ticket.ticketNumber,
+              dishName: validation.ticket.dishName,
+              message: 'Validé',
+              source: 'p2p',
+              gpsVerified,
+              ...(distanceMeters !== undefined ? { distanceMeters } : {}),
+              validatedAt: nowTime,
+            }
+          : {
+              rank: 0,
+              matricule: validation.studentCoordinates.matricule,
+              displayName: validation.studentCoordinates.displayName,
+              photoURL: validation.studentCoordinates.photoURL || undefined,
+              status: validation.outcome,
+              message: validation.outcome === 'blocked' ? 'Compte bloqué' : 'Sans ticket',
+              source: 'p2p',
+              gpsVerified,
+              ...(distanceMeters !== undefined ? { distanceMeters } : {}),
+              validatedAt: nowTime,
+            };
+
+      const committed = await callLiveHubP2p(env, '/p2p/commit-entry', 'POST', {
+        sessionCode,
+        entry: entryDraft,
+      });
+      const finalEntry: WaveEntry = committed?.entry || entryDraft;
+
+      if (validation.outcome === 'valid') {
+        if (student.studentDoc && !student.studentDoc.data?.nfcP2pEnabled) {
+          await vaultPutDoc(
+            env,
+            'students',
+            student.studentDoc.docId,
+            { nfcP2pEnabled: true, nfcP2pUpdatedAt: new Date().toISOString() },
+            { merge: true }
+          ).catch(() => {});
+        }
+        return jsonResponse({
+          success: true,
+          status: 'valid',
+          entry: finalEntry,
+          message: `Validé · #${finalEntry.rank}/${session.targetCount}`,
+        });
+      }
+
+      return jsonResponse(
+        {
+          success: false,
+          status: validation.outcome,
+          entry: finalEntry,
+          error: validation.outcome === 'blocked' ? 'Compte bloqué.' : 'Aucun ticket actif.',
+        },
+        400
+      );
+    } catch (innerErr) {
+      await callLiveHubP2p(env, '/p2p/release-claim', 'POST', {
+        sessionCode,
+        matricule: student.matricule,
+      }).catch(() => {});
+      throw innerErr;
+    }
   } catch (err: any) {
-    return jsonResponse({ success: false, error: err?.message || 'Erreur envoi Peer-to-Peer.' }, 500);
+    return jsonResponse({ success: false, error: err?.message || 'Erreur validation.' }, 500);
   }
 }

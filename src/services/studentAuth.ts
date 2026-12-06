@@ -2293,7 +2293,8 @@ export function subscribeToStudentsRegistry(
 export async function verifyTurnstileTicket(
   ticketNumber: string,
   matricule?: string
-): Promise<{
+,
+  waveSessionCode?: string): Promise<{
   status: 'valid' | 'used' | 'invalid' | 'fraud_detected';
   handledByServer?: boolean;
   qrSigned?: boolean;
@@ -2383,6 +2384,7 @@ export async function verifyTurnstileTicket(
           matricule: cleanMat || qrMat,
           ...(badgeMatricule ? { badgeMatricule } : {}),
           ...(nfcUid ? { nfcUid } : {}),
+          ...(waveSessionCode ? { waveSessionCode } : {}),
         })
       }).finally(() => clearTimeout(validateTimer));
       const ct = apiRes.headers.get('content-type') || '';
@@ -5386,10 +5388,30 @@ export async function fetchLiveTicketQrToken(
   }
 }
 
+export interface WaveEntry {
+  rank: number;
+  matricule: string;
+  displayName: string;
+  photoURL?: string;
+  status: 'valid' | 'no_ticket' | 'blocked';
+  ticketNumber?: string;
+  dishName?: string;
+  message: string;
+  source: 'p2p' | 'nfc';
+  gpsVerified: boolean;
+  distanceMeters?: number;
+  validatedAt: string;
+}
+
 export interface TurnstileP2pSessionInfo {
   sessionCode: string;
   canteenId: string;
   canteenName: string;
+  targetCount?: number;
+  entriesCount?: number;
+  validCount?: number;
+  strictGeo?: boolean;
+  entries?: WaveEntry[];
   createdAt?: number;
   expiresAt?: number;
 }
@@ -5398,8 +5420,13 @@ export async function registerTurnstileP2pSession(params: {
   sessionCode: string;
   canteenId?: string;
   canteenName?: string;
+  targetCount?: number;
+  strictGeo?: boolean;
+  adminLat?: number;
+  adminLng?: number;
+  reset?: boolean;
   active?: boolean;
-}): Promise<{ success: boolean; error?: string }> {
+}): Promise<{ success: boolean; session?: TurnstileP2pSessionInfo | null; error?: string }> {
   try {
     const adminHeaders = await buildAdminHeaders();
     if (!adminHeaders) return { success: false, error: 'Session admin requise.' };
@@ -5409,7 +5436,11 @@ export async function registerTurnstileP2pSession(params: {
       body: JSON.stringify(params),
     });
     const data: any = await res.json().catch(() => null);
-    return { success: Boolean(res.ok && data?.success), error: data?.error };
+    return {
+      success: Boolean(res.ok && data?.success),
+      session: data?.session || null,
+      error: data?.error,
+    };
   } catch (err: any) {
     return { success: false, error: err?.message || 'Erreur réseau P2P.' };
   }
@@ -5437,14 +5468,23 @@ export async function fetchActiveTurnstileP2pSessions(
     }
     return { success: false, sessions: [], error: data?.error };
   } catch (err: any) {
-    return { success: false, sessions: [], error: err?.message || 'Erreur réseau P2P.' };
+    return { success: false, sessions: [], error: err?.message || 'Erreur réseau.' };
   }
 }
 
 export async function sendStudentTurnstileP2pTap(params: {
   sessionCode: string;
+  lat?: number;
+  lng?: number;
   currentProfile: UserProfile;
-}): Promise<{ success: boolean; message?: string; error?: string }> {
+}): Promise<{
+  success: boolean;
+  alreadyValidated?: boolean;
+  status?: 'valid' | 'no_ticket' | 'blocked';
+  entry?: WaveEntry;
+  message?: string;
+  error?: string;
+}> {
   try {
     try {
       await (auth as any).authStateReady?.();
@@ -5461,15 +5501,25 @@ export async function sendStudentTurnstileP2pTap(params: {
       headers,
       body: JSON.stringify({
         sessionCode: params.sessionCode,
+        ...(typeof params.lat === 'number' && typeof params.lng === 'number'
+          ? { lat: params.lat, lng: params.lng }
+          : {}),
         ...(syncTok ? { syncToken: syncTok } : {}),
       }),
     });
     const data: any = await res.json().catch(() => null);
-    if (res.ok && data?.success) {
-      return { success: true, message: data.message };
+    if (data) {
+      return {
+        success: Boolean(res.ok && data.success),
+        alreadyValidated: Boolean(data.alreadyValidated),
+        status: data.status,
+        entry: data.entry,
+        message: data.message,
+        error: data.error,
+      };
     }
-    return { success: false, error: data?.error || 'Impossible d’envoyer le passage Peer-to-Peer.' };
+    return { success: false, error: 'Impossible de valider.' };
   } catch (err: any) {
-    return { success: false, error: err?.message || 'Erreur réseau Peer-to-Peer.' };
+    return { success: false, error: err?.message || 'Erreur réseau.' };
   }
 }
