@@ -117,6 +117,8 @@ export interface UserProfile {
   phone?: string;
   university?: string;
   campus?: string;
+  nfcTagId?: string;
+  nfcUpdatedAt?: string;
   role: 'student' | 'admin' | 'staff';
   balance: number; // In FCFA
   savedTickets: MealTicket[];

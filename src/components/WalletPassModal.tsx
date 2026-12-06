@@ -203,6 +203,13 @@ export const WalletPassModal: React.FC<Props> = ({
 
   const handleWriteNfcTag = async () => {
     if (isWritingNfc || !ticket) return;
+    if (!nfcSupported) {
+      triggerHaptic('light');
+      setInfoNotice(
+        'L’écriture NFC directe nécessite un téléphone Android avec Google Chrome (HTTPS). Vous pouvez aussi associer l’UID d’une carte NFC depuis votre Profil.'
+      );
+      return;
+    }
     setIsWritingNfc(true);
     setInfoNotice('Approchez votre badge ou carte NFC (NTAG213) du dos de ce téléphone Android...');
     triggerHaptic('light');
@@ -357,25 +364,23 @@ export const WalletPassModal: React.FC<Props> = ({
                 </button>
               </div>
 
-              {nfcSupported && (
-                <button
-                  type="button"
-                  disabled={isWritingNfc}
-                  onClick={handleWriteNfcTag}
-                  className="ios-btn-spring w-full min-h-[46px] px-4 rounded-[15px] bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[13.5px] flex items-center justify-center gap-2 shadow-sm disabled:opacity-60"
-                >
-                  {isWritingNfc ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : (
-                    <SmartphoneNfc className="w-4 h-4" />
-                  )}
-                  <span>
-                    {isWritingNfc
-                      ? 'Approchez la carte NFC du téléphone...'
-                      : 'Programmer ma carte / badge NFC'}
-                  </span>
-                </button>
-              )}
+              <button
+                type="button"
+                disabled={isWritingNfc}
+                onClick={handleWriteNfcTag}
+                className="ios-btn-spring w-full min-h-[46px] px-4 rounded-[15px] bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[13.5px] flex items-center justify-center gap-2 shadow-sm disabled:opacity-60"
+              >
+                {isWritingNfc ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <SmartphoneNfc className="w-4 h-4" />
+                )}
+                <span>
+                  {isWritingNfc
+                    ? 'Approchez la carte NFC du téléphone...'
+                    : 'Programmer ma carte / badge NFC'}
+                </span>
+              </button>
 
               {infoNotice && (
                 <div className="p-3.5 rounded-[16px] bg-[var(--ios-bg)] border border-[var(--ios-border)] flex items-start gap-2.5 text-[12.5px] text-[var(--ios-fg-secondary)] leading-snug">

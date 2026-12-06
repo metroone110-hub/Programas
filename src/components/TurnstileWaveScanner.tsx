@@ -330,7 +330,17 @@ export const TurnstileWaveScanner: React.FC<Props> = ({
           }
           lastNfcTapRef.current = { key: tapKey, at: now };
           setNfcStatusMsg(null);
-          processDecodedTicketRef.current(tag.rawText, 'nfc');
+          const hasKnownPayload =
+            Boolean(tag.badgeMatricule) ||
+            /CROUK-|\bP3\||"tkt"|tkt=|MAT:|BADGE:|badge_mat=/i.test(tag.rawText || '');
+          const payloadToVerify = hasKnownPayload
+            ? tag.rawText
+            : tag.serialNumber
+            ? `NFCUID:${tag.serialNumber.toUpperCase()}`
+            : tag.rawText;
+          if (payloadToVerify) {
+            processDecodedTicketRef.current(payloadToVerify, 'nfc');
+          }
         },
         (errMsg) => {
           setNfcStatusMsg(errMsg);

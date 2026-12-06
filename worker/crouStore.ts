@@ -515,6 +515,8 @@ export class ProgramasVault extends DurableObject {
             email: String(data.email || ''),
             phone: String(data.phone || ''),
             campus: String(data.campus || 'Campus UPGC Korhogo'),
+            ...(data.nfcTagId ? { nfcTagId: String(data.nfcTagId) } : {}),
+            ...(data.nfcUpdatedAt ? { nfcUpdatedAt: String(data.nfcUpdatedAt) } : {}),
             ...(cleanPhoto ? { photoURL: cleanPhoto } : {}),
             university: String(data.university || 'Université Peleforo Gbon Coulibaly (UPGC)'),
             role: data.role || 'student',

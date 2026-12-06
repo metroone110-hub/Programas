@@ -2158,6 +2158,8 @@ export const App: React.FC = () => {
                       onOpenReceipts={() => setShowReceiptsModal(true)}
                       onOpenAuth={handleOpenAuth}
                       onGoToHomeBuy={() => handleBottomTabChange('home')}
+                      onUpdateUser={(updatedUser) => setUser(updatedUser)}
+                      onToast={showToast}
                       onRefresh={async () => {
                         if (!user) return;
                         lastTicketSyncRef.current = Date.now();

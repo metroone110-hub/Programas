@@ -16,6 +16,7 @@ import { motion } from 'framer-motion';
 import { AnimatedNumber, Reveal, SwapPresence, TabPill, spring, staggerChild, staggerParent } from '../motion/kit';
 import { AnimatedTitle } from './AnimatedTitle';
 import { UserAvatar } from './UserAvatar';
+import { StudentNfcBadgeCard } from './StudentNfcBadgeCard';
 
 interface Props {
   user: UserProfile | null;
@@ -25,6 +26,8 @@ interface Props {
   onOpenAuth: () => void;
   onGoToHomeBuy: () => void;
   onRefresh?: () => Promise<void>;
+  onUpdateUser?: (user: UserProfile) => void;
+  onToast?: (msg: string) => void;
 }
 
 export const TicketsView: React.FC<Props> = React.memo(({
@@ -34,7 +37,9 @@ export const TicketsView: React.FC<Props> = React.memo(({
   onOpenReceipts,
   onOpenAuth,
   onGoToHomeBuy,
-  onRefresh
+  onRefresh,
+  onUpdateUser,
+  onToast
 }) => {
   const [filter, setFilter] = useState<'valid' | 'used' | 'all'>('valid');
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -183,6 +188,13 @@ export const TicketsView: React.FC<Props> = React.memo(({
           );
         })}
       </div>
+
+      <StudentNfcBadgeCard
+        user={user}
+        onUpdateUser={onUpdateUser}
+        onToast={onToast}
+        compact
+      />
 
       {/* Perforated Tickets List */}
       <SwapPresence contentKey={`tickets-${filter}-${filteredTickets.length}`}>

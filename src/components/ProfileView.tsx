@@ -32,6 +32,7 @@ import { ThemeMode } from '../utils/theme';
 import { AnimatePresence, motion } from 'framer-motion';
 import { AnimatedNumber, Reveal, TabPill, easeIOS, spring } from '../motion/kit';
 import { AnimatedTitle } from './AnimatedTitle';
+import { StudentNfcBadgeCard } from './StudentNfcBadgeCard';
 
 interface Props {
   user: UserProfile | null;
@@ -414,6 +415,12 @@ export const ProfileView: React.FC<Props> = React.memo(({
               </AnimatePresence>
             </div>
           )}
+
+          <StudentNfcBadgeCard
+            user={user}
+            onUpdateUser={onUpdateUser}
+            onToast={onToast}
+          />
 
           {needsCloudSync && (
             <div className="ios-card p-4 border-amber-500/40 bg-amber-500/10 space-y-3">

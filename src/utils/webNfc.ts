@@ -12,6 +12,14 @@ export function isWebNfcSupported(): boolean {
   );
 }
 
+export function normalizeNfcTagId(raw?: string): string {
+  return String(raw || "")
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9:_-]/g, "")
+    .slice(0, 64);
+}
+
 export function isIosDevice(): boolean {
   if (typeof navigator === 'undefined') return false;
   return (
@@ -119,7 +127,7 @@ export async function startNfcTicketListener(
     'reading',
     (event: any) => {
       const decoded = decodeNdefReadingEvent(event);
-      if (decoded.rawText) {
+      if (decoded.rawText || decoded.serialNumber) {
         onTagDetected(decoded);
       } else {
         onError?.('Badge NFC vierge ou format non reconnu par Programas.');
@@ -224,4 +232,96 @@ export async function writeNfcBadgeOrTicket(params: {
   } finally {
     window.clearTimeout(timeout);
   }
+}
+
+export async function readSingleNfcCard(timeoutMs = 15000): Promise<{
+  ok: boolean;
+  serialNumber?: string;
+  rawText?: string;
+  badgeMatricule?: string;
+  message: string;
+}> {
+  if (!isWebNfcSupported()) {
+    return {
+      ok: false,
+      message: isIosDevice()
+        ? "La lecture NFC directe nécessite un téléphone Android sous Google Chrome."
+        : "Web NFC non disponible sur ce navigateur (utilisez Android Chrome en HTTPS).",
+    };
+  }
+  const NDEFReaderCtor = (window as any).NDEFReader;
+  const reader = new NDEFReaderCtor();
+  const controller = new AbortController();
+
+  return await new Promise((resolve) => {
+    let settled = false;
+    const finish = (res: {
+      ok: boolean;
+      serialNumber?: string;
+      rawText?: string;
+      badgeMatricule?: string;
+      message: string;
+    }) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      try {
+        controller.abort();
+      } catch {}
+      resolve(res);
+    };
+
+    const timer = window.setTimeout(() => {
+      finish({
+        ok: false,
+        message: "Délai expiré (15s). Approchez la carte NFC plus près du dos du téléphone.",
+      });
+    }, timeoutMs);
+
+    reader.addEventListener(
+      "reading",
+      (event: any) => {
+        const decoded = decodeNdefReadingEvent(event);
+        const uid = normalizeNfcTagId(decoded.serialNumber);
+        if (uid || decoded.rawText) {
+          finish({
+            ok: true,
+            serialNumber: uid || undefined,
+            rawText: decoded.rawText || undefined,
+            badgeMatricule: decoded.badgeMatricule,
+            message: uid
+              ? `Carte NFC lue avec succès (UID : ${uid}).`
+              : `Badge NFC lu avec succès (${decoded.rawText}).`,
+          });
+        } else {
+          finish({
+            ok: false,
+            message: "Carte détectée mais aucun identifiant exploitable.",
+          });
+        }
+      },
+      { signal: controller.signal }
+    );
+
+    reader.addEventListener(
+      "readingerror",
+      () => {
+        finish({
+          ok: false,
+          message: "Lecture interrompue. Maintenez la carte NFC 1 seconde contre l’arrière du téléphone.",
+        });
+      },
+      { signal: controller.signal }
+    );
+
+    reader.scan({ signal: controller.signal }).catch((err: any) => {
+      if (err?.name === "NotAllowedError") {
+        finish({ ok: false, message: "Permission NFC refusée. Activez le NFC dans les réglages Android." });
+      } else if (err?.name === "NotSupportedError" || err?.name === "NotReadableError") {
+        finish({ ok: false, message: "Puce NFC désactivée ou absente sur cet appareil." });
+      } else {
+        finish({ ok: false, message: err?.message || "Impossible de démarrer la lecture NFC." });
+      }
+    });
+  });
 }

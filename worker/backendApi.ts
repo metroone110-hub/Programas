@@ -1479,6 +1479,10 @@ async function handleValidateTicketPost(request: Request, env: any): Promise<Res
     let matriculeInput = String(body?.matricule || '').trim();
 
     let badgeMat = String(body?.badgeMatricule || '').trim().toUpperCase();
+    let nfcUid = String(body?.nfcUid || '').trim().toUpperCase().replace(/[^A-Z0-9:_-]/g, '');
+    if (!nfcUid && /^NFCUID:/i.test(rawInput)) {
+      nfcUid = rawInput.replace(/^NFCUID:/i, '').trim().toUpperCase().replace(/[^A-Z0-9:_-]/g, '');
+    }
     if (!badgeMat && rawInput) {
       const matPrefixMatch = rawInput.match(/^(?:MAT|BADGE)\s*[:=]\s*([A-Z0-9-]{4,24})$/i);
       if (matPrefixMatch) {
@@ -1493,6 +1497,18 @@ async function handleValidateTicketPost(request: Request, env: any): Promise<Res
       } else if (rawInput.includes('badge_mat=')) {
         const m = rawInput.match(/badge_mat=([A-Za-z0-9-_]+)/);
         if (m) badgeMat = m[1].trim().toUpperCase();
+      }
+    }
+
+    if (!badgeMat && nfcUid && !/CROUK-\d{4}-\d{6}/i.test(rawInput)) {
+      const nfcMatches = await vaultQueryField(env, oauthToken, 'students', 'nfcTagId', nfcUid, 3);
+      if (nfcMatches.length > 0 && nfcMatches[0]?.data?.matricule) {
+        badgeMat = String(nfcMatches[0].data.matricule).trim().toUpperCase();
+      } else {
+        return jsonResponse({
+          status: 'invalid',
+          message: `Carte NFC non enregistrée (${nfcUid}). L’étudiant doit associer sa carte dans son Profil.`,
+        });
       }
     }
 
@@ -2038,6 +2054,15 @@ async function handleStudentUpdateProfilePost(request: Request, env: any): Promi
     const newName = String(body?.displayName || currentDoc?.data?.displayName || fbUser?.displayName || '').trim();
     const newPhone = String(body?.phone ?? currentDoc?.data?.phone ?? '').trim();
     const newCampus = String(body?.campus || currentDoc?.data?.campus || 'Campus UPGC Korhogo').trim();
+    const hasNfcTagField = Object.prototype.hasOwnProperty.call(body || {}, 'nfcTagId');
+    let nextNfcTagId = String(currentDoc?.data?.nfcTagId || '').trim().toUpperCase();
+    if (hasNfcTagField) {
+      nextNfcTagId = String(body?.nfcTagId || '')
+        .trim()
+        .toUpperCase()
+        .replace(/[^A-Z0-9:_-]/g, '')
+        .slice(0, 64);
+    }
     const hasPhotoField =
       Object.prototype.hasOwnProperty.call(body || {}, 'photoURL') && typeof body?.photoURL === 'string';
     let nextPhotoURL = sanitizePhotoUrl(currentDoc?.data?.photoURL);
@@ -2114,6 +2139,23 @@ async function handleStudentUpdateProfilePost(request: Request, env: any): Promi
     }
 
     const targetDocId = currentDoc?.docId || sanitizeMatriculeId(newMat);
+    if (hasNfcTagField && nextNfcTagId) {
+      const nfcOwners = await vaultQueryField(env, oauthToken, 'students', 'nfcTagId', nextNfcTagId, 4);
+      const foreignOwner = nfcOwners.find(
+        (doc) =>
+          doc.docId !== targetDocId &&
+          normMat(String(doc.data?.matricule || '')) !== normMat(newMat)
+      );
+      if (foreignOwner) {
+        return jsonResponse(
+          {
+            success: false,
+            error: `Ce badge NFC (${nextNfcTagId}) est déjà associé à un autre compte étudiant.`,
+          },
+          409
+        );
+      }
+    }
     const nowIso = new Date().toISOString();
     const activeUid = fbUser?.uid || currentDoc?.data?.firebaseUid || currentDoc?.data?.uid || newMat;
 
@@ -2138,6 +2180,8 @@ async function handleStudentUpdateProfilePost(request: Request, env: any): Promi
       email: currentDoc?.data?.email || fbUser?.email || `${newMat.toLowerCase()}@upgc.ci`,
       phone: newPhone,
       campus: newCampus,
+      nfcTagId: nextNfcTagId,
+      ...(hasNfcTagField ? { nfcUpdatedAt: nowIso } : currentDoc?.data?.nfcUpdatedAt ? { nfcUpdatedAt: currentDoc.data.nfcUpdatedAt } : {}),
       photoURL: nextPhotoURL,
       university: currentDoc?.data?.university || 'Université Peleforo Gbon Coulibaly (UPGC)',
       role: currentDoc?.data?.role || 'student',

@@ -2306,6 +2306,10 @@ export async function verifyTurnstileTicket(
   let cleanTicketNo = rawInput;
   let cleanMat = (matricule || '').trim().toUpperCase();
   let badgeMatricule = '';
+  let nfcUid = '';
+  if (/^NFCUID:/i.test(rawInput)) {
+    nfcUid = rawInput.replace(/^NFCUID:/i, '').trim().toUpperCase().replace(/[^A-Z0-9:_-]/g, '');
+  }
   let parsedPayload: any = null;
 
   const badgeMatch = rawInput.match(/^(?:MAT|BADGE)\s*[:=]\s*([A-Z0-9-]{4,24})$/i);
@@ -2378,6 +2382,7 @@ export async function verifyTurnstileTicket(
           ticketNumber: rawInput,
           matricule: cleanMat || qrMat,
           ...(badgeMatricule ? { badgeMatricule } : {}),
+          ...(nfcUid ? { nfcUid } : {}),
         })
       }).finally(() => clearTimeout(validateTimer));
       const ct = apiRes.headers.get('content-type') || '';
@@ -3529,6 +3534,7 @@ export async function updateStudentCoordinatesOnServer(params: {
   phone?: string;
   campus?: string;
   photoURL?: string;
+  nfcTagId?: string;
   currentProfile: UserProfile;
 }): Promise<{ success: boolean; queuedOffline?: boolean; user?: UserProfile; error?: string }> {
   try {
@@ -3548,6 +3554,7 @@ export async function updateStudentCoordinatesOnServer(params: {
       phone: params.phone,
       campus: params.campus,
       ...(params.photoURL !== undefined ? { photoURL: params.photoURL } : {}),
+      ...(params.nfcTagId !== undefined ? { nfcTagId: params.nfcTagId } : {}),
       ...(syncTok ? { syncToken: syncTok } : {})
     };
 
@@ -3557,6 +3564,10 @@ export async function updateStudentCoordinatesOnServer(params: {
       const cleanPhone = params.phone !== undefined ? params.phone.trim() : (params.currentProfile.phone || '');
       const cleanCampus = (params.campus !== undefined ? params.campus : (params.currentProfile.campus || 'Campus UPGC Korhogo')).trim();
       const nextPhoto = params.photoURL !== undefined ? params.photoURL : params.currentProfile.photoURL;
+      const nextNfcTagId =
+        params.nfcTagId !== undefined
+          ? params.nfcTagId.trim().toUpperCase().replace(/[^A-Z0-9:_-]/g, '').slice(0, 64)
+          : params.currentProfile.nfcTagId;
       const optimisticUser: UserProfile = {
         ...params.currentProfile,
         matricule: cleanMat || params.currentProfile.matricule,
@@ -3564,6 +3575,7 @@ export async function updateStudentCoordinatesOnServer(params: {
         phone: cleanPhone,
         campus: cleanCampus,
         photoURL: nextPhoto || undefined,
+        nfcTagId: nextNfcTagId || undefined,
       };
       saveLocalUserProfile(optimisticUser);
       updateStudentInLocalRegistry(optimisticUser);
