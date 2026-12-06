@@ -202,32 +202,11 @@ export const WalletPassModal: React.FC<Props> = ({
   };
 
   const handleWriteNfcTag = async () => {
-    if (isWritingNfc || !ticket) return;
-    if (!nfcSupported) {
-      triggerHaptic('light');
-      setInfoNotice(
-        'L’écriture NFC directe nécessite un téléphone Android avec Google Chrome (HTTPS). Vous pouvez aussi associer l’UID d’une carte NFC depuis votre Profil.'
-      );
-      return;
-    }
-    setIsWritingNfc(true);
-    setInfoNotice('Approchez votre badge ou carte NFC (NTAG213) du dos de ce téléphone Android...');
+    if (!ticket) return;
     triggerHaptic('light');
-    try {
-      const res = await writeNfcBadgeOrTicket({
-        mode: 'badge',
-        matricule: passData.studentMatricule,
-      });
-      setInfoNotice(res.message);
-      if (res.ok) {
-        triggerHaptic('success');
-        onToast?.(res.message);
-      } else {
-        triggerHaptic('error');
-      }
-    } finally {
-      setIsWritingNfc(false);
-    }
+    setInfoNotice(
+      `Mode Peer-to-Peer actif pour MAT:${passData.studentMatricule}. Utilisez l’onglet Profil ou Mes tickets → Pass Peer-to-Peer NFC (.mat) pour passer directement de téléphone à téléphone sans carte.`
+    );
   };
 
   return (
@@ -376,9 +355,7 @@ export const WalletPassModal: React.FC<Props> = ({
                   <SmartphoneNfc className="w-4 h-4" />
                 )}
                 <span>
-                  {isWritingNfc
-                    ? 'Approchez la carte NFC du téléphone...'
-                    : 'Programmer ma carte / badge NFC'}
+                  {'Passer en mode Peer-to-Peer (.mat)'}
                 </span>
               </button>
 

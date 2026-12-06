@@ -22,7 +22,8 @@ import jsQR from 'jsqr';
 import { prepareZXingModule, readBarcodes, type ReaderOptions } from 'zxing-wasm/reader';
 import zxingWasmUrl from 'zxing-wasm/reader/zxing_reader.wasm?url';
 import { MealTicket } from '../types';
-import { verifyTurnstileTicket, StudentCoordinates } from '../services/studentAuth';
+import { verifyTurnstileTicket, registerTurnstileP2pSession, StudentCoordinates } from '../services/studentAuth';
+import { subscribeLiveEvents } from '../services/liveSync';
 import { recordMealValidatedInLedger } from '../services/dailyLedger';
 import { sendTurnstileScanPing } from '../services/queueRadar';
 import { soundSynthesizer } from '../utils/audioFeedback';
@@ -177,6 +178,8 @@ export const TurnstileWaveScanner: React.FC<Props> = ({
   const lastNfcTapRef = useRef<{ key: string; at: number }>({ key: '', at: 0 });
   const [nfcListening, setNfcListening] = useState<boolean>(false);
   const [nfcStatusMsg, setNfcStatusMsg] = useState<string | null>(null);
+  const [p2pSessionCode] = useState<string>(() => String(Math.floor(1000 + Math.random() * 9000)));
+  const [p2pSessionActive, setP2pSessionActive] = useState<boolean>(false);
 
   const [cameraStatus, setCameraStatus] = useState<CameraLifecycleState>('idle');
   const [isCameraActive, setIsCameraActive] = useState<boolean>(false);
@@ -1320,6 +1323,50 @@ export const TurnstileWaveScanner: React.FC<Props> = ({
     }
   }, [isWaveModalOpen, waveTab, verdict.status, nfcSupported, startNfcListener, stopNfcListener]);
 
+  // Session Peer-to-Peer Turnstile (ProgramasLiveHub) active dès que l'onglet NFC / P2P est ouvert
+  useEffect(() => {
+    if (!isWaveModalOpen || waveTab !== 'nfc') {
+      setP2pSessionActive(false);
+      void registerTurnstileP2pSession({ sessionCode: p2pSessionCode, active: false });
+      return;
+    }
+
+    let cancelled = false;
+    const syncSession = async () => {
+      const res = await registerTurnstileP2pSession({
+        sessionCode: p2pSessionCode,
+        canteenId: 'resto-upgc-1',
+        canteenName: 'Resto U UPGC Korhogo',
+        active: true,
+      });
+      if (!cancelled) {
+        setP2pSessionActive(res.success);
+      }
+    };
+
+    void syncSession();
+    const hb = window.setInterval(() => {
+      void syncSession();
+    }, 35000);
+
+    const unsub = subscribeLiveEvents(['turnstile:p2p-tap'], (msg) => {
+      if (cancelled || isProcessingRef.current) return;
+      const incomingCode = String(msg.payload?.sessionCode || '').trim().toUpperCase();
+      const rawText = String(msg.payload?.rawText || '').trim();
+      if (incomingCode === p2pSessionCode && rawText) {
+        processDecodedTicketRef.current(rawText, 'nfc');
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(hb);
+      unsub();
+      setP2pSessionActive(false);
+      void registerTurnstileP2pSession({ sessionCode: p2pSessionCode, active: false });
+    };
+  }, [isWaveModalOpen, waveTab, p2pSessionCode]);
+
   useEffect(() => {
     return () => {
       stopNfcListener();
@@ -1553,10 +1600,10 @@ export const TurnstileWaveScanner: React.FC<Props> = ({
                     ? 'bg-emerald-600 hover:bg-emerald-500 text-white border-emerald-500 shadow-lg shadow-emerald-600/25'
                     : 'bg-slate-900 hover:bg-slate-800 text-slate-200 border-slate-700'
                 }`}
-                title={nfcSupported ? 'Valider sans caméra par simple contact NFC' : 'Mode NFC (Android Chrome requis)'}
+                title="Validation téléphone à téléphone (Peer-to-Peer & NFC sans carte)"
               >
                 <SmartphoneNfc className="w-5 h-5" />
-                <span>Mode NFC</span>
+                <span>P2P / NFC</span>
               </button>
             </div>
           </div>
@@ -2108,25 +2155,25 @@ export const TurnstileWaveScanner: React.FC<Props> = ({
                 ) : waveTab === 'nfc' ? (
                   <div
                     onClick={(e) => e.stopPropagation()}
-                    className="w-full max-w-sm bg-neutral-900 border border-white/15 rounded-[32px] p-6 text-white text-center space-y-5 shadow-2xl"
+                    className="w-full max-w-sm bg-neutral-900 border border-white/15 rounded-[32px] p-6 text-white text-center space-y-4 shadow-2xl"
                   >
-                    <div className="relative w-24 h-24 mx-auto flex items-center justify-center">
-                      {nfcListening && !isValidating && (
+                    <div className="relative w-20 h-20 mx-auto flex items-center justify-center">
+                      {(nfcListening || p2pSessionActive) && !isValidating && (
                         <div className="absolute inset-0 rounded-full bg-emerald-500/20 animate-ping" />
                       )}
                       <div
-                        className={`relative w-20 h-20 rounded-3xl flex items-center justify-center border ${
+                        className={`relative w-18 h-18 rounded-3xl flex items-center justify-center border p-4 ${
                           isValidating
                             ? 'bg-amber-500/20 border-amber-400/40 text-amber-300'
-                            : nfcListening
+                            : nfcListening || p2pSessionActive
                             ? 'bg-emerald-500/20 border-emerald-400/40 text-emerald-400'
                             : 'bg-white/10 border-white/20 text-slate-300'
                         }`}
                       >
                         {isValidating ? (
-                          <Loader2 className="w-10 h-10 animate-spin" />
+                          <Loader2 className="w-9 h-9 animate-spin" />
                         ) : (
-                          <SmartphoneNfc className="w-10 h-10" />
+                          <SmartphoneNfc className="w-9 h-9" />
                         )}
                       </div>
                     </div>
@@ -2134,27 +2181,33 @@ export const TurnstileWaveScanner: React.FC<Props> = ({
                     <div className="space-y-1.5">
                       <h4 className="font-extrabold text-lg">
                         {isValidating
-                          ? 'Vérification du badge...'
-                          : nfcListening
-                          ? 'Lecteur Web NFC Actif'
-                          : 'Validation Sans Contact NFC'}
+                          ? 'Validation en cours...'
+                          : 'Peer-to-Peer & NFC (Sans carte)'}
                       </h4>
                       <p className="text-xs text-slate-300 leading-relaxed">
                         {isValidating
-                          ? 'Contrôle instantané du ticket sur le serveur CROU...'
+                          ? 'Contrôle instantané du ticket étudiant sur le serveur CROU...'
                           : nfcListening
-                          ? 'Approchez la carte étudiante NFC ou le badge contre le dos de ce smartphone Android (caméra coupée).'
-                          : nfcStatusMsg ||
-                            (nfcSupported
-                              ? 'Appuyez ci-dessous pour activer la détection sans contact.'
-                              : iosDevice
-                              ? 'Web NFC fonctionne sur Android avec Google Chrome. Sur iPhone/iPad, utilisez le scanner QR ou la saisie manuelle.'
-                              : 'Web NFC nécessite Android avec Google Chrome (HTTPS).')}
+                          ? 'Téléphone Android : approchez les deux téléphones dos à dos (NFC HCE) ou utilisez le code Peer-to-Peer ci-dessous.'
+                          : 'L’étudiant envoie son passage depuis son téléphone vers ce tourniquet (aucune carte plastique requise).'}
                       </p>
                     </div>
 
+                    {/* Code P2P universel (iPhone, Android, Web) */}
+                    <div className="p-3.5 rounded-2xl bg-black/60 border border-emerald-500/35 space-y-1">
+                      <span className="block text-[10px] font-extrabold uppercase tracking-[0.14em] text-emerald-300">
+                        {p2pSessionActive ? 'Code Tourniquet Peer-to-Peer Actif' : 'Initialisation canal Peer-to-Peer...'}
+                      </span>
+                      <span className="block font-mono text-3xl font-black tracking-[0.22em] text-white tabular-nums">
+                        {p2pSessionCode}
+                      </span>
+                      <span className="block text-[11px] text-slate-400">
+                        L’étudiant sélectionne ce tourniquet ou saisit ce code
+                      </span>
+                    </div>
+
                     {nfcStatusMsg && nfcListening && (
-                      <div className="p-3 rounded-2xl bg-amber-500/15 border border-amber-400/35 text-amber-200 text-xs font-semibold">
+                      <div className="p-2.5 rounded-2xl bg-amber-500/15 border border-amber-400/35 text-amber-200 text-xs font-semibold">
                         {nfcStatusMsg}
                       </div>
                     )}
@@ -2163,26 +2216,24 @@ export const TurnstileWaveScanner: React.FC<Props> = ({
                       <button
                         type="button"
                         onClick={() => void startNfcListener()}
-                        className="w-full py-3.5 bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs uppercase tracking-wider rounded-2xl shadow-lg transition-all active:scale-95 cursor-pointer flex items-center justify-center gap-2"
+                        className="w-full py-3 bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs uppercase tracking-wider rounded-2xl shadow-lg transition-all active:scale-95 cursor-pointer flex items-center justify-center gap-2"
                       >
                         <SmartphoneNfc className="w-4 h-4" />
-                        <span>Activer le capteur NFC</span>
+                        <span>Activer aussi le capteur NFC</span>
                       </button>
                     )}
 
-                    {!nfcSupported && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setWaveTab('scan');
-                          startCamera();
-                        }}
-                        className="w-full py-3.5 bg-[#ea580c] hover:bg-orange-500 text-white font-black text-xs uppercase tracking-wider rounded-2xl shadow-lg transition-all active:scale-95 cursor-pointer flex items-center justify-center gap-2"
-                      >
-                        <Camera className="w-4 h-4" />
-                        <span>Basculer vers le Scanner QR</span>
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setWaveTab('scan');
+                        startCamera();
+                      }}
+                      className="w-full py-3 bg-white/10 hover:bg-white/15 text-white font-bold text-xs rounded-2xl transition-all cursor-pointer flex items-center justify-center gap-2"
+                    >
+                      <Camera className="w-4 h-4" />
+                      <span>Revenir au Scanner QR</span>
+                    </button>
                   </div>
                 ) : (
                   <div className="w-full max-w-sm bg-neutral-900 border border-white/15 rounded-[32px] p-6 text-white text-center space-y-4 shadow-2xl">

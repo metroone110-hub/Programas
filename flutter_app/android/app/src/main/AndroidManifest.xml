@@ -15,6 +15,7 @@
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
     <uses-feature android:name="android.hardware.nfc" android:required="false" />
+    <uses-feature android:name="android.hardware.nfc.hce" android:required="false" />
 
     <queries>
         <!-- Requis sur Android 11+ pour ouvrir Wave/DexPay et Google Wallet via navigateur système -->
@@ -50,6 +51,17 @@
             </intent-filter>
         </activity>
 
+        <service
+            android:name=".ProgramasNfcHceService"
+            android:exported="true"
+            android:permission="android.permission.BIND_NFC_SERVICE">
+            <intent-filter>
+                <action android:name="android.nfc.cardemulation.action.HOST_APDU_SERVICE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.nfc.cardemulation.host_apdu_service"
+                android:resource="@xml/programas_hce_apdu" />
+        </service>
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />

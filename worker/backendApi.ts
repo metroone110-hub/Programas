@@ -64,7 +64,7 @@ import {
   vaultGetDailyReportMetrics,
   type VaultCommitOp,
 } from './crouStore.ts';
-import { emitLiveEvent, emitLiveEvents } from './liveHub.ts';
+import { emitLiveEvent, emitLiveEvents, callLiveHubP2p } from './liveHub.ts';
 import { handleMysteryGameRequest } from './mysteryGame.ts';
 import { createGoogleWalletSaveUrl, getWalletPassCapabilities } from './walletPass.ts';
 
@@ -1563,10 +1563,19 @@ async function handleValidateTicketPost(request: Request, env: any): Promise<Res
       }
 
       if (!chosenTicketNo) {
+        await emitLiveEvent(env, {
+          scope: 'student',
+          matricule: stCoords.matricule,
+          event: 'turnstile:p2p-error',
+          payload: {
+            status: 'invalid',
+            message: 'Aucun ticket repas actif disponible sur votre compte.',
+          },
+        }).catch(() => {});
         return jsonResponse({
           status: 'invalid',
           studentCoordinates: stCoords,
-          message: `Badge reconnu (${stCoords.displayName} · ${stCoords.matricule}), mais aucun ticket repas actif disponible.`,
+          message: `Pass reconnu (${stCoords.displayName} · ${stCoords.matricule}), mais aucun ticket repas actif disponible.`,
         });
       }
 
@@ -2055,6 +2064,10 @@ async function handleStudentUpdateProfilePost(request: Request, env: any): Promi
     const newPhone = String(body?.phone ?? currentDoc?.data?.phone ?? '').trim();
     const newCampus = String(body?.campus || currentDoc?.data?.campus || 'Campus UPGC Korhogo').trim();
     const hasNfcTagField = Object.prototype.hasOwnProperty.call(body || {}, 'nfcTagId');
+    const hasNfcP2pField = Object.prototype.hasOwnProperty.call(body || {}, 'nfcP2pEnabled');
+    const nextNfcP2pEnabled = hasNfcP2pField
+      ? Boolean(body?.nfcP2pEnabled)
+      : Boolean(currentDoc?.data?.nfcP2pEnabled);
     let nextNfcTagId = String(currentDoc?.data?.nfcTagId || '').trim().toUpperCase();
     if (hasNfcTagField) {
       nextNfcTagId = String(body?.nfcTagId || '')
@@ -2181,6 +2194,8 @@ async function handleStudentUpdateProfilePost(request: Request, env: any): Promi
       phone: newPhone,
       campus: newCampus,
       nfcTagId: nextNfcTagId,
+      nfcP2pEnabled: nextNfcP2pEnabled,
+      ...(hasNfcP2pField ? { nfcP2pUpdatedAt: nowIso } : currentDoc?.data?.nfcP2pUpdatedAt ? { nfcP2pUpdatedAt: currentDoc.data.nfcP2pUpdatedAt } : {}),
       ...(hasNfcTagField ? { nfcUpdatedAt: nowIso } : currentDoc?.data?.nfcUpdatedAt ? { nfcUpdatedAt: currentDoc.data.nfcUpdatedAt } : {}),
       photoURL: nextPhotoURL,
       university: currentDoc?.data?.university || 'Université Peleforo Gbon Coulibaly (UPGC)',
@@ -4243,6 +4258,9 @@ export async function handleBackendApiRequest(request: Request, env: any): Promi
     '/api/admin/canteens',
     '/api/payments/claim',
     '/api/tickets/validate',
+    '/api/turnstile/p2p-session',
+    '/api/turnstile/p2p-active',
+    '/api/turnstile/p2p-send',
     '/api/tickets/live-qr',
     '/api/tickets/wallet-pass',
     '/api/student/lookup',
@@ -4422,6 +4440,15 @@ export async function handleBackendApiRequest(request: Request, env: any): Promi
 
   if (url.pathname === '/api/student/receipts' && request.method === 'POST') {
     return handleStudentReceiptsPost(request, env);
+  }
+  if (url.pathname === '/api/turnstile/p2p-session' && request.method === 'POST') {
+    return handleTurnstileP2pSessionPost(request, env);
+  }
+  if (url.pathname === '/api/turnstile/p2p-active' && request.method === 'GET') {
+    return handleTurnstileP2pActiveGet(request, env);
+  }
+  if (url.pathname === '/api/turnstile/p2p-send' && request.method === 'POST') {
+    return handleTurnstileP2pSendPost(request, env);
   }
   if (url.pathname === '/api/tickets/wallet-pass' && request.method === 'POST') {
     return handleTicketWalletPassPost(request, env);
@@ -5017,5 +5044,195 @@ export async function handleScheduledDailyAdminReport(env: any): Promise<void> {
     }
   } catch (err) {
     console.error('handleScheduledDailyAdminReport error:', err);
+  }
+}
+
+async function resolveAuthenticatedStudentForP2p(
+  request: Request,
+  env: any,
+  oauthToken: string,
+  syncTokenBody?: string
+): Promise<{ matricule: string; displayName: string; studentDoc: { docId: string; data: Record<string, any> } | null } | null> {
+  const authHeader = request.headers.get('Authorization') || '';
+  const syncTok = String(syncTokenBody || request.headers.get('X-Sync-Token') || '').trim();
+
+  if (authHeader.startsWith('Bearer ')) {
+    const fb = await lookupFirebaseUser(authHeader.slice(7).trim());
+    if (isTrustedFbUser(fb)) {
+      const byUid = await vaultQueryField(env, oauthToken, 'students', 'firebaseUid', fb!.uid, 2);
+      let doc = byUid[0] || null;
+      if (!doc && fb!.emailVerified && fb!.email) {
+        doc = await findStudentByEmailAdmin(env, oauthToken, fb!.email);
+      }
+      const mat = String(doc?.data?.matricule || '').trim().toUpperCase();
+      if (mat) {
+        return {
+          matricule: mat,
+          displayName: String(doc?.data?.displayName || fb!.displayName || 'Étudiant UPGC'),
+          studentDoc: doc,
+        };
+      }
+    }
+  }
+
+  if (syncTok) {
+    const verified = await verifyActiveSyncSession(env, oauthToken, syncTok);
+    if (verified && verified.matricule) {
+      return {
+        matricule: String(verified.matricule).trim().toUpperCase(),
+        displayName: String(verified.studentDoc?.data?.displayName || 'Étudiant UPGC'),
+        studentDoc: verified.studentDoc,
+      };
+    }
+  }
+
+  return null;
+}
+
+async function handleTurnstileP2pSessionPost(request: Request, env: any): Promise<Response> {
+  const blocked = await rateLimit(env, request, 'admin');
+  if (blocked) return blocked;
+
+  try {
+    const oauthToken = await getServiceAccountTokenOptional(env);
+    const adminCheck = await verifyAdminAuth(request, env, oauthToken);
+    if (!adminCheck.ok) {
+      return jsonResponse({ success: false, error: adminCheck.message }, adminCheck.status || 401);
+    }
+    const body: any = await request.json().catch(() => ({}));
+    const active = body?.active !== false;
+    const sessionCode = String(body?.sessionCode || '')
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9]/g, '')
+      .slice(0, 8);
+    if (!sessionCode) {
+      return jsonResponse({ success: false, error: 'Code session P2P manquant.' }, 400);
+    }
+
+    if (!active) {
+      await callLiveHubP2p(env, '/p2p/unregister', 'POST', { sessionCode });
+      return jsonResponse({ success: true, active: false, sessionCode });
+    }
+
+    const res = await callLiveHubP2p(env, '/p2p/register', 'POST', {
+      sessionCode,
+      canteenId: String(body?.canteenId || 'resto-upgc-1'),
+      canteenName: String(body?.canteenName || 'Resto U UPGC Korhogo'),
+    });
+    return jsonResponse({
+      success: Boolean(res?.ok),
+      active: true,
+      sessionCode,
+      count: Number(res?.count || 1),
+    });
+  } catch (err: any) {
+    return jsonResponse({ success: false, error: err?.message || 'Erreur session P2P.' }, 500);
+  }
+}
+
+async function handleTurnstileP2pActiveGet(request: Request, env: any): Promise<Response> {
+  const blocked = await rateLimit(env, request, 'ticketView');
+  if (blocked) return blocked;
+
+  try {
+    const oauthToken = await getServiceAccountTokenOptional(env);
+    const student = await resolveAuthenticatedStudentForP2p(request, env, oauthToken);
+    if (!student) {
+      return jsonResponse({ success: false, error: 'Connexion étudiante requise.' }, 401);
+    }
+    const res = await callLiveHubP2p(env, '/p2p/active', 'GET');
+    const sessions = Array.isArray(res?.sessions) ? res.sessions : [];
+    return jsonResponse({ success: true, sessions });
+  } catch (err: any) {
+    return jsonResponse({ success: false, error: err?.message || 'Erreur lecture tourniquets P2P.' }, 500);
+  }
+}
+
+async function handleTurnstileP2pSendPost(request: Request, env: any): Promise<Response> {
+  const blocked = await rateLimit(env, request, 'login');
+  if (blocked) return blocked;
+
+  try {
+    const body: any = await request.json().catch(() => ({}));
+    const oauthToken = await getServiceAccountTokenOptional(env);
+    const student = await resolveAuthenticatedStudentForP2p(request, env, oauthToken, body?.syncToken);
+    if (!student) {
+      return jsonResponse({ success: false, error: 'Authentification requise pour envoyer un passage P2P.' }, 401);
+    }
+
+    if (!student.matricule || student.matricule.startsWith('FB-')) {
+      return jsonResponse(
+        {
+          success: false,
+          error: 'Complétez d’abord votre vrai matricule UPGC dans votre Profil avant d’utiliser le Peer-to-Peer.',
+        },
+        400
+      );
+    }
+
+    if (student.studentDoc?.data?.isBlocked) {
+      return jsonResponse(
+        {
+          success: false,
+          error: 'Votre compte est actuellement bloqué. Adressez-vous au guichet CROU.',
+        },
+        403
+      );
+    }
+
+    const sessionCode = String(body?.sessionCode || '')
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9]/g, '')
+      .slice(0, 8);
+    if (!sessionCode) {
+      return jsonResponse({ success: false, error: 'Saisissez le code P2P affiché sur l’écran du tourniquet.' }, 400);
+    }
+
+    const activeRes = await callLiveHubP2p(env, '/p2p/active', 'GET');
+    const sessions: any[] = Array.isArray(activeRes?.sessions) ? activeRes.sessions : [];
+    const matchedSession = sessions.find((sess) => String(sess?.sessionCode || '').toUpperCase() === sessionCode);
+    if (!matchedSession) {
+      return jsonResponse(
+        {
+          success: false,
+          error: `Aucun tourniquet actif avec le code P2P ${sessionCode}. Vérifiez l’écran du contrôleur.`,
+        },
+        404
+      );
+    }
+
+    const nowIso = new Date().toISOString();
+    if (student.studentDoc && !student.studentDoc.data?.nfcP2pEnabled) {
+      await vaultPutDoc(
+        env,
+        'students',
+        student.studentDoc.docId,
+        { nfcP2pEnabled: true, nfcP2pUpdatedAt: nowIso },
+        { merge: true }
+      ).catch(() => {});
+    }
+
+    await emitLiveEvent(env, {
+      scope: 'admin',
+      event: 'turnstile:p2p-tap',
+      payload: {
+        sessionCode,
+        matricule: student.matricule,
+        displayName: student.displayName,
+        rawText: `MAT:${student.matricule}`,
+        sentAt: nowIso,
+      },
+    });
+
+    return jsonResponse({
+      success: true,
+      matricule: student.matricule,
+      sessionCode,
+      message: `Passage Peer-to-Peer envoyé (${student.matricule}) au tourniquet ${sessionCode} !`,
+    });
+  } catch (err: any) {
+    return jsonResponse({ success: false, error: err?.message || 'Erreur envoi Peer-to-Peer.' }, 500);
   }
 }

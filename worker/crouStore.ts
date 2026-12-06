@@ -517,6 +517,8 @@ export class ProgramasVault extends DurableObject {
             campus: String(data.campus || 'Campus UPGC Korhogo'),
             ...(data.nfcTagId ? { nfcTagId: String(data.nfcTagId) } : {}),
             ...(data.nfcUpdatedAt ? { nfcUpdatedAt: String(data.nfcUpdatedAt) } : {}),
+            ...(data.nfcP2pEnabled !== undefined ? { nfcP2pEnabled: Boolean(data.nfcP2pEnabled) } : {}),
+            ...(data.nfcP2pUpdatedAt ? { nfcP2pUpdatedAt: String(data.nfcP2pUpdatedAt) } : {}),
             ...(cleanPhoto ? { photoURL: cleanPhoto } : {}),
             university: String(data.university || 'Université Peleforo Gbon Coulibaly (UPGC)'),
             role: data.role || 'student',

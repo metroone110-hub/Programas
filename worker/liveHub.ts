@@ -48,7 +48,40 @@ function jsonResp(body: unknown, status = 200): Response {
   });
 }
 
+export interface TurnstileP2pSession {
+  sessionCode: string;
+  canteenId: string;
+  canteenName: string;
+  createdAt: number;
+  expiresAt: number;
+}
+
 export class ProgramasLiveHub extends DurableObject {
+  private p2pSessionsCache: Map<string, TurnstileP2pSession> | null = null;
+
+  private async getP2pSessions(): Promise<Map<string, TurnstileP2pSession>> {
+    if (!this.p2pSessionsCache) {
+      const stored = await this.ctx.storage.get<Record<string, TurnstileP2pSession>>('p2p_sessions');
+      this.p2pSessionsCache = new Map(Object.entries(stored || {}));
+    }
+    const now = Date.now();
+    let changed = false;
+    for (const [code, sess] of this.p2pSessionsCache.entries()) {
+      if (!sess || sess.expiresAt <= now) {
+        this.p2pSessionsCache.delete(code);
+        changed = true;
+      }
+    }
+    if (changed) {
+      await this.ctx.storage.put('p2p_sessions', Object.fromEntries(this.p2pSessionsCache.entries()));
+    }
+    return this.p2pSessionsCache;
+  }
+
+  private async saveP2pSessions(map: Map<string, TurnstileP2pSession>): Promise<void> {
+    this.p2pSessionsCache = map;
+    await this.ctx.storage.put('p2p_sessions', Object.fromEntries(map.entries()));
+  }
   private versionsCache: LiveVersions | null = null;
 
   private async getVersions(): Promise<LiveVersions> {
@@ -150,6 +183,38 @@ export class ProgramasLiveHub extends DurableObject {
       return jsonResp({ ok: true, delivered, versions });
     }
 
+    if (url.pathname === '/p2p/register' && request.method === 'POST') {
+      const body: any = await request.json().catch(() => ({}));
+      const sessionCode = String(body?.sessionCode || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
+      if (!sessionCode) return jsonResp({ ok: false, error: 'Code P2P invalide' }, 400);
+      const map = await this.getP2pSessions();
+      const now = Date.now();
+      map.set(sessionCode, {
+        sessionCode,
+        canteenId: String(body?.canteenId || 'resto-upgc-1').trim(),
+        canteenName: String(body?.canteenName || 'Resto U UPGC Korhogo').trim(),
+        createdAt: now,
+        expiresAt: now + 95000,
+      });
+      await this.saveP2pSessions(map);
+      return jsonResp({ ok: true, sessionCode, count: map.size });
+    }
+
+    if (url.pathname === '/p2p/unregister' && request.method === 'POST') {
+      const body: any = await request.json().catch(() => ({}));
+      const sessionCode = String(body?.sessionCode || '').trim().toUpperCase();
+      const map = await this.getP2pSessions();
+      if (sessionCode) map.delete(sessionCode);
+      await this.saveP2pSessions(map);
+      return jsonResp({ ok: true, count: map.size });
+    }
+
+    if (url.pathname === '/p2p/active' && request.method === 'GET') {
+      const map = await this.getP2pSessions();
+      const sessions = Array.from(map.values()).sort((a, b) => b.createdAt - a.createdAt);
+      return jsonResp({ ok: true, sessions });
+    }
+
     if (url.pathname === '/ws') {
       const upgrade = request.headers.get('Upgrade');
       if (!upgrade || upgrade.toLowerCase() !== 'websocket') {
@@ -207,6 +272,23 @@ export async function emitLiveEvent(env: any, msg: LiveBroadcastPayload): Promis
   } catch (err) {
     console.warn('emitLiveEvent notice:', err);
   }
+}
+
+export async function callLiveHubP2p(
+  env: any,
+  path: '/p2p/register' | '/p2p/unregister' | '/p2p/active',
+  method: 'GET' | 'POST',
+  body?: unknown
+): Promise<any> {
+  const stub = getLiveHubStub(env);
+  if (!stub) return null;
+  const res = await stub.fetch('https://livehub.internal' + path, {
+    method,
+    ...(method === 'POST'
+      ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) }
+      : {}),
+  });
+  return res.json().catch(() => null);
 }
 
 export async function emitLiveEvents(env: any, msgs: LiveBroadcastPayload[]): Promise<void> {

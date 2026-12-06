@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:nfc_manager/nfc_manager.dart';
 import '../services/auth_service.dart';
 import '../services/canteen_service.dart';
 import '../services/ticket_service.dart';
@@ -143,91 +142,81 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Future<void> _writeNfcBadge() async {
-    final user = widget.authService.currentUser;
-    final mat = user?.matricule ?? '';
-    if (mat.isEmpty) return;
+  static const MethodChannel _hceChannel = MethodChannel('ci.crouk.programas/nfc_hce');
 
-    final isAvailable = await NfcManager.instance.isAvailable();
-    if (!mounted) return;
-    if (!isAvailable) {
+  Future<void> _activateNfcP2p() async {
+    final user = widget.authService.currentUser;
+    final mat = (user?.matricule ?? '').trim().toUpperCase();
+    if (mat.isEmpty || mat.startsWith('FB-')) {
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('NFC non disponible ou désactivé sur ce téléphone.'),
+          content: Text('Complétez d’abord votre vrai matricule UPGC dans votre profil.'),
           backgroundColor: AppTheme.danger,
         ),
       );
       return;
     }
 
-    final c = context.pColors;
-    showDialog(
-      context: context,
-      barrierDismissible: false,
-      builder: (ctx) {
-        NfcManager.instance.startSession(
-          onDiscovered: (NfcTag tag) async {
-            try {
-              final ndef = Ndef.from(tag);
-              if (ndef == null || !ndef.isWritable) {
-                throw Exception('Ce sticker/carte NFC est protégé en écriture.');
-              }
-              final message = NdefMessage([
-                NdefRecord.createText('MAT:$mat'),
-              ]);
-              await ndef.write(message);
-              await NfcManager.instance.stopSession();
-              if (ctx.mounted) Navigator.pop(ctx);
-              if (mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    content: Text('Badge NFC encodé avec succès (MAT:$mat) !'),
-                    backgroundColor: AppTheme.success,
-                  ),
-                );
-              }
-            } catch (e) {
-              await NfcManager.instance.stopSession(errorMessage: e.toString());
-              if (ctx.mounted) Navigator.pop(ctx);
-              if (mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(content: Text(e.toString()), backgroundColor: AppTheme.danger),
-                );
-              }
-            }
-          },
-        );
+    bool hceSupported = false;
+    try {
+      hceSupported = await _hceChannel.invokeMethod<bool>('isHceSupported') ?? false;
+    } catch (_) {}
 
-        return AlertDialog(
-          backgroundColor: c.surface,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
-          title: Row(
-            children: [
-              const Icon(Icons.nfc_rounded, color: AppTheme.primary),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  'Approchez votre sticker NFC',
-                  style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w800, color: c.fg),
-                ),
+    if (!hceSupported) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('NFC Peer-to-Peer (HCE) non supporté sur cet appareil.'),
+          backgroundColor: AppTheme.danger,
+        ),
+      );
+      return;
+    }
+
+    try {
+      await _hceChannel.invokeMethod('enableHce', {'matricule': mat});
+    } catch (_) {}
+
+    if (!mounted) return;
+    final c = context.pColors;
+    await showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: c.surface,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+        title: Row(
+          children: [
+            const Icon(Icons.nfc_rounded, color: AppTheme.primary),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                'Mode Peer-to-Peer Actif',
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: c.fg),
               ),
-            ],
-          ),
-          content: Text(
-            'Collez votre autocollant NTAG213 au dos de ce téléphone pour y enregistrer votre matricule $mat.',
-            style: TextStyle(fontSize: 13.5, height: 1.45, color: c.fgSecondary),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () {
-                NfcManager.instance.stopSession();
-                Navigator.pop(ctx);
-              },
-              child: const Text('Annuler'),
             ),
           ],
-        );
-      },
+        ),
+        content: Text(
+          'Votre téléphone diffuse désormais MAT:$mat en NFC Peer-to-Peer (sans carte).\n\nApprochez simplement le dos de votre téléphone de celui du contrôleur au tourniquet.',
+          style: TextStyle(fontSize: 13.5, height: 1.45, color: c.fgSecondary),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () async {
+              try {
+                await _hceChannel.invokeMethod('disableHce');
+              } catch (_) {}
+              if (ctx.mounted) Navigator.pop(ctx);
+            },
+            child: const Text('Désactiver'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Laisser actif'),
+          ),
+        ],
+      ),
     );
   }
 
@@ -883,9 +872,9 @@ class _HomeScreenState extends State<HomeScreen> {
 
                   _ProfileActionTile(
                     icon: Icons.nfc_rounded,
-                    title: 'Programmer mon Badge / Sticker NFC',
-                    subtitle: 'Enregistrer MAT:${user?.matricule ?? ''} sur un tag NTAG213',
-                    onTap: _writeNfcBadge,
+                    title: 'Pass Peer-to-Peer NFC (.mat)',
+                    subtitle: 'Téléphone à téléphone sans carte (MAT:${user?.matricule ?? ''})',
+                    onTap: _activateNfcP2p,
                   ),
                   Divider(height: 1, color: c.border),
 

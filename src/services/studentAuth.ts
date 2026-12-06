@@ -3535,6 +3535,7 @@ export async function updateStudentCoordinatesOnServer(params: {
   campus?: string;
   photoURL?: string;
   nfcTagId?: string;
+  nfcP2pEnabled?: boolean;
   currentProfile: UserProfile;
 }): Promise<{ success: boolean; queuedOffline?: boolean; user?: UserProfile; error?: string }> {
   try {
@@ -3555,6 +3556,7 @@ export async function updateStudentCoordinatesOnServer(params: {
       campus: params.campus,
       ...(params.photoURL !== undefined ? { photoURL: params.photoURL } : {}),
       ...(params.nfcTagId !== undefined ? { nfcTagId: params.nfcTagId } : {}),
+      ...(params.nfcP2pEnabled !== undefined ? { nfcP2pEnabled: params.nfcP2pEnabled } : {}),
       ...(syncTok ? { syncToken: syncTok } : {})
     };
 
@@ -3576,6 +3578,7 @@ export async function updateStudentCoordinatesOnServer(params: {
         campus: cleanCampus,
         photoURL: nextPhoto || undefined,
         nfcTagId: nextNfcTagId || undefined,
+        nfcP2pEnabled: params.nfcP2pEnabled !== undefined ? params.nfcP2pEnabled : params.currentProfile.nfcP2pEnabled,
       };
       saveLocalUserProfile(optimisticUser);
       updateStudentInLocalRegistry(optimisticUser);
@@ -5380,5 +5383,93 @@ export async function fetchLiveTicketQrToken(
     };
   } catch (err: any) {
     return { success: false, error: err?.message || 'Erreur réseau.' };
+  }
+}
+
+export interface TurnstileP2pSessionInfo {
+  sessionCode: string;
+  canteenId: string;
+  canteenName: string;
+  createdAt?: number;
+  expiresAt?: number;
+}
+
+export async function registerTurnstileP2pSession(params: {
+  sessionCode: string;
+  canteenId?: string;
+  canteenName?: string;
+  active?: boolean;
+}): Promise<{ success: boolean; error?: string }> {
+  try {
+    const adminHeaders = await buildAdminHeaders();
+    if (!adminHeaders) return { success: false, error: 'Session admin requise.' };
+    const res = await fetch('/api/turnstile/p2p-session', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...adminHeaders },
+      body: JSON.stringify(params),
+    });
+    const data: any = await res.json().catch(() => null);
+    return { success: Boolean(res.ok && data?.success), error: data?.error };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Erreur réseau P2P.' };
+  }
+}
+
+export async function fetchActiveTurnstileP2pSessions(
+  currentProfile?: UserProfile | null
+): Promise<{ success: boolean; sessions: TurnstileP2pSessionInfo[]; error?: string }> {
+  try {
+    try {
+      await (auth as any).authStateReady?.();
+    } catch {}
+    const headers: Record<string, string> = {};
+    if (auth.currentUser) {
+      const idToken = await auth.currentUser.getIdToken().catch(() => null);
+      if (idToken) headers['Authorization'] = `Bearer ${idToken}`;
+    }
+    const mat = (currentProfile?.matricule || '').trim().toUpperCase();
+    const syncTok = mat ? getSavedSyncToken(mat) : null;
+    if (syncTok) headers['X-Sync-Token'] = syncTok;
+    const res = await fetch('/api/turnstile/p2p-active', { headers });
+    const data: any = await res.json().catch(() => null);
+    if (res.ok && data?.success) {
+      return { success: true, sessions: Array.isArray(data.sessions) ? data.sessions : [] };
+    }
+    return { success: false, sessions: [], error: data?.error };
+  } catch (err: any) {
+    return { success: false, sessions: [], error: err?.message || 'Erreur réseau P2P.' };
+  }
+}
+
+export async function sendStudentTurnstileP2pTap(params: {
+  sessionCode: string;
+  currentProfile: UserProfile;
+}): Promise<{ success: boolean; message?: string; error?: string }> {
+  try {
+    try {
+      await (auth as any).authStateReady?.();
+    } catch {}
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (auth.currentUser) {
+      const idToken = await auth.currentUser.getIdToken().catch(() => null);
+      if (idToken) headers['Authorization'] = `Bearer ${idToken}`;
+    }
+    const mat = (params.currentProfile.matricule || '').trim().toUpperCase();
+    const syncTok = mat ? getSavedSyncToken(mat) : null;
+    const res = await fetch('/api/turnstile/p2p-send', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        sessionCode: params.sessionCode,
+        ...(syncTok ? { syncToken: syncTok } : {}),
+      }),
+    });
+    const data: any = await res.json().catch(() => null);
+    if (res.ok && data?.success) {
+      return { success: true, message: data.message };
+    }
+    return { success: false, error: data?.error || 'Impossible d’envoyer le passage Peer-to-Peer.' };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Erreur réseau Peer-to-Peer.' };
   }
 }

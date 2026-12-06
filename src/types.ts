@@ -119,6 +119,8 @@ export interface UserProfile {
   campus?: string;
   nfcTagId?: string;
   nfcUpdatedAt?: string;
+  nfcP2pEnabled?: boolean;
+  nfcP2pUpdatedAt?: string;
   role: 'student' | 'admin' | 'staff';
   balance: number; // In FCFA
   savedTickets: MealTicket[];
