@@ -1,0 +1,64 @@
+{
+  "id": "/",
+  "name": "Programas - CROU Korhogo",
+  "short_name": "Programas",
+  "description": "Billetterie officielle Programas, tickets subventionnés à 200 FCFA et contrôle tourniquet du CROU Korhogo.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "theme_color": "#ea580c",
+  "background_color": "#0f172a",
+  "lang": "fr",
+  "categories": ["food", "education"],
+  "icons": [
+    {
+      "src": "/pwa-192x192.png?v=3",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-512x512.png?v=3",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-maskable-512x512.png?v=3",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Mon QR Ticket",
+      "short_name": "Mon Ticket",
+      "description": "Ouvrir mes tickets repas valides pour passer au tourniquet",
+      "url": "/?action=tickets",
+      "icons": [{ "src": "/pwa-192x192.png?v=3", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Menu du jour",
+      "short_name": "Menu",
+      "description": "Consulter les plats servis aujourd’hui au Resto U",
+      "url": "/?action=menu",
+      "icons": [{ "src": "/pwa-192x192.png?v=3", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Offrir un ticket",
+      "short_name": "Offrir",
+      "description": "Transférer un ticket repas à un étudiant UPGC",
+      "url": "/?action=transfer",
+      "icons": [{ "src": "/pwa-192x192.png?v=3", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Radar file 65 m",
+      "short_name": "Radar",
+      "description": "Voir l’attente devant le restaurant universitaire",
+      "url": "/?action=radar",
+      "icons": [{ "src": "/pwa-192x192.png?v=3", "sizes": "192x192", "type": "image/png" }]
+    }
+  ]
+}

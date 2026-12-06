@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Règles de confidentialité · Programas Upgc (CROU Korhogo)</title>
+    <style>
+      :root { --bg: #f2f2f7; --card: #ffffff; --fg: #1d1d1f; --muted: #6e6e73; --accent: #ea580c; --border: #e5e5ea; }
+      @media (prefers-color-scheme: dark) {
+        :root { --bg: #000000; --card: #1c1c1e; --fg: #f5f5f7; --muted: #98989d; --border: #2c2c2e; }
+      }
+      body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Plus Jakarta Sans", system-ui, sans-serif; background: var(--bg); color: var(--fg); line-height: 1.6; padding: 24px 16px 48px; }
+      .wrap { max-width: 720px; margin: 0 auto; background: var(--card); border: 1px solid var(--border); border-radius: 24px; padding: 28px 24px; }
+      h1 { font-size: 26px; font-weight: 800; margin: 0 0 8px; }
+      h2 { font-size: 18px; font-weight: 700; margin: 24px 0 8px; color: var(--accent); }
+      p, li { font-size: 15px; color: var(--fg); }
+      .muted { color: var(--muted); font-size: 13px; }
+      a { color: var(--accent); text-decoration: none; font-weight: 600; }
+      a:hover { text-decoration: underline; }
+    </style>
+  </head>
+  <body>
+    <main class="wrap">
+      <h1>Politique de confidentialité — Programas Upgc</h1>
+      <p class="muted">CROU Korhogo · Université Peleforo Gon Coulibaly (UPGC) · Dernière mise à jour : novembre 2026</p>
+
+      <h2>1. Objet de l’application</h2>
+      <p><strong>Programas Upgc</strong> est l’application numérique officielle de consultation des menus et d’achat des tickets repas subventionnés (200 FCFA) du restaurant universitaire du CROU de Korhogo.</p>
+
+      <h2>2. Données collectées</h2>
+      <ul>
+        <li><strong>Identité et authentification (Firebase Authentication) :</strong> adresse e-mail, nom d’affichage, identifiant unique Firebase (UID) et, lors d’une connexion avec Google, la photo de profil publique associée au compte Google.</li>
+        <li><strong>Profil étudiant :</strong> numéro de matricule, campus/UFR, numéro de téléphone facultatif, solde et historique des tickets repas CROU.</li>
+        <li><strong>Géolocalisation volontaire (Radar CROU 65 m &amp; Google Maps Platform) :</strong> uniquement si vous donnez votre accord explicite dans l’application, votre position GPS temporaire (lat/lng, précision) permet de mesurer votre distance au Resto U, de tracer votre itinéraire à pied via Google Maps Platform (Routes API) et, si vous êtes dans un cercle de 65 m autour du réfectoire, d’afficher un point anonyme qui expire automatiquement après 45 secondes. Aucune donnée nominative (nom, matricule ou e-mail) n’est publiée sur le radar.</li>
+        <li><strong>Paiements et contrôles :</strong> références de transaction Mobile Money (Wave, Orange Money, MTN, Moov, Djamo, Carte bancaire via DexPay), horodatages d’achat, de transfert entre matricules et de validation aux tourniquets.</li>
+      </ul>
+
+      <h2>3. Utilisation, Google Drive (Admin) et partage des données</h2>
+      <p>Les données collectées servent exclusivement à :</p>
+      <ul>
+        <li>Authentifier les étudiants et les agents administrateurs du restaurant universitaire ;</li>
+        <li>Délivrer, afficher, transférer et contrôler l’unicité des tickets repas ;</li>
+        <li>Assurer le suivi comptable et prévenir la fraude ou le double scan ;</li>
+        <li><strong>Exportation comptable facultative (Administrateurs uniquement) :</strong> avec le consentement explicite de l’administrateur, l’accès limité <code>drive.file</code> permet uniquement d’enregistrer et de consulter les bilans CSV générés par Programas sur son Google Drive, sans aucun accès aux autres fichiers du Drive.</li>
+      </ul>
+      <p>Aucune donnée personnelle ni donnée issue des API Google (Google Sign-In ou Google Drive) n’est vendue, louée, transférée à des tiers à des fins publicitaires, ni utilisée au-delà des fonctionnalités strictement nécessaires décrites ci-dessus (conformément à la politique relative aux données utilisateur des services API Google).</p>
+
+      <h2>4. Hébergement et sécurité</h2>
+      <p>L’authentification et les données applicatives sont hébergées sur l’infrastructure sécurisée <strong>Google Firebase (Firebase Authentication &amp; Cloud Firestore)</strong>, chiffrées en transit via HTTPS/TLS, avec protection Cloudflare Turnstile sur les paiements.</p>
+
+      <h2>5. Conservation, droits et contact</h2>
+      <p>Vous pouvez demander la consultation, la rectification ou la suppression de votre compte et de vos données personnelles à tout moment en écrivant à : <a href="mailto:metroone110@gmail.com">metroone110@gmail.com</a>.</p>
+
+      <p style="margin-top: 28px;"><a href="/">← Retour à l’application Programas Upgc</a> · <a href="/terms">Conditions d’utilisation</a></p>
+    </main>
+  </body>
+</html>

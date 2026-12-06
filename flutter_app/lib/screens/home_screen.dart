@@ -1,0 +1,1097 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:nfc_manager/nfc_manager.dart';
+import '../services/auth_service.dart';
+import '../services/canteen_service.dart';
+import '../services/ticket_service.dart';
+import '../theme/app_theme.dart';
+import '../widgets/crouk_gallery_about.dart';
+import '../widgets/dish_widgets.dart';
+import '../widgets/live_weather_sky.dart';
+import '../widgets/mystery_dish_game_card.dart';
+import '../widgets/programas_bottom_nav.dart';
+import '../widgets/programas_navbar.dart';
+import '../widgets/radar_widgets.dart';
+import '../widgets/ticket_counter_box.dart';
+import '../widgets/ticket_widgets.dart';
+import 'pin_screen.dart';
+import 'support_screen.dart';
+import 'tickets_screen.dart';
+
+/// Exact 5-tab Programas UI Shell (`Accueil`, `Menu`, `Radar`, `Tickets`, `Profil`)
+class HomeScreen extends StatefulWidget {
+  final AuthService authService;
+  final TicketService ticketService;
+  final CanteenService canteenService;
+  final ThemeController themeController;
+  final VoidCallback onLockNow;
+
+  const HomeScreen({
+    super.key,
+    required this.authService,
+    required this.ticketService,
+    required this.canteenService,
+    required this.themeController,
+    required this.onLockNow,
+  });
+
+  @override
+  State<HomeScreen> createState() => _HomeScreenState();
+}
+
+class _HomeScreenState extends State<HomeScreen> {
+  int _tabIndex = 0; // 0 = Accueil, 1 = Menu, 2 = Radar, 3 = Tickets, 4 = Profil
+  String _selectedMealType = 'dejeuner';
+
+  // Profile editor state
+  bool _editingProfile = false;
+  bool _savingProfile = false;
+  late TextEditingController _nameCtrl;
+  late TextEditingController _phoneCtrl;
+  late TextEditingController _campusCtrl;
+
+  @override
+  void initState() {
+    super.initState();
+    final hour = DateTime.now().hour;
+    if (hour >= 15) {
+      _selectedMealType = 'diner';
+    }
+    final user = widget.authService.currentUser;
+    _nameCtrl = TextEditingController(text: user?.displayName ?? '');
+    _phoneCtrl = TextEditingController(text: user?.phone ?? '');
+    _campusCtrl = TextEditingController(text: user?.campus ?? 'Campus UPGC Korhogo');
+  }
+
+  @override
+  void dispose() {
+    _nameCtrl.dispose();
+    _phoneCtrl.dispose();
+    _campusCtrl.dispose();
+    super.dispose();
+  }
+
+  void _openCart() {
+    showCartDrawerModal(
+      context: context,
+      canteenService: widget.canteenService,
+      ticketService: widget.ticketService,
+      onOpenTransfer: () => showTransferTicketDialog(
+        context: context,
+        ticketService: widget.ticketService,
+      ),
+      onPurchased: () => setState(() => _tabIndex = 3),
+    );
+  }
+
+  void _openSupport() {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => SupportScreen(
+          ticketService: widget.ticketService,
+          dishes: widget.canteenService.dishes,
+        ),
+      ),
+    );
+  }
+
+  void _openPinSetup() {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (ctx) => PinScreen(
+          authService: widget.authService,
+          isSetupMode: true,
+          onUnlocked: () {
+            Navigator.pop(ctx);
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text('Code PIN enregistré sur votre compte CROU.'),
+                backgroundColor: AppTheme.success,
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  Future<void> _saveProfile() async {
+    setState(() => _savingProfile = true);
+    final res = await widget.authService.updateProfile(
+      displayName: _nameCtrl.text,
+      phone: _phoneCtrl.text,
+      campus: _campusCtrl.text,
+    );
+    if (!mounted) return;
+    setState(() {
+      _savingProfile = false;
+      if (res['success'] == true) {
+        _editingProfile = false;
+      }
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          res['success'] == true
+              ? 'Coordonnées UPGC enregistrées.'
+              : (res['message'] ?? 'Mise à jour impossible.').toString(),
+        ),
+        backgroundColor: res['success'] == true ? AppTheme.success : AppTheme.danger,
+      ),
+    );
+  }
+
+  Future<void> _writeNfcBadge() async {
+    final user = widget.authService.currentUser;
+    final mat = user?.matricule ?? '';
+    if (mat.isEmpty) return;
+
+    final isAvailable = await NfcManager.instance.isAvailable();
+    if (!mounted) return;
+    if (!isAvailable) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('NFC non disponible ou désactivé sur ce téléphone.'),
+          backgroundColor: AppTheme.danger,
+        ),
+      );
+      return;
+    }
+
+    final c = context.pColors;
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) {
+        NfcManager.instance.startSession(
+          onDiscovered: (NfcTag tag) async {
+            try {
+              final ndef = Ndef.from(tag);
+              if (ndef == null || !ndef.isWritable) {
+                throw Exception('Ce sticker/carte NFC est protégé en écriture.');
+              }
+              final message = NdefMessage([
+                NdefRecord.createText('MAT:$mat'),
+              ]);
+              await ndef.write(message);
+              await NfcManager.instance.stopSession();
+              if (ctx.mounted) Navigator.pop(ctx);
+              if (mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text('Badge NFC encodé avec succès (MAT:$mat) !'),
+                    backgroundColor: AppTheme.success,
+                  ),
+                );
+              }
+            } catch (e) {
+              await NfcManager.instance.stopSession(errorMessage: e.toString());
+              if (ctx.mounted) Navigator.pop(ctx);
+              if (mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(content: Text(e.toString()), backgroundColor: AppTheme.danger),
+                );
+              }
+            }
+          },
+        );
+
+        return AlertDialog(
+          backgroundColor: c.surface,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+          title: Row(
+            children: [
+              const Icon(Icons.nfc_rounded, color: AppTheme.primary),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Approchez votre sticker NFC',
+                  style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w800, color: c.fg),
+                ),
+              ),
+            ],
+          ),
+          content: Text(
+            'Collez votre autocollant NTAG213 au dos de ce téléphone pour y enregistrer votre matricule $mat.',
+            style: TextStyle(fontSize: 13.5, height: 1.45, color: c.fgSecondary),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () {
+                NfcManager.instance.stopSession();
+                Navigator.pop(ctx);
+              },
+              child: const Text('Annuler'),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: Listenable.merge([
+        widget.canteenService,
+        widget.ticketService,
+        widget.authService,
+        widget.themeController,
+      ]),
+      builder: (context, _) {
+        final c = context.pColors;
+        final validCount = widget.ticketService.validTickets.length;
+        final radarCount = widget.canteenService.radarSnapshot?.activeCount ?? 0;
+
+        return Scaffold(
+          backgroundColor: c.bg,
+          extendBody: true,
+          body: Column(
+            children: [
+              ProgramasNavbar(
+                canteens: widget.canteenService.canteens,
+                selectedCanteen: widget.canteenService.selectedCanteen,
+                onSelectCanteen: widget.canteenService.selectCanteen,
+                cartCount: widget.canteenService.cartCount,
+                onOpenCart: _openCart,
+                onOpenSupport: _openSupport,
+                onLockApp: widget.authService.hasPin ? widget.onLockNow : _openPinSetup,
+                isDark: widget.themeController.isDark,
+                onToggleTheme: widget.themeController.toggle,
+              ),
+              Expanded(
+                child: IndexedStack(
+                  index: _tabIndex,
+                  children: [
+                    _buildAccueilTab(),
+                    _buildMenuTab(),
+                    RadarTabView(canteenService: widget.canteenService),
+                    TicketsScreen(
+                      authService: widget.authService,
+                      ticketService: widget.ticketService,
+                    ),
+                    _buildProfilTab(),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          bottomNavigationBar: ProgramasBottomNav(
+            activeIndex: _tabIndex,
+            onSelect: (i) => setState(() => _tabIndex = i),
+            validTicketsCount: validCount,
+            radarActiveCount: radarCount,
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildAccueilTab() {
+    final c = context.pColors;
+    final user = widget.authService.currentUser;
+    final canteen = widget.canteenService.selectedCanteen;
+    final radar = widget.canteenService.radarSnapshot;
+    final level = radar?.crowdLevel ?? canteen.crowdLevel;
+    final statusDotColor = level == 'eleve'
+        ? AppTheme.danger
+        : level == 'moyen'
+            ? AppTheme.warning
+            : AppTheme.success;
+    final activeCount = radar?.activeCount ?? 0;
+    final waitMin = radar?.estimatedWaitMinutes ?? canteen.waitingTimeMinutes;
+
+    return RefreshIndicator(
+      color: AppTheme.primary,
+      onRefresh: () async {
+        await Future.wait([
+          widget.canteenService.refreshAll(),
+          widget.authService.syncProfile(),
+        ]);
+      },
+      child: ListView(
+        padding: const EdgeInsets.only(bottom: 110),
+        children: [
+          // Live Animated Weather Sky extending under the navbar
+          LiveWeatherSky(
+            canteen: canteen,
+            weather: widget.canteenService.weather,
+            isRefreshing: widget.canteenService.isRefreshingWeather,
+            onRefresh: () => widget.canteenService.fetchWeather(forceRefresh: true),
+          ),
+
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                // Pass Restau U + Commander des tickets
+                TicketCounterBox(
+                  user: user,
+                  canteen: canteen,
+                  ticketService: widget.ticketService,
+                  onOpenMyTickets: () => setState(() => _tabIndex = 3),
+                  onOpenTransfer: () => showTransferTicketDialog(
+                    context: context,
+                    ticketService: widget.ticketService,
+                  ),
+                  onPurchased: () => setState(() => _tabIndex = 3),
+                ),
+
+                // Mystery Dish Game (visible if a season is active/revealed)
+                MysteryDishGameCard(canteenService: widget.canteenService),
+
+                const SizedBox(height: 16),
+
+                // Compact Live Radar 65m Banner Card (App.tsx lines 1735-1775)
+                IosCard(
+                  padding: const EdgeInsets.all(16),
+                  child: Row(
+                    children: [
+                      Container(
+                        width: 44,
+                        height: 44,
+                        decoration: BoxDecoration(
+                          color: statusDotColor.withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(15),
+                        ),
+                        child: Icon(Icons.radar_rounded, color: statusDotColor, size: 22),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Container(
+                                  width: 7,
+                                  height: 7,
+                                  decoration: BoxDecoration(
+                                    color: statusDotColor,
+                                    shape: BoxShape.circle,
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                                Text(
+                                  'Radar 65 m · Temps réel',
+                                  style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800, color: c.fg),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              activeCount > 0
+                                  ? '$activeCount étudiant(s) · ~$waitMin min · Midi ${canteen.openingHoursDejeuner}'
+                                  : 'File fluide (~$waitMin min) · Midi ${canteen.openingHoursDejeuner}',
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(fontSize: 12, color: c.fgSecondary),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      ElevatedButton(
+                        onPressed: () {
+                          HapticFeedback.lightImpact();
+                          setState(() => _tabIndex = 2);
+                        },
+                        style: ElevatedButton.styleFrom(
+                          minimumSize: const Size(0, 40),
+                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                        ),
+                        child: const Text('Carte', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
+                      ),
+                    ],
+                  ),
+                ),
+
+                const SizedBox(height: 16),
+
+                // À propos de Programas Upgc + footer links
+                HomeAboutProgramasSection(
+                  onOpenMenu: () => setState(() => _tabIndex = 1),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildMenuTab() {
+    final c = context.pColors;
+    final canteen = widget.canteenService.selectedCanteen;
+    final filteredDishes = widget.canteenService.dishes
+        .where((d) => d.mealType == _selectedMealType)
+        .toList();
+
+    return RefreshIndicator(
+      color: AppTheme.primary,
+      onRefresh: () => widget.canteenService.refreshAll(),
+      child: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 110),
+        children: [
+          // Large Menu Title Header
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Menu du jour',
+                      style: TextStyle(
+                        fontSize: 32,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: -0.9,
+                        height: 1.06,
+                        color: c.fg,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      '200 FCFA avec votre ticket CROU · ${canteen.name}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: c.fgSecondary),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                decoration: BoxDecoration(
+                  color: c.surface,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: c.border),
+                ),
+                child: Text(
+                  '${filteredDishes.length} plat${filteredDishes.length > 1 ? 's' : ''}',
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: c.fg),
+                ),
+              ),
+            ],
+          ),
+
+          const SizedBox(height: 14),
+
+          // Orange-pill Midi / Soir segmented switcher
+          Container(
+            padding: const EdgeInsets.all(5),
+            decoration: BoxDecoration(
+              color: c.surface,
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(color: c.border),
+            ),
+            child: Row(
+              children: [
+                _MealSwitchPill(
+                  label: 'Midi · 11h30',
+                  active: _selectedMealType == 'dejeuner',
+                  onTap: () => setState(() => _selectedMealType = 'dejeuner'),
+                ),
+                _MealSwitchPill(
+                  label: 'Soir · 18h30',
+                  active: _selectedMealType == 'diner',
+                  onTap: () => setState(() => _selectedMealType = 'diner'),
+                ),
+              ],
+            ),
+          ),
+
+          const SizedBox(height: 16),
+
+          if (widget.canteenService.isLoading && filteredDishes.isEmpty)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 48),
+              child: Center(child: CircularProgressIndicator(color: AppTheme.primary)),
+            )
+          else if (filteredDishes.isEmpty)
+            IosCard(
+              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 34),
+              child: Column(
+                children: [
+                  Container(
+                    width: 60,
+                    height: 60,
+                    decoration: BoxDecoration(
+                      color: AppTheme.primary.withValues(alpha: 0.12),
+                      shape: BoxShape.circle,
+                    ),
+                    child: const Icon(Icons.restaurant_outlined, size: 28, color: AppTheme.primary),
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    'Aucun plat publié pour le ${_selectedMealType == 'dejeuner' ? 'service du Midi' : 'service du Soir'}.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: c.fgSecondary),
+                  ),
+                ],
+              ),
+            )
+          else
+            GridView.builder(
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              itemCount: filteredDishes.length,
+              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: 2,
+                mainAxisSpacing: 12,
+                crossAxisSpacing: 12,
+                childAspectRatio: 0.56,
+              ),
+              itemBuilder: (_, idx) {
+                final dish = filteredDishes[idx];
+                return DishCard(
+                  dish: dish,
+                  ratingSummary: widget.canteenService.ratingForDish(dish),
+                  onSelectDetail: () => showDishDetailModal(
+                    context: context,
+                    dish: dish,
+                    canteenService: widget.canteenService,
+                    ticketService: widget.ticketService,
+                    onTicketPurchased: () => setState(() => _tabIndex = 3),
+                  ),
+                  onQuickAdd: dish.isAvailable
+                      ? () {
+                          widget.canteenService.addToCart(dish);
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text('${dish.name} ajouté au panier.'),
+                              duration: const Duration(seconds: 2),
+                            ),
+                          );
+                        }
+                      : null,
+                );
+              },
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildProfilTab() {
+    final c = context.pColors;
+    final user = widget.authService.currentUser;
+    final selectedCanteen = widget.canteenService.selectedCanteen;
+    final canteens = widget.canteenService.canteens;
+    final validCount = widget.ticketService.validTickets.length;
+
+    return RefreshIndicator(
+      color: AppTheme.primary,
+      onRefresh: () => widget.authService.syncProfile(),
+      child: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 110),
+        children: [
+          Text(
+            'Profil',
+            style: TextStyle(
+              fontSize: 32,
+              fontWeight: FontWeight.w800,
+              letterSpacing: -0.9,
+              height: 1.06,
+              color: c.fg,
+            ),
+          ),
+          const SizedBox(height: 3),
+          Text(
+            'Identité & paramètres CROU Korhogo',
+            style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: c.fgSecondary),
+          ),
+          const SizedBox(height: 16),
+
+          // Identity .ios-card + inline Mes coordonnées UPGC editor
+          IosCard(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Container(
+                      width: 60,
+                      height: 60,
+                      decoration: BoxDecoration(
+                        color: AppTheme.primary,
+                        borderRadius: BorderRadius.circular(20),
+                      ),
+                      clipBehavior: Clip.antiAlias,
+                      alignment: Alignment.center,
+                      child: (user?.photoURL != null && user!.photoURL!.startsWith('http'))
+                          ? Image.network(
+                              user.photoURL!,
+                              fit: BoxFit.cover,
+                              errorBuilder: (_, __, ___) => Text(
+                                (user.displayName.isNotEmpty ? user.displayName[0] : 'E').toUpperCase(),
+                                style: const TextStyle(color: Colors.white, fontSize: 24, fontWeight: FontWeight.w800),
+                              ),
+                            )
+                          : Text(
+                              (user?.displayName.isNotEmpty == true ? user!.displayName[0] : 'E').toUpperCase(),
+                              style: const TextStyle(color: Colors.white, fontSize: 24, fontWeight: FontWeight.w800),
+                            ),
+                    ),
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            user?.displayName ?? 'Étudiant UPGC',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: c.fg),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            user?.matricule ?? '',
+                            style: const TextStyle(
+                              fontSize: 13,
+                              fontFamily: 'monospace',
+                              fontWeight: FontWeight.w700,
+                              color: AppTheme.primary,
+                            ),
+                          ),
+                          if (user?.email != null && user!.email!.isNotEmpty)
+                            Text(
+                              user.email!,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(fontSize: 12, color: c.fgSecondary),
+                            ),
+                        ],
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: () {
+                        setState(() {
+                          _editingProfile = !_editingProfile;
+                          if (_editingProfile) {
+                            _nameCtrl.text = user?.displayName ?? '';
+                            _phoneCtrl.text = user?.phone ?? '';
+                            _campusCtrl.text = user?.campus ?? 'Campus UPGC Korhogo';
+                          }
+                        });
+                      },
+                      child: Text(
+                        _editingProfile ? 'Fermer' : 'Modifier',
+                        style: const TextStyle(fontWeight: FontWeight.w700, color: AppTheme.primary),
+                      ),
+                    ),
+                  ],
+                ),
+
+                const SizedBox(height: 14),
+                Divider(height: 1, color: c.border),
+                const SizedBox(height: 12),
+
+                Wrap(
+                  spacing: 12,
+                  runSpacing: 8,
+                  children: [
+                    _MiniIdentityMeta(icon: Icons.school_outlined, text: user?.campus ?? 'Campus UPGC Korhogo'),
+                    if ((user?.phone ?? '').isNotEmpty)
+                      _MiniIdentityMeta(icon: Icons.phone_outlined, text: user!.phone!),
+                    _MiniIdentityMeta(
+                      icon: Icons.confirmation_number_outlined,
+                      text: '$validCount ticket${validCount > 1 ? 's' : ''} valide${validCount > 1 ? 's' : ''}',
+                    ),
+                  ],
+                ),
+
+                if (_editingProfile) ...[
+                  const SizedBox(height: 16),
+                  Divider(height: 1, color: c.border),
+                  const SizedBox(height: 14),
+                  Text(
+                    'Mes coordonnées UPGC',
+                    style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w800, color: c.fg),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: _nameCtrl,
+                    decoration: const InputDecoration(labelText: 'Nom et Prénoms'),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: _phoneCtrl,
+                    keyboardType: TextInputType.phone,
+                    decoration: const InputDecoration(labelText: 'Téléphone (Wave / MoMo)'),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: _campusCtrl,
+                    decoration: const InputDecoration(labelText: 'Campus / UFR'),
+                  ),
+                  const SizedBox(height: 12),
+                  SizedBox(
+                    height: 48,
+                    child: ElevatedButton(
+                      onPressed: _savingProfile ? null : _saveProfile,
+                      child: _savingProfile
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2),
+                            )
+                          : const Text('Enregistrer mes informations'),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+
+          const SizedBox(height: 14),
+
+          // Preferred Resto U Card
+          IosCard(
+            padding: const EdgeInsets.all(18),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Restaurant universitaire favori',
+                  style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w800, color: c.fg),
+                ),
+                const SizedBox(height: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: c.bg,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: c.border),
+                  ),
+                  child: DropdownButtonHideUnderline(
+                    child: DropdownButton<String>(
+                      value: selectedCanteen.id,
+                      isExpanded: true,
+                      dropdownColor: c.surface,
+                      style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: c.fg),
+                      items: canteens
+                          .map((item) => DropdownMenuItem(value: item.id, child: Text(item.name)))
+                          .toList(),
+                      onChanged: (id) {
+                        final found = canteens.where((e) => e.id == id).firstOrNull;
+                        if (found != null) widget.canteenService.selectCanteen(found);
+                      },
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+
+          const SizedBox(height: 14),
+
+          // Grouped .ios-card Settings & Actions List matching ProfileView.tsx
+          IosCard(
+            padding: EdgeInsets.zero,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(26),
+              child: Column(
+                children: [
+                  // Apparence: Blanc | Noir pill toggle
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 36,
+                          height: 36,
+                          decoration: BoxDecoration(
+                            color: AppTheme.primary.withValues(alpha: 0.12),
+                            borderRadius: BorderRadius.circular(11),
+                          ),
+                          child: Icon(
+                            widget.themeController.isDark ? Icons.nightlight_round : Icons.wb_sunny_rounded,
+                            size: 19,
+                            color: AppTheme.primary,
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Text(
+                            'Apparence',
+                            style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700, color: c.fg),
+                          ),
+                        ),
+                        Container(
+                          padding: const EdgeInsets.all(3),
+                          decoration: BoxDecoration(
+                            color: c.bg,
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: c.border),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              _ThemeChoicePill(
+                                label: 'Blanc',
+                                active: !widget.themeController.isDark,
+                                onTap: () => widget.themeController.setTheme(ThemeMode.light),
+                              ),
+                              _ThemeChoicePill(
+                                label: 'Noir',
+                                active: widget.themeController.isDark,
+                                onTap: () => widget.themeController.setTheme(ThemeMode.dark),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Divider(height: 1, color: c.border),
+
+                  _ProfileActionTile(
+                    icon: Icons.confirmation_number_outlined,
+                    title: 'Mes tickets & QR codes',
+                    subtitle: '$validCount ticket${validCount > 1 ? 's' : ''} actif${validCount > 1 ? 's' : ''}',
+                    onTap: () => setState(() => _tabIndex = 3),
+                  ),
+                  Divider(height: 1, color: c.border),
+
+                  _ProfileActionTile(
+                    icon: Icons.receipt_long_outlined,
+                    title: 'Reçus & Dépenses du mois',
+                    onTap: () => showReceiptsBottomSheet(
+                      context: context,
+                      ticketService: widget.ticketService,
+                    ),
+                  ),
+                  Divider(height: 1, color: c.border),
+
+                  _ProfileActionTile(
+                    icon: Icons.send_rounded,
+                    title: 'Offrir un ticket à un étudiant',
+                    onTap: () => showTransferTicketDialog(
+                      context: context,
+                      ticketService: widget.ticketService,
+                    ),
+                  ),
+                  Divider(height: 1, color: c.border),
+
+                  _ProfileActionTile(
+                    icon: Icons.nfc_rounded,
+                    title: 'Programmer mon Badge / Sticker NFC',
+                    subtitle: 'Enregistrer MAT:${user?.matricule ?? ''} sur un tag NTAG213',
+                    onTap: _writeNfcBadge,
+                  ),
+                  Divider(height: 1, color: c.border),
+
+                  if (widget.authService.hasPin) ...[
+                    _ProfileActionTile(
+                      icon: Icons.phonelink_lock_rounded,
+                      title: 'Verrouiller l’app (Code PIN)',
+                      onTap: widget.onLockNow,
+                    ),
+                    Divider(height: 1, color: c.border),
+                  ],
+
+                  _ProfileActionTile(
+                    icon: Icons.lock_outline_rounded,
+                    title: widget.authService.hasPin
+                        ? 'Modifier mon code PIN (4 chiffres)'
+                        : 'Créer un code PIN (4 chiffres)',
+                    onTap: _openPinSetup,
+                  ),
+                  Divider(height: 1, color: c.border),
+
+                  _ProfileActionTile(
+                    icon: Icons.support_agent_rounded,
+                    title: 'Assistance CROU Korhogo (M. Kouassi)',
+                    onTap: _openSupport,
+                  ),
+                  Divider(height: 1, color: c.border),
+
+                  _ProfileActionTile(
+                    icon: Icons.logout_rounded,
+                    iconColor: AppTheme.danger,
+                    titleColor: AppTheme.danger,
+                    title: 'Se déconnecter',
+                    onTap: () => widget.authService.logout(),
+                  ),
+                ],
+              ),
+            ),
+          ),
+
+          const SizedBox(height: 20),
+
+          // Official CROU-K 3-Photo Gallery + About UPGC Stats
+          const CroukOfficialGalleryAndAbout(),
+        ],
+      ),
+    );
+  }
+}
+
+class _MealSwitchPill extends StatelessWidget {
+  final String label;
+  final bool active;
+  final VoidCallback onTap;
+
+  const _MealSwitchPill({required this.label, required this.active, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.pColors;
+    return Expanded(
+      child: GestureDetector(
+        onTap: () {
+          HapticFeedback.selectionClick();
+          onTap();
+        },
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 200),
+          height: 42,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: active ? AppTheme.primary : Colors.transparent,
+            borderRadius: BorderRadius.circular(13),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 13.5,
+              fontWeight: FontWeight.w700,
+              color: active ? Colors.white : c.fgSecondary,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _MiniIdentityMeta extends StatelessWidget {
+  final IconData icon;
+  final String text;
+  const _MiniIdentityMeta({required this.icon, required this.text});
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.pColors;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(icon, size: 14, color: AppTheme.primary),
+        const SizedBox(width: 5),
+        Text(text, style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: c.fgSecondary)),
+      ],
+    );
+  }
+}
+
+class _ThemeChoicePill extends StatelessWidget {
+  final String label;
+  final bool active;
+  final VoidCallback onTap;
+  const _ThemeChoicePill({required this.label, required this.active, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.pColors;
+    return GestureDetector(
+      onTap: () {
+        HapticFeedback.selectionClick();
+        onTap();
+      },
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+        decoration: BoxDecoration(
+          color: active ? AppTheme.primary : Colors.transparent,
+          borderRadius: BorderRadius.circular(9),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 12,
+            fontWeight: FontWeight.w700,
+            color: active ? Colors.white : c.fgSecondary,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ProfileActionTile extends StatelessWidget {
+  final IconData icon;
+  final Color? iconColor;
+  final Color? titleColor;
+  final String title;
+  final String? subtitle;
+  final VoidCallback onTap;
+
+  const _ProfileActionTile({
+    required this.icon,
+    this.iconColor,
+    this.titleColor,
+    required this.title,
+    this.subtitle,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.pColors;
+    final ic = iconColor ?? AppTheme.primary;
+    return InkWell(
+      onTap: () {
+        HapticFeedback.lightImpact();
+        onTap();
+      },
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 13),
+        child: Row(
+          children: [
+            Container(
+              width: 36,
+              height: 36,
+              decoration: BoxDecoration(
+                color: ic.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(11),
+              ),
+              child: Icon(icon, size: 19, color: ic),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    style: TextStyle(
+                      fontSize: 14.5,
+                      fontWeight: FontWeight.w700,
+                      color: titleColor ?? c.fg,
+                    ),
+                  ),
+                  if (subtitle != null && subtitle!.isNotEmpty)
+                    Text(
+                      subtitle!,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 11.5, color: c.fgSecondary),
+                    ),
+                ],
+              ),
+            ),
+            Icon(Icons.chevron_right_rounded, size: 20, color: c.fgTertiary),
+          ],
+        ),
+      ),
+    );
+  }
+}

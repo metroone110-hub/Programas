@@ -1,0 +1,6 @@
+# Copiez ce fichier vers android/key.properties (jamais commit dans Git)
+# et renseignez les valeurs de votre certificat Play Store généré avec keytool.
+storePassword=
+keyPassword=
+keyAlias=programas-release
+storeFile=../upload-keystore.jks

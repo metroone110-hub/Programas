@@ -1,0 +1,3 @@
+-keep class ci.crouk.programas.** { *; }
+-keepclassmembers class ci.crouk.programas.** { *; }
+-dontwarn com.google.errorprone.annotations.**

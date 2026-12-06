@@ -1,0 +1,338 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --ios-bg: #f5f5f7;
+  --ios-surface: #ffffff;
+  --ios-surface-2: #fafafa;
+  --ios-surface-elevated: #ffffff;
+  --ios-grouped: #ebebef;
+  --ios-fg: #1d1d1f;
+  --ios-fg-secondary: #52525b;
+  --ios-fg-tertiary: #71717a;
+  --ios-border: rgba(29, 29, 31, 0.08);
+  --ios-glass: rgba(255, 255, 255, 0.86);
+  --ios-accent: #ea580c;
+  --ios-accent-hover: #dc4a07;
+  --ios-accent-soft: rgba(234, 88, 12, 0.10);
+}
+
+:root.dark {
+  --ios-bg: #0c0c0e;
+  --ios-surface: #161619;
+  --ios-surface-2: #1e1e22;
+  --ios-surface-elevated: #242429;
+  --ios-grouped: #202026;
+  --ios-fg: #f5f5f7;
+  --ios-fg-secondary: rgba(245, 245, 247, 0.74);
+  --ios-fg-tertiary: rgba(245, 245, 247, 0.48);
+  --ios-border: rgba(255, 255, 255, 0.10);
+  --ios-glass: rgba(22, 22, 25, 0.86);
+  --ios-accent: #ea580c;
+  --ios-accent-hover: #f97316;
+  --ios-accent-soft: rgba(234, 88, 12, 0.18);
+}
+
+@layer base {
+  html {
+    background-color: var(--ios-bg);
+    color: var(--ios-fg);
+    font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Roboto, sans-serif;
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+    overscroll-behavior: none !important;
+    overscroll-behavior-y: none !important;
+    touch-action: pan-y;
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+  }
+
+  body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    min-height: 100vh;
+    min-height: 100dvh;
+    background-color: var(--ios-bg);
+    color: var(--ios-fg);
+    font-size: 16px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    overscroll-behavior: none !important;
+    overscroll-behavior-y: none !important;
+    -webkit-tap-highlight-color: transparent;
+    touch-action: pan-y;
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+  }
+
+  #root {
+    width: 100%;
+    min-height: 100vh;
+    min-height: 100dvh;
+    background-color: var(--ios-bg);
+    overflow-x: clip;
+  }
+
+  input, textarea, select {
+    font-size: 16px !important;
+    touch-action: manipulation;
+    -webkit-user-select: auto !important;
+    user-select: auto !important;
+  }
+
+  button, [role="button"], a {
+    -webkit-tap-highlight-color: transparent !important;
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  select:focus-visible,
+  [role="button"]:focus-visible {
+    outline: 2px solid #ea580c;
+    outline-offset: 2px;
+  }
+}
+
+.font-cabinet {
+  font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'SF Pro Display', system-ui, sans-serif;
+  letter-spacing: -0.02em;
+}
+
+.ios-large-title {
+  font-size: 32px;
+  line-height: 1.12;
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  text-wrap: balance;
+  color: var(--ios-fg);
+}
+
+.ios-card {
+  background-color: var(--ios-surface);
+  border: 1px solid var(--ios-border);
+  border-radius: 26px;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.03);
+  transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.2s ease, border-color 0.2s ease, background-color 0.2s ease;
+}
+
+:root.dark .ios-card {
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.24);
+}
+
+@media (hover: hover) {
+  .ios-card-interactive:hover {
+    transform: translate3d(0, -2px, 0);
+    border-color: rgba(234, 88, 12, 0.35);
+    box-shadow: 0 12px 28px rgba(0, 0, 0, 0.08);
+  }
+  :root.dark .ios-card-interactive:hover {
+    box-shadow: 0 14px 30px rgba(0, 0, 0, 0.44);
+  }
+}
+
+.ios-card-interactive:active {
+  transform: scale(0.985);
+}
+
+.ios-btn-spring {
+  touch-action: manipulation;
+  transition: transform 0.16s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.15s ease, border-color 0.15s ease, box-shadow 0.16s ease, opacity 0.15s ease;
+}
+
+@media (hover: hover) {
+  .ios-btn-spring:hover:not(:disabled) {
+    transform: translate3d(0, -1px, 0);
+  }
+}
+
+.ios-btn-spring:active:not(:disabled) {
+  transform: scale(0.965);
+}
+
+.btn-live-sheen {
+  position: relative;
+  overflow: hidden;
+}
+
+.btn-live-sheen::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 45%;
+  background: linear-gradient(
+    105deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.22) 50%,
+    transparent 100%
+  );
+  transform: translate3d(-140%, 0, 0);
+  pointer-events: none;
+}
+
+@media (hover: hover) {
+  .btn-live-sheen:hover:not(:disabled)::after {
+    transform: translate3d(260%, 0, 0);
+    transition: transform 0.65s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+}
+
+.cv-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 320px;
+}
+
+.cv-ticket {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 210px;
+}
+
+.ios-glass-bar,
+.glass {
+  background-color: var(--ios-glass);
+  -webkit-backdrop-filter: saturate(170%) blur(18px);
+  backdrop-filter: saturate(170%) blur(18px);
+  border-bottom: 1px solid var(--ios-border);
+  transform: translate3d(0, 0, 0);
+}
+
+.glass-bottom {
+  background-color: var(--ios-glass);
+  -webkit-backdrop-filter: saturate(170%) blur(18px);
+  backdrop-filter: saturate(170%) blur(18px);
+  border-top: 1px solid var(--ios-border);
+  transform: translate3d(0, 0, 0);
+}
+
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.pb-safe {
+  padding-bottom: max(env(safe-area-inset-bottom, 0px), 10px);
+}
+
+/* Ticket perforation notches matching canvas background */
+.ticket-notch-left,
+.ticket-notch-right {
+  position: relative;
+}
+.ticket-notch-left::before,
+.ticket-notch-right::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  width: 22px;
+  height: 22px;
+  border-radius: 9999px;
+  background-color: var(--ios-bg);
+  transform: translateY(-50%);
+  z-index: 2;
+}
+.ticket-notch-left::before {
+  left: -11px;
+  box-shadow: inset -1px 0 0 var(--ios-border);
+}
+.ticket-notch-right::after {
+  right: -11px;
+  box-shadow: inset 1px 0 0 var(--ios-border);
+}
+
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.animate-fadeIn {
+  animation: fadeIn 0.18s cubic-bezier(0.32, 0.72, 0, 1) forwards;
+}
+
+@keyframes scaleUp {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes scanLaser {
+  0% {
+    top: 5%;
+    opacity: 0.8;
+  }
+  50% {
+    top: 92%;
+    opacity: 1;
+  }
+  100% {
+    top: 5%;
+    opacity: 0.8;
+  }
+}
+
+.animate-scanLaser {
+  animation: scanLaser 2s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+  .ios-btn-spring:active:not(:disabled) {
+    transform: none !important;
+  }
+}
+
+@keyframes skeletonShimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+.skeleton-shimmer {
+  background: linear-gradient(
+    90deg,
+    var(--ios-grouped) 25%,
+    var(--ios-surface-2) 50%,
+    var(--ios-grouped) 75%
+  );
+  background-size: 200% 100%;
+  animation: skeletonShimmer 1.6s ease-in-out infinite;
+}
+
+@keyframes ptrDashLoop {
+  0% {
+    stroke-dasharray: 6 50;
+    stroke-dashoffset: 0;
+  }
+  50% {
+    stroke-dasharray: 38 50;
+    stroke-dashoffset: -12;
+  }
+  100% {
+    stroke-dasharray: 6 50;
+    stroke-dashoffset: -52;
+  }
+}
+
+.ptr-loop-arc {
+  animation: ptrDashLoop 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
