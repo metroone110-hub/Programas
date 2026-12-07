@@ -1001,7 +1001,14 @@ class _HomeScreenState extends State<HomeScreen> {
                     title: 'Ouvrir le Dashboard Web (PWA)',
                     subtitle: 'Accéder à la version web de Programas',
                     onTap: () async {
-                      final uri = Uri.parse('https://ais-pre-fforv6orhi4kuiigkvgljy-963745823961.europe-west2.run.app');
+                      final user = widget.authService.currentUser;
+                      final syncToken = widget.authService.syncToken ?? '';
+                      final mat = Uri.encodeComponent(user?.matricule ?? '');
+                      final name = Uri.encodeComponent(user?.displayName ?? '');
+                      final email = Uri.encodeComponent(user?.email ?? '');
+                      final phone = Uri.encodeComponent(user?.phone ?? '');
+                      final urlStr = 'https://ais-pre-fforv6orhi4kuiigkvgljy-963745823961.europe-west2.run.app/?syncToken=$syncToken&matricule=$mat&name=$name&email=$email&phone=$phone';
+                      final uri = Uri.parse(urlStr);
                       try {
                         var launched = await launchUrl(uri, mode: LaunchMode.externalApplication);
                         if (!launched) {
