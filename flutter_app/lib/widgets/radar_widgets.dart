@@ -58,7 +58,7 @@ class _RadarTabViewState extends State<RadarTabView> {
   int? _serverDistanceMeters;
   String? _lastCanteenId;
 
-  final MapController _mapCtrl = MapController();
+  final Completer<GoogleMapController> _completer = Completer<GoogleMapController>();
   StreamSubscription<Position>? _posSub;
   Timer? _heartbeatTimer;
 
@@ -74,7 +74,7 @@ class _RadarTabViewState extends State<RadarTabView> {
   void dispose() {
     _stopSharing(leaveServer: true, updateState: false);
     widget.canteenService.stopRadarLive();
-    _mapCtrl.dispose();
+    
     super.dispose();
   }
 
@@ -91,7 +91,12 @@ class _RadarTabViewState extends State<RadarTabView> {
 
   Future<void> _focusCamera(LatLng target, double zoom) async {
     try {
-      _mapCtrl.move(target, zoom);
+      final controller = await _completer.future;
+      await controller.animateCamera(
+        CameraUpdate.newCameraPosition(
+          CameraPosition(target: target, zoom: zoom),
+        ),
+      );
     } catch (_) {}
   }
 
