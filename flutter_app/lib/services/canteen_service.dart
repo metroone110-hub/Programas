@@ -1,4 +1,7 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
+import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -8,6 +11,7 @@ import 'auth_service.dart';
 
 class CanteenService extends ChangeNotifier {
   static const String _cachedDishesKey = 'programas_cached_dishes_v1';
+  static const String _radarSessionKey = 'programas_radar_session_v1';
   static const String _cachedWeatherPrefix = 'programas_weather_cache_v3_';
   static const int _weatherTtlMs = 10 * 60 * 1000;
 
@@ -45,6 +49,12 @@ class CanteenService extends ChangeNotifier {
   final List<CartItem> _cart = [];
   bool _isLoading = false;
   String? _lastError;
+  String? _radarSessionId;
+  WebSocket? _radarWs;
+  StreamSubscription<dynamic>? _radarWsSub;
+  Timer? _radarPingTimer;
+  Timer? _radarPollTimer;
+  String? _activeRadarCanteenId;
 
   CanteenService(this.api, this.authService) {
     _restoreCachedDishes();
@@ -215,13 +225,165 @@ class CanteenService extends ChangeNotifier {
   Future<void> fetchAllCanteensRadarSummary() async {
     try {
       final res = await api.getJson('/api/queue/summary');
-      if (res['success'] == true && res['summaries'] is List) {
+      if (res['summaries'] is List) {
         _allSummaries = (res['summaries'] as List<dynamic>)
             .whereType<Map>()
             .map((e) => QueueRadarSnapshot.fromJson(Map<String, dynamic>.from(e)))
             .toList();
+        notifyListeners();
       }
     } catch (_) {}
+  }
+
+  Future<String> _getOrCreateRadarSessionId() async {
+    if (_radarSessionId != null && _radarSessionId!.length >= 12) {
+      return _radarSessionId!;
+    }
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final existing = prefs.getString(_radarSessionKey);
+      if (existing != null && existing.length >= 12) {
+        _radarSessionId = existing;
+        return existing;
+      }
+      final rng = math.Random.secure();
+      final hex = List.generate(16, (_) => rng.nextInt(256).toRadixString(16).padLeft(2, '0')).join();
+      final created = 'apk_$hex';
+      await prefs.setString(_radarSessionKey, created);
+      _radarSessionId = created;
+      return created;
+    } catch (_) {
+      final fallback = 'apk_${DateTime.now().millisecondsSinceEpoch}';
+      _radarSessionId = fallback;
+      return fallback;
+    }
+  }
+
+  Future<Map<String, dynamic>> sendQueueHeartbeat({
+    required String canteenId,
+    required double lat,
+    required double lng,
+    required double accuracy,
+    double? heading,
+  }) async {
+    try {
+      final sessionId = await _getOrCreateRadarSessionId();
+      final res = await api.postJson(
+        '/api/queue/heartbeat',
+        body: {
+          'canteenId': canteenId,
+          'sessionId': sessionId,
+          'lat': lat,
+          'lng': lng,
+          'accuracy': accuracy,
+          if (heading != null && heading.isFinite) 'heading': heading,
+        },
+      );
+      if (res['snapshot'] is Map) {
+        _radarSnapshot = QueueRadarSnapshot.fromJson(
+          Map<String, dynamic>.from(res['snapshot']),
+        );
+        notifyListeners();
+      }
+      return res;
+    } catch (_) {
+      return {'ok': false, 'insideCircle': false, 'error': 'Connexion radar indisponible.'};
+    }
+  }
+
+  Future<void> leaveQueueRadar(String canteenId) async {
+    try {
+      final sessionId = await _getOrCreateRadarSessionId();
+      final res = await api.postJson(
+        '/api/queue/leave',
+        body: {'canteenId': canteenId, 'sessionId': sessionId},
+      );
+      if (res['snapshot'] is Map) {
+        _radarSnapshot = QueueRadarSnapshot.fromJson(
+          Map<String, dynamic>.from(res['snapshot']),
+        );
+        notifyListeners();
+      }
+    } catch (_) {}
+  }
+
+  void startRadarLive(String canteenId) {
+    if (_activeRadarCanteenId == canteenId && (_radarWs != null || _radarPollTimer != null)) {
+      return;
+    }
+    stopRadarLive();
+    _activeRadarCanteenId = canteenId;
+    unawaited(fetchQueueRadar(canteenId).then((_) => notifyListeners()));
+    unawaited(fetchAllCanteensRadarSummary());
+    _connectRadarWs(canteenId);
+    _radarPollTimer = Timer.periodic(const Duration(seconds: 7), (_) {
+      if (_radarWs == null) {
+        unawaited(fetchQueueRadar(canteenId).then((_) => notifyListeners()));
+      }
+    });
+  }
+
+  Future<void> _connectRadarWs(String canteenId) async {
+    try {
+      final base = Uri.parse(ApiClient.baseUrl);
+      final wsUri = base.replace(
+        scheme: base.scheme == 'https' ? 'wss' : 'ws',
+        path: '/api/queue/ws',
+        queryParameters: {'canteenId': canteenId},
+      );
+      final sock = await WebSocket.connect(
+        wsUri.toString(),
+        headers: {'User-Agent': ApiClient.nativeUserAgent},
+      ).timeout(const Duration(seconds: 10));
+      if (_activeRadarCanteenId != canteenId) {
+        await sock.close(1000, 'Switched');
+        return;
+      }
+      _radarWs = sock;
+      _radarPingTimer?.cancel();
+      _radarPingTimer = Timer.periodic(const Duration(seconds: 25), (_) {
+        try {
+          _radarWs?.add(jsonEncode({'type': 'ping'}));
+        } catch (_) {}
+      });
+      _radarWsSub = sock.listen(
+        (raw) {
+          try {
+            final msg = jsonDecode(raw.toString());
+            if (msg is Map && msg['type'] == 'snapshot' && msg['data'] is Map) {
+              _radarSnapshot = QueueRadarSnapshot.fromJson(
+                Map<String, dynamic>.from(msg['data']),
+              );
+              notifyListeners();
+            }
+          } catch (_) {}
+        },
+        onError: (_) {
+          _radarWs = null;
+        },
+        onDone: () {
+          _radarWs = null;
+          _radarPingTimer?.cancel();
+        },
+        cancelOnError: true,
+      );
+    } catch (_) {
+      _radarWs = null;
+    }
+  }
+
+  void stopRadarLive() {
+    _activeRadarCanteenId = null;
+    _radarPingTimer?.cancel();
+    _radarPingTimer = null;
+    _radarPollTimer?.cancel();
+    _radarPollTimer = null;
+    unawaited(_radarWsSub?.cancel());
+    _radarWsSub = null;
+    try {
+      _radarWs?.close(1000, 'Closed');
+    } catch (_) {}
+    _radarWs = null;
   }
 
   // --- Jeu Plat Mystère Saisonnier ---
@@ -501,9 +663,20 @@ class CanteenService extends ChangeNotifier {
   }
 
   void selectCanteen(Canteen canteen) {
+    final wasLive = _activeRadarCanteenId != null;
     _selectedCanteen = canteen;
     notifyListeners();
-    fetchQueueRadar(canteen.id).then((_) => notifyListeners());
+    if (wasLive) {
+      startRadarLive(canteen.id);
+    } else {
+      fetchQueueRadar(canteen.id).then((_) => notifyListeners());
+    }
     fetchWeather();
+  }
+
+  @override
+  void dispose() {
+    stopRadarLive();
+    super.dispose();
   }
 }

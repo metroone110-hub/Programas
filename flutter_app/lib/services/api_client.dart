@@ -13,6 +13,7 @@ class ApiClient {
 
   final http.Client _client = http.Client();
   String? adminToken;
+  String? fbIdToken;
 
   Map<String, String> _headers({
     bool includeAdmin = false,
@@ -23,8 +24,12 @@ class ApiClient {
       'Accept': 'application/json',
       'User-Agent': nativeUserAgent,
     };
-    if (includeAdmin && adminToken != null && adminToken!.isNotEmpty) {
-      h['X-Admin-Token'] = adminToken!;
+    if (includeAdmin) {
+      if (adminToken != null && adminToken!.isNotEmpty) {
+        h['X-Admin-Token'] = adminToken!;
+      } else if (fbIdToken != null && fbIdToken!.isNotEmpty) {
+        h['Authorization'] = 'Bearer ${fbIdToken!}';
+      }
     }
     if (extraHeaders != null && extraHeaders.isNotEmpty) {
       h.addAll(extraHeaders);
@@ -51,12 +56,13 @@ class ApiClient {
     String path, {
     Map<String, dynamic>? body,
     bool useAdminAuth = false,
+    Map<String, String>? extraHeaders,
   }) async {
     final uri = Uri.parse('$baseUrl$path');
     final res = await _client
         .post(
           uri,
-          headers: _headers(includeAdmin: useAdminAuth),
+          headers: _headers(includeAdmin: useAdminAuth, extraHeaders: extraHeaders),
           body: jsonEncode(body ?? const <String, dynamic>{}),
         )
         .timeout(defaultTimeout);

@@ -144,6 +144,98 @@ class _HomeScreenState extends State<HomeScreen> {
 
   static const MethodChannel _hceChannel = MethodChannel('ci.crouk.programas/nfc_hce');
 
+  void _openNotifications() {
+    final c = context.pColors;
+    final tickets = widget.ticketService.validTickets;
+    final radar = widget.canteenService.radarSnapshot;
+    HapticFeedback.lightImpact();
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: c.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 14, 20, 24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Center(
+                child: Container(
+                  width: 38,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: c.fgSecondary.withValues(alpha: 0.3),
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 14),
+              Row(
+                children: [
+                  const Icon(Icons.notifications_rounded, color: AppTheme.primary, size: 21),
+                  const SizedBox(width: 8),
+                  Text(
+                    'Notifications CROU-K',
+                    style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: c.fg),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 14),
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: c.bg,
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(color: c.border),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(Icons.confirmation_number_outlined, color: AppTheme.primary, size: 20),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        tickets.isNotEmpty
+                            ? 'Vous avez ${tickets.length} ticket${tickets.length > 1 ? "s" : ""} prêt${tickets.length > 1 ? "s" : ""} pour le passage au tourniquet.'
+                            : 'Aucun ticket actif. Rechargez depuis l’onglet Accueil ou Tickets.',
+                        style: TextStyle(fontSize: 13, color: c.fg, fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 10),
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: c.bg,
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(color: c.border),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(Icons.radar_rounded, color: AppTheme.success, size: 20),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        radar != null && radar.activeCount > 0
+                            ? 'Resto U : ${radar.activeCount} personne${radar.activeCount > 1 ? "s" : ""} dans la file (~${radar.estimatedWaitMinutes} min).'
+                            : 'Resto U fluide : aucune file détectée dans le cercle de 65 m.',
+                        style: TextStyle(fontSize: 13, color: c.fg, fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Future<void> _activateNfcP2p() async {
     final user = widget.authService.currentUser;
     final mat = (user?.matricule ?? '').trim().toUpperCase();
@@ -244,6 +336,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 selectedCanteen: widget.canteenService.selectedCanteen,
                 onSelectCanteen: widget.canteenService.selectCanteen,
                 cartCount: widget.canteenService.cartCount,
+                onOpenNotifications: _openNotifications,
                 onOpenCart: _openCart,
                 onOpenSupport: _openSupport,
                 onLockApp: widget.authService.hasPin ? widget.onLockNow : _openPinSetup,

@@ -317,6 +317,53 @@ class TicketService extends ChangeNotifier {
     return null;
   }
 
+  Future<({DailyLedger? ledger, List<DailyLedger> archives})> fetchAdminLedgerWithArchives() async {
+    final res = await api.getJson('/api/admin/ledger?archives=1', useAdminAuth: true);
+    DailyLedger? ledger;
+    if (res['success'] == true && res['ledger'] is Map) {
+      ledger = DailyLedger.fromJson(Map<String, dynamic>.from(res['ledger']));
+    }
+    final archives = <DailyLedger>[];
+    if (res['archives'] is List) {
+      for (final item in (res['archives'] as List<dynamic>)) {
+        if (item is Map) {
+          archives.add(DailyLedger.fromJson(Map<String, dynamic>.from(item)));
+        }
+      }
+    }
+    return (ledger: ledger, archives: archives);
+  }
+
+  Future<Map<String, dynamic>> registerTurnstileP2pSession({
+    required String sessionCode,
+    String canteenId = 'resto-upgc-1',
+    String canteenName = 'Resto U UPGC Korhogo',
+    int targetCount = 10,
+    bool strictGeo = true,
+    double? adminLat,
+    double? adminLng,
+    bool active = true,
+    bool reset = false,
+  }) {
+    return api.postJson(
+      '/api/turnstile/p2p-session',
+      useAdminAuth: true,
+      body: {
+        'sessionCode': sessionCode,
+        'canteenId': canteenId,
+        'canteenName': canteenName,
+        'targetCount': targetCount,
+        'strictGeo': strictGeo,
+        if (adminLat != null && adminLng != null) ...{
+          'adminLat': adminLat,
+          'adminLng': adminLng,
+        },
+        'active': active,
+        if (reset) 'reset': true,
+      },
+    );
+  }
+
   Future<DailyLedger?> archiveTodayLedger() async {
     final res = await api.postJson(
       '/api/admin/ledger',

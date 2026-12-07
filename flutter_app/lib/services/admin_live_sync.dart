@@ -7,23 +7,27 @@ import 'package:flutter/foundation.dart';
 import 'api_client.dart';
 
 /// Synchronisation temps réel Admin (WebSocket Durable Object + rattrapage /api/live/versions)
-/// alignée sur `src/services/liveSync.ts` pour que l'APK reflète ventes et validations
-/// à la seconde près comme la PWA.
+/// alignée sur `src/services/liveSync.ts` pour que l'APK reflète ventes, validations
+/// et Vague de 10 P2P à la seconde près comme la PWA.
 class AdminLiveSync {
   final ApiClient api;
   final String? Function() getAdminToken;
+  final String? Function()? getFbToken;
   final VoidCallback? onLedgerChanged;
   final VoidCallback? onFraudChanged;
   final VoidCallback? onStudentsChanged;
   final VoidCallback? onDishesChanged;
+  final ValueChanged<Map<String, dynamic>>? onWaveUpdate;
 
   AdminLiveSync({
     required this.api,
     required this.getAdminToken,
+    this.getFbToken,
     this.onLedgerChanged,
     this.onFraudChanged,
     this.onStudentsChanged,
     this.onDishesChanged,
+    this.onWaveUpdate,
   });
 
   WebSocket? _ws;
@@ -83,15 +87,14 @@ class AdminLiveSync {
       if (rawVersions is Map) {
         _applyServerVersions(Map<String, dynamic>.from(rawVersions));
       }
-    } catch (_) {
-      // Réseau indisponible momentanément : silencieux, prochain essai au tick suivant.
-    }
+    } catch (_) {}
   }
 
   Future<void> _connectSocket() async {
     if (_disposed || _connecting || _connected || _authRejected) return;
-    final token = (getAdminToken() ?? '').trim();
-    if (token.isEmpty) return;
+    final adminToken = (getAdminToken() ?? '').trim();
+    final fbToken = (getFbToken?.call() ?? '').trim();
+    if (adminToken.isEmpty && fbToken.isEmpty) return;
 
     _connecting = true;
     try {
@@ -102,7 +105,8 @@ class AdminLiveSync {
         path: '/api/live/ws',
         queryParameters: {
           'scope': 'admin',
-          'adminToken': token,
+          if (adminToken.isNotEmpty) 'adminToken': adminToken,
+          if (fbToken.isNotEmpty) 'fbToken': fbToken,
         },
       );
 
@@ -164,7 +168,9 @@ class AdminLiveSync {
 
       if (msg['type'] == 'event' && msg['event'] != null) {
         final ev = msg['event'].toString();
-        if ((ev == 'sale:new' || ev == 'scan:new' || ev == 'ledger:updated') &&
+        if (ev == 'turnstile:wave-update' && msg['payload'] is Map) {
+          onWaveUpdate?.call(Map<String, dynamic>.from(msg['payload']));
+        } else if ((ev == 'sale:new' || ev == 'scan:new' || ev == 'ledger:updated') &&
             !ledgerTriggered) {
           onLedgerChanged?.call();
         } else if (ev == 'fraud:new' && !fraudTriggered) {

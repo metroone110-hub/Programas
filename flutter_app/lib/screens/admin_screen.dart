@@ -1,6 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:geolocator/geolocator.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:nfc_manager/nfc_manager.dart';
 import '../models/models.dart';
@@ -29,7 +32,8 @@ class AdminScreen extends StatefulWidget {
 class _AdminScreenState extends State<AdminScreen> with WidgetsBindingObserver {
   int _tabIndex = 0; // 0: Tourniquet, 1: Bilan & Plats, 2: Étudiants, 3: Fraude
 
-  // Tourniquet (QR + NFC)
+  // Tourniquet (QR + Vague 10 P2P + NFC)
+  int _turnstileMode = 0; // 0: Scanner QR, 1: Vague 10 P2P, 2: NFC HCE
   final MobileScannerController _scannerController = MobileScannerController(
     detectionSpeed: DetectionSpeed.normal,
   );
@@ -40,6 +44,16 @@ class _AdminScreenState extends State<AdminScreen> with WidgetsBindingObserver {
   String? _lastScannedRaw;
   DateTime? _lastScanAt;
   Map<String, dynamic>? _validationResult;
+
+  // Vague de 10 (Peer-to-Peer sans carte)
+  String _waveCode = '';
+  int _waveTargetCount = 10;
+  bool _waveStrictGeo = true;
+  bool _waveSessionActive = false;
+  List<Map<String, dynamic>> _waveEntries = [];
+  double? _adminLat;
+  double? _adminLng;
+  Timer? _wavePollTimer;
 
   // Bilan & Plats
   DailyLedger? _ledger;
@@ -68,13 +82,16 @@ class _AdminScreenState extends State<AdminScreen> with WidgetsBindingObserver {
     _loadLedger();
     _loadStudents();
     _loadFrauds();
+    _waveCode = _generateWaveCode();
     _liveSync = AdminLiveSync(
       api: widget.ticketService.api,
       getAdminToken: () => widget.authService.adminToken,
+      getFbToken: () => widget.authService.fbIdToken,
       onLedgerChanged: _scheduleLiveLedgerRefresh,
       onFraudChanged: () => _loadFrauds(silent: true),
       onStudentsChanged: _scheduleLiveStudentsRefresh,
       onDishesChanged: () => unawaited(widget.canteenService.fetchDishes()),
+      onWaveUpdate: _handleWaveSocketUpdate,
     )..start();
   }
 
@@ -100,9 +117,125 @@ class _AdminScreenState extends State<AdminScreen> with WidgetsBindingObserver {
     });
   }
 
+  String _generateWaveCode() {
+    final rng = math.Random.secure();
+    return (1000 + rng.nextInt(9000)).toString();
+  }
+
+  void _handleWaveSocketUpdate(Map<String, dynamic> payload) {
+    final code = (payload['sessionCode'] ?? '').toString().trim().toUpperCase();
+    if (code != _waveCode) return;
+    final rawEntries = payload['entries'];
+    if (rawEntries is List && mounted) {
+      setState(() {
+        _waveEntries = rawEntries
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList();
+      });
+      final latest = payload['latestEntry'];
+      if (latest is Map && latest['status'] != 'valid') {
+        HapticFeedback.heavyImpact();
+      } else {
+        HapticFeedback.lightImpact();
+      }
+      _scheduleLiveLedgerRefresh();
+    }
+  }
+
+  Future<void> _captureAdminGpsForWave() async {
+    try {
+      final enabled = await Geolocator.isLocationServiceEnabled();
+      if (!enabled) return;
+      var perm = await Geolocator.checkPermission();
+      if (perm == LocationPermission.denied) {
+        perm = await Geolocator.requestPermission();
+      }
+      if (perm == LocationPermission.denied || perm == LocationPermission.deniedForever) {
+        return;
+      }
+      final pos = await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.high,
+          timeLimit: Duration(seconds: 6),
+        ),
+      );
+      if (mounted) {
+        _adminLat = pos.latitude;
+        _adminLng = pos.longitude;
+        unawaited(_syncWaveSession());
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _syncWaveSession({bool reset = false}) async {
+    if (!mounted) return;
+    try {
+      final res = await widget.ticketService.registerTurnstileP2pSession(
+        sessionCode: _waveCode,
+        targetCount: _waveTargetCount,
+        strictGeo: _waveStrictGeo,
+        adminLat: _adminLat,
+        adminLng: _adminLng,
+        active: true,
+        reset: reset,
+      );
+      if (!mounted) return;
+      final sess = res['session'];
+      setState(() {
+        _waveSessionActive = res['success'] == true;
+        if (sess is Map && sess['entries'] is List) {
+          _waveEntries = (sess['entries'] as List<dynamic>)
+              .whereType<Map>()
+              .map((e) => Map<String, dynamic>.from(e))
+              .toList();
+        }
+      });
+    } catch (_) {}
+  }
+
+  void _startWaveMode() {
+    _wavePollTimer?.cancel();
+    unawaited(_captureAdminGpsForWave());
+    unawaited(_syncWaveSession());
+    _wavePollTimer = Timer.periodic(const Duration(milliseconds: 2500), (_) {
+      if (mounted && _tabIndex == 0 && _turnstileMode == 1) {
+        unawaited(_syncWaveSession());
+      }
+    });
+  }
+
+  void _stopWaveMode() {
+    _wavePollTimer?.cancel();
+    _wavePollTimer = null;
+    if (_waveSessionActive) {
+      _waveSessionActive = false;
+      unawaited(widget.ticketService.registerTurnstileP2pSession(
+        sessionCode: _waveCode,
+        active: false,
+      ));
+    }
+  }
+
+  Future<void> _startNewWave() async {
+    HapticFeedback.mediumImpact();
+    final oldCode = _waveCode;
+    final nextCode = _generateWaveCode();
+    setState(() {
+      _waveCode = nextCode;
+      _waveEntries = [];
+    });
+    unawaited(widget.ticketService.registerTurnstileP2pSession(
+      sessionCode: oldCode,
+      active: false,
+    ));
+    await _syncWaveSession(reset: true);
+  }
+
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _stopWaveMode();
     _liveSync?.dispose();
     _liveLedgerDebounce?.cancel();
     _liveStudentsDebounce?.cancel();
@@ -286,6 +419,126 @@ class _AdminScreenState extends State<AdminScreen> with WidgetsBindingObserver {
         );
       }
     }
+  }
+
+  Future<void> _openArchivesSheet() async {
+    final c = context.pColors;
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: c.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+      ),
+      builder: (ctx) => DraggableScrollableSheet(
+        initialChildSize: 0.62,
+        minChildSize: 0.4,
+        maxChildSize: 0.9,
+        expand: false,
+        builder: (ctx, scrollCtrl) => FutureBuilder<({DailyLedger? ledger, List<DailyLedger> archives})>(
+          future: widget.ticketService.fetchAdminLedgerWithArchives(),
+          builder: (ctx, snap) {
+            final archives = snap.data?.archives ?? const <DailyLedger>[];
+            return Padding(
+              padding: const EdgeInsets.fromLTRB(20, 14, 20, 20),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Center(
+                    child: Container(
+                      width: 38,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: c.fgSecondary.withValues(alpha: 0.3),
+                        borderRadius: BorderRadius.circular(2),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  Row(
+                    children: [
+                      const Icon(Icons.history_rounded, color: AppTheme.primary),
+                      const SizedBox(width: 8),
+                      Text(
+                        'Archives Quotidiennes',
+                        style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: c.fg),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  if (snap.connectionState == ConnectionState.waiting)
+                    const Expanded(child: Center(child: CircularProgressIndicator()))
+                  else if (archives.isEmpty)
+                    Expanded(
+                      child: Center(
+                        child: Text(
+                          'Aucune journée clôturée archivée pour le moment.',
+                          style: TextStyle(color: c.fgSecondary, fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                    )
+                  else
+                    Expanded(
+                      child: ListView.builder(
+                        controller: scrollCtrl,
+                        itemCount: archives.length,
+                        itemBuilder: (ctx, i) {
+                          final a = archives[i];
+                          return Container(
+                            margin: const EdgeInsets.only(bottom: 10),
+                            padding: const EdgeInsets.all(14),
+                            decoration: BoxDecoration(
+                              color: c.bg,
+                              borderRadius: BorderRadius.circular(16),
+                              border: Border.all(color: c.border),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                  children: [
+                                    Text(
+                                      a.formattedDate.isNotEmpty ? a.formattedDate : a.date,
+                                      style: TextStyle(fontWeight: FontWeight.w800, color: c.fg),
+                                    ),
+                                    Text(
+                                      '${_formatFcfa(a.revenueCollected)} FCFA',
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.w900,
+                                        color: AppTheme.primary,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 6),
+                                Text(
+                                  'Vendus : ${a.totalTicketsSold}  •  Validés : ${a.mealsValidated}  •  Circulation : ${a.ticketsInCirculation}',
+                                  style: TextStyle(fontSize: 12, color: c.fgSecondary, fontWeight: FontWeight.w600),
+                                ),
+                              ],
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                ],
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  String _formatFcfa(int amount) {
+    final s = amount.toString();
+    final buf = StringBuffer();
+    for (var i = 0; i < s.length; i++) {
+      if (i > 0 && (s.length - i) % 3 == 0) buf.write(' ');
+      buf.write(s[i]);
+    }
+    return buf.toString();
   }
 
   Future<void> _archiveToday() async {
@@ -660,22 +913,55 @@ class _AdminScreenState extends State<AdminScreen> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
+    final c = context.pColors;
     return Scaffold(
-      backgroundColor: AppTheme.lightBackground,
+      backgroundColor: c.bg,
       appBar: AppBar(
-        backgroundColor: AppTheme.darkBackground,
-        foregroundColor: Colors.white,
-        iconTheme: const IconThemeData(color: Colors.white),
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+        backgroundColor: c.surface,
+        foregroundColor: c.fg,
+        elevation: 0,
+        surfaceTintColor: Colors.transparent,
+        bottom: PreferredSize(
+          preferredSize: const Size.fromHeight(1),
+          child: Container(height: 1, color: c.border),
+        ),
+        title: Row(
           children: [
-            const Text(
-              'Portail Contrôle CROU-K',
-              style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.w800),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(10),
+              child: Image.asset(
+                'assets/images/programas_logo.png',
+                width: 34,
+                height: 34,
+                fit: BoxFit.cover,
+                errorBuilder: (_, __, ___) => Container(
+                  width: 34,
+                  height: 34,
+                  decoration: BoxDecoration(
+                    color: AppTheme.primary,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: const Icon(Icons.admin_panel_settings, color: Colors.white, size: 18),
+                ),
+              ),
             ),
-            Text(
-              widget.authService.currentUser?.displayName ?? 'Administration UPGC',
-              style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 11),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Administration CROU-K',
+                    style: TextStyle(color: c.fg, fontSize: 15.5, fontWeight: FontWeight.w800),
+                  ),
+                  Text(
+                    widget.authService.currentUser?.displayName ?? 'UPGC Korhogo',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: c.fgSecondary, fontSize: 11.5, fontWeight: FontWeight.w600),
+                  ),
+                ],
+              ),
             ),
           ],
         ),
@@ -688,12 +974,12 @@ class _AdminScreenState extends State<AdminScreen> with WidgetsBindingObserver {
               _loadFrauds();
               widget.canteenService.refreshAll();
             },
-            icon: const Icon(Icons.refresh, color: Colors.white),
+            icon: Icon(Icons.refresh_rounded, color: c.fg),
           ),
           IconButton(
             tooltip: 'Déconnexion',
             onPressed: () => widget.authService.logout(),
-            icon: const Icon(Icons.logout, color: Colors.white),
+            icon: const Icon(Icons.logout_rounded, color: AppTheme.danger),
           ),
         ],
       ),
@@ -707,6 +993,7 @@ class _AdminScreenState extends State<AdminScreen> with WidgetsBindingObserver {
         ],
       ),
       bottomNavigationBar: NavigationBar(
+        backgroundColor: c.surface,
         selectedIndex: _tabIndex,
         onDestinationSelected: (idx) {
           setState(() => _tabIndex = idx);
@@ -714,6 +1001,11 @@ class _AdminScreenState extends State<AdminScreen> with WidgetsBindingObserver {
             unawaited(_loadLedger(silent: true));
           } else if (idx == 3) {
             unawaited(_loadFrauds(silent: true));
+          }
+          if (idx == 0 && _turnstileMode == 1) {
+            _startWaveMode();
+          } else if (idx != 0) {
+            _stopWaveMode();
           }
         },
         indicatorColor: AppTheme.primary.withValues(alpha: 0.14),
@@ -748,10 +1040,10 @@ class _AdminScreenState extends State<AdminScreen> with WidgetsBindingObserver {
   }
 
   Widget _buildTurnstileTab() {
+    final c = context.pColors;
     final result = _validationResult;
     final status = (result?['status'] ?? '').toString();
     final isSuccess = status == 'valid';
-    final isDanger = status == 'used' || status == 'fraud_detected' || status == 'invalid';
     final coords = result?['studentCoordinates'] is Map
         ? Map<String, dynamic>.from(result!['studentCoordinates'])
         : null;
@@ -759,154 +1051,241 @@ class _AdminScreenState extends State<AdminScreen> with WidgetsBindingObserver {
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
+        // Sélecteur 3 modes identique PWA : Scanner QR | Vague 10 P2P | NFC HCE
         Container(
-          height: 280,
+          padding: const EdgeInsets.all(4),
           decoration: BoxDecoration(
-            color: Colors.black,
-            borderRadius: BorderRadius.circular(20),
-            border: Border.all(
-              color: isSuccess
-                  ? AppTheme.success
-                  : isDanger
-                      ? AppTheme.danger
-                      : AppTheme.borderDark,
-              width: 2.5,
-            ),
+            color: c.surface,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: c.border),
           ),
-          clipBehavior: Clip.antiAlias,
-          child: Stack(
+          child: Row(
             children: [
-              MobileScanner(
-                controller: _scannerController,
-                onDetect: _onQrDetected,
+              _TurnstileModePill(
+                icon: Icons.qr_code_scanner_rounded,
+                label: 'Scanner QR',
+                active: _turnstileMode == 0,
+                onTap: () {
+                  _stopWaveMode();
+                  setState(() => _turnstileMode = 0);
+                },
               ),
-              Positioned(
-                top: 12,
-                left: 12,
-                right: 12,
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                      decoration: BoxDecoration(
-                        color: Colors.black.withValues(alpha: 0.65),
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: Row(
-                        children: [
-                          Icon(
-                            _scannerPaused ? Icons.pause_circle : Icons.qr_code_scanner,
-                            size: 16,
-                            color: _scannerPaused ? AppTheme.warning : AppTheme.success,
-                          ),
-                          const SizedBox(width: 6),
-                          Text(
-                            _scannerPaused ? 'Caméra en pause' : 'Scan QR actif',
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 12,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    Row(
-                      children: [
-                        IconButton.filled(
-                          style: IconButton.styleFrom(
-                            backgroundColor: Colors.black.withValues(alpha: 0.65),
-                          ),
-                          onPressed: () => _scannerController.toggleTorch(),
-                          icon: const Icon(Icons.flashlight_on, color: Colors.white, size: 18),
-                        ),
-                        const SizedBox(width: 6),
-                        IconButton.filled(
-                          style: IconButton.styleFrom(
-                            backgroundColor: Colors.black.withValues(alpha: 0.65),
-                          ),
-                          onPressed: () {
-                            setState(() => _scannerPaused = !_scannerPaused);
-                          },
-                          icon: Icon(
-                            _scannerPaused ? Icons.play_arrow : Icons.pause,
-                            color: Colors.white,
-                            size: 18,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
+              _TurnstileModePill(
+                icon: Icons.groups_rounded,
+                label: 'Vague 10 P2P',
+                active: _turnstileMode == 1,
+                onTap: () {
+                  setState(() => _turnstileMode = 1);
+                  _startWaveMode();
+                },
               ),
-              if (_isValidating)
-                Container(
-                  color: Colors.black.withValues(alpha: 0.55),
-                  child: const Center(
-                    child: CircularProgressIndicator(color: AppTheme.primary),
-                  ),
-                ),
+              _TurnstileModePill(
+                icon: Icons.nfc_rounded,
+                label: 'NFC HCE',
+                active: _turnstileMode == 2,
+                onTap: () {
+                  _stopWaveMode();
+                  setState(() => _turnstileMode = 2);
+                },
+              ),
             ],
           ),
         ),
         const SizedBox(height: 14),
-        Row(
-          children: [
-            Expanded(
-              child: ElevatedButton.icon(
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: _nfcListening ? AppTheme.secondaryGreen : AppTheme.darkBackground,
-                ),
-                onPressed: _toggleNfcReader,
-                icon: Icon(_nfcListening ? Icons.nfc : Icons.contactless),
-                label: Text(_nfcListening ? 'Lecteur NFC actif...' : 'Activer lecteur NFC'),
+
+        if (_turnstileMode == 0)
+          Container(
+            height: 280,
+            decoration: BoxDecoration(
+              color: Colors.black,
+              borderRadius: BorderRadius.circular(22),
+              border: Border.all(
+                color: isSuccess
+                    ? AppTheme.success
+                    : result != null
+                        ? AppTheme.danger
+                        : c.border,
+                width: 2.5,
               ),
             ),
-          ],
-        ),
+            clipBehavior: Clip.antiAlias,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                if (!_scannerPaused)
+                  MobileScanner(
+                    controller: _scannerController,
+                    onDetect: _onQrDetected,
+                  )
+                else
+                  const Center(
+                    child: Text(
+                      'Scanner en pause',
+                      style: TextStyle(color: Colors.white70, fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                Positioned(
+                  top: 10,
+                  left: 12,
+                  right: 12,
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.65),
+                          borderRadius: BorderRadius.circular(20),
+                        ),
+                        child: const Text(
+                          'Tourniquet QR',
+                          style: TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w700),
+                        ),
+                      ),
+                      Row(
+                        children: [
+                          IconButton.filled(
+                            style: IconButton.styleFrom(
+                              backgroundColor: Colors.black.withValues(alpha: 0.65),
+                            ),
+                            onPressed: () => _scannerController.toggleTorch(),
+                            icon: const Icon(Icons.flash_on, color: Colors.white, size: 18),
+                          ),
+                          const SizedBox(width: 6),
+                          IconButton.filled(
+                            style: IconButton.styleFrom(
+                              backgroundColor: Colors.black.withValues(alpha: 0.65),
+                            ),
+                            onPressed: () {
+                              setState(() => _scannerPaused = !_scannerPaused);
+                            },
+                            icon: Icon(
+                              _scannerPaused ? Icons.play_arrow : Icons.pause,
+                              color: Colors.white,
+                              size: 18,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+                if (_isValidating)
+                  Container(
+                    color: Colors.black.withValues(alpha: 0.55),
+                    child: const Center(
+                      child: CircularProgressIndicator(color: AppTheme.primary),
+                    ),
+                  ),
+              ],
+            ),
+          )
+        else if (_turnstileMode == 1)
+          _buildWave10P2pPanel(c)
+        else
+          Container(
+            padding: const EdgeInsets.all(20),
+            decoration: BoxDecoration(
+              color: c.surface,
+              borderRadius: BorderRadius.circular(22),
+              border: Border.all(color: c.border),
+            ),
+            child: Column(
+              children: [
+                Container(
+                  width: 64,
+                  height: 64,
+                  decoration: BoxDecoration(
+                    color: (_nfcListening ? AppTheme.success : AppTheme.primary).withValues(alpha: 0.14),
+                    shape: BoxShape.circle,
+                  ),
+                  child: Icon(
+                    Icons.nfc_rounded,
+                    size: 32,
+                    color: _nfcListening ? AppTheme.success : AppTheme.primary,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  _nfcListening ? 'Lecteur NFC actif' : 'Validation NFC sans contact',
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: c.fg),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  'Approchez le dos du téléphone étudiant (mode HCE actif) pour débiter un ticket.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: 12.5, color: c.fgSecondary),
+                ),
+                const SizedBox(height: 14),
+                SizedBox(
+                  width: double.infinity,
+                  height: 48,
+                  child: ElevatedButton.icon(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: _nfcListening ? AppTheme.success : AppTheme.primary,
+                      foregroundColor: Colors.white,
+                    ),
+                    onPressed: _toggleNfcReader,
+                    icon: Icon(_nfcListening ? Icons.stop_circle_outlined : Icons.contactless_rounded),
+                    label: Text(_nfcListening ? 'Arrêter le lecteur NFC' : 'Activer lecteur NFC'),
+                  ),
+                ),
+              ],
+            ),
+          ),
+
         const SizedBox(height: 14),
-        Row(
-          children: [
-            Expanded(
-              child: TextField(
-                controller: _manualSerialCtrl,
-                textCapitalization: TextCapitalization.characters,
-                decoration: const InputDecoration(
-                  labelText: 'Saisie manuelle (Ticket CROUK ou Matricule)',
-                  hintText: 'CROUK-2026-123456',
+
+        // Saisie Manuelle ("Code Guichet")
+        Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: c.surface,
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: c.border),
+          ),
+          child: Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _manualSerialCtrl,
+                  textCapitalization: TextCapitalization.characters,
+                  decoration: const InputDecoration(
+                    labelText: 'Code guichet (Ticket ou Matricule)',
+                    hintText: 'CROUK-2026-123456',
+                    isDense: true,
+                  ),
                 ),
               ),
-            ),
-            const SizedBox(width: 10),
-            SizedBox(
-              height: 52,
-              child: ElevatedButton(
-                onPressed: _isValidating
-                    ? null
-                    : () {
-                        final txt = _manualSerialCtrl.text.trim();
-                        if (txt.isEmpty) return;
-                        if (txt.toUpperCase().startsWith('CROUK-')) {
-                          _validatePayload(rawInput: txt);
-                        } else {
-                          _validatePayload(badgeMatricule: txt);
-                        }
-                      },
-                child: const Text('Valider'),
+              const SizedBox(width: 10),
+              SizedBox(
+                height: 48,
+                child: ElevatedButton(
+                  onPressed: _isValidating
+                      ? null
+                      : () {
+                          final txt = _manualSerialCtrl.text.trim();
+                          if (txt.isEmpty) return;
+                          if (txt.toUpperCase().startsWith('CROUK-')) {
+                            _validatePayload(rawInput: txt);
+                          } else {
+                            _validatePayload(badgeMatricule: txt);
+                          }
+                        },
+                  child: const Text('Valider'),
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
+
         if (result != null) ...[
-          const SizedBox(height: 16),
+          const SizedBox(height: 14),
           Container(
             padding: const EdgeInsets.all(16),
             decoration: BoxDecoration(
-              color: isSuccess
-                  ? const Color(0xFFECFDF5)
-                  : const Color(0xFFFEF2F2),
-              borderRadius: BorderRadius.circular(16),
+              color: isSuccess ? const Color(0xFFECFDF5) : const Color(0xFFFEF2F2),
+              borderRadius: BorderRadius.circular(18),
               border: Border.all(
                 color: isSuccess ? AppTheme.success : AppTheme.danger,
                 width: 1.5,
@@ -920,14 +1299,14 @@ class _AdminScreenState extends State<AdminScreen> with WidgetsBindingObserver {
                     Icon(
                       isSuccess ? Icons.check_circle : Icons.gpp_bad,
                       color: isSuccess ? AppTheme.success : AppTheme.danger,
-                      size: 26,
+                      size: 24,
                     ),
                     const SizedBox(width: 10),
                     Expanded(
                       child: Text(
                         isSuccess ? 'PASSAGE ACCORDÉ' : 'PASSAGE REFUSÉ ($status)',
                         style: TextStyle(
-                          fontSize: 15,
+                          fontSize: 14.5,
                           fontWeight: FontWeight.w900,
                           color: isSuccess ? AppTheme.secondaryGreen : AppTheme.danger,
                         ),
@@ -939,17 +1318,17 @@ class _AdminScreenState extends State<AdminScreen> with WidgetsBindingObserver {
                     ),
                   ],
                 ),
-                const SizedBox(height: 8),
+                const SizedBox(height: 6),
                 Text(
                   (result['message'] ?? '').toString(),
-                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: Color(0xFF111827)),
                 ),
                 if (coords != null) ...[
-                  const Divider(height: 20),
+                  const Divider(height: 18),
                   Row(
                     children: [
                       CircleAvatar(
-                        radius: 22,
+                        radius: 21,
                         backgroundColor: AppTheme.primary.withValues(alpha: 0.15),
                         backgroundImage: (coords['photoURL'] ?? '').toString().isNotEmpty
                             ? NetworkImage(coords['photoURL'].toString())
@@ -965,14 +1344,11 @@ class _AdminScreenState extends State<AdminScreen> with WidgetsBindingObserver {
                           children: [
                             Text(
                               (coords['displayName'] ?? 'Étudiant UPGC').toString(),
-                              style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 14),
+                              style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 14, color: Color(0xFF111827)),
                             ),
                             Text(
                               '${coords['matricule'] ?? ''} • ${coords['campus'] ?? 'UPGC'}',
-                              style: const TextStyle(
-                                fontSize: 12,
-                                color: AppTheme.textSecondaryLight,
-                              ),
+                              style: const TextStyle(fontSize: 12, color: Color(0xFF4B5563)),
                             ),
                           ],
                         ),
@@ -988,9 +1364,262 @@ class _AdminScreenState extends State<AdminScreen> with WidgetsBindingObserver {
     );
   }
 
+  Widget _buildWave10P2pPanel(ProgramasColors c) {
+    final validEntries = _waveEntries.where((e) => e['status'] == 'valid').toList();
+    final badEntries = _waveEntries.where((e) => e['status'] != 'valid').toList();
+    final missingCnt = math.max(0, _waveTargetCount - validEntries.length);
+    final isComplete = missingCnt == 0;
+
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: const Color(0xFF0F172A),
+        borderRadius: BorderRadius.circular(22),
+        border: Border.all(color: const Color(0xFF1E293B)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    _waveSessionActive ? 'CODE VAGUE' : 'CONNEXION...',
+                    style: const TextStyle(
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 1.0,
+                      color: Color(0xFF94A3B8),
+                    ),
+                  ),
+                  Text(
+                    _waveCode,
+                    style: const TextStyle(
+                      fontSize: 28,
+                      fontWeight: FontWeight.w900,
+                      letterSpacing: 5,
+                      color: Colors.white,
+                    ),
+                  ),
+                ],
+              ),
+              Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: isComplete
+                          ? AppTheme.success.withValues(alpha: 0.25)
+                          : Colors.white.withValues(alpha: 0.1),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: isComplete
+                            ? AppTheme.success.withValues(alpha: 0.5)
+                            : Colors.white.withValues(alpha: 0.15),
+                      ),
+                    ),
+                    child: Text(
+                      '${validEntries.length} / $_waveTargetCount validés',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w800,
+                        color: isComplete ? const Color(0xFF6EE7B7) : Colors.white,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  ElevatedButton.icon(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppTheme.primary,
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                      minimumSize: Size.zero,
+                    ),
+                    onPressed: _startNewWave,
+                    icon: const Icon(Icons.refresh_rounded, size: 15),
+                    label: const Text('Nouvelle', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800)),
+                  ),
+                ],
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Row(
+                children: [
+                  const Text('Groupe : ', style: TextStyle(color: Color(0xFF94A3B8), fontSize: 12)),
+                  for (final n in [5, 10, 15])
+                    Padding(
+                      padding: const EdgeInsets.only(right: 4),
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(8),
+                        onTap: () {
+                          setState(() => _waveTargetCount = n);
+                          unawaited(_syncWaveSession());
+                        },
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: _waveTargetCount == n ? Colors.white : Colors.white.withValues(alpha: 0.08),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Text(
+                            '$n',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w800,
+                              color: _waveTargetCount == n ? Colors.black : Colors.white,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+              InkWell(
+                borderRadius: BorderRadius.circular(10),
+                onTap: () {
+                  setState(() => _waveStrictGeo = !_waveStrictGeo);
+                  unawaited(_syncWaveSession());
+                },
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                  decoration: BoxDecoration(
+                    color: _waveStrictGeo
+                        ? AppTheme.success.withValues(alpha: 0.2)
+                        : Colors.white.withValues(alpha: 0.08),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: _waveStrictGeo
+                          ? AppTheme.success.withValues(alpha: 0.45)
+                          : Colors.white.withValues(alpha: 0.15),
+                    ),
+                  ),
+                  child: Text(
+                    _waveStrictGeo ? 'GPS strict (65 m)' : 'GPS souple',
+                    style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w700),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+            decoration: BoxDecoration(
+              color: isComplete
+                  ? AppTheme.success.withValues(alpha: 0.18)
+                  : AppTheme.warning.withValues(alpha: 0.16),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Text(
+              isComplete
+                  ? 'Vague complète ($_waveTargetCount/$_waveTargetCount). Le groupe peut passer.'
+                  : 'En attente : $missingCnt personne${missingCnt > 1 ? "s" : ""} n’a pas encore validé.',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+                color: isComplete ? const Color(0xFF6EE7B7) : const Color(0xFFFCD34D),
+              ),
+            ),
+          ),
+          if (badEntries.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            for (final b in badEntries)
+              Container(
+                margin: const EdgeInsets.only(bottom: 6),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                decoration: BoxDecoration(
+                  color: AppTheme.danger.withValues(alpha: 0.22),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: AppTheme.danger.withValues(alpha: 0.5)),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(Icons.error_outline_rounded, color: Color(0xFFFCA5A5), size: 18),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '${b['displayName'] ?? 'Étudiant'} (${b['matricule'] ?? ''})',
+                            style: const TextStyle(color: Colors.white, fontSize: 12.5, fontWeight: FontWeight.w800),
+                          ),
+                          Text(
+                            (b['message'] ?? 'Aucun ticket valide').toString(),
+                            style: const TextStyle(color: Color(0xFFFCA5A5), fontSize: 11.5, fontWeight: FontWeight.w600),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+          if (validEntries.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            for (final v in validEntries.take(15))
+              Container(
+                margin: const EdgeInsets.only(bottom: 6),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                decoration: BoxDecoration(
+                  color: Colors.white.withValues(alpha: 0.07),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 24,
+                      height: 24,
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: AppTheme.success.withValues(alpha: 0.25),
+                        shape: BoxShape.circle,
+                      ),
+                      child: Text(
+                        '${v['rank'] ?? '✓'}',
+                        style: const TextStyle(color: Color(0xFF6EE7B7), fontSize: 11, fontWeight: FontWeight.w800),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            (v['displayName'] ?? 'Étudiant').toString(),
+                            style: const TextStyle(color: Colors.white, fontSize: 12.5, fontWeight: FontWeight.w800),
+                          ),
+                          Text(
+                            '${v['matricule'] ?? ''} • ${v['ticketNumber'] ?? ''}',
+                            style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 11),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const Icon(Icons.check_circle_rounded, color: Color(0xFF34D399), size: 18),
+                  ],
+                ),
+              ),
+          ],
+        ],
+      ),
+    );
+  }
+
   Widget _buildLedgerAndMenuTab() {
+    final c = context.pColors;
     final ledger = _ledger;
     final dishes = widget.canteenService.dishes;
+    final sold = ledger?.totalTicketsSold ?? 0;
+    final validated = ledger?.mealsValidated ?? 0;
+    final pct = sold > 0 ? math.min(100, ((validated / sold) * 100).round()) : 0;
 
     return RefreshIndicator(
       onRefresh: () async {
@@ -1001,73 +1630,122 @@ class _AdminScreenState extends State<AdminScreen> with WidgetsBindingObserver {
         padding: const EdgeInsets.all(16),
         children: [
           Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text(
-                      'Bilan Journalier CROU-K',
-                      style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+                    Text(
+                      'Tableau de Bord des Ventes',
+                      style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: c.fg),
                     ),
                     Text(
                       ledger?.formattedDate.isNotEmpty == true
                           ? ledger!.formattedDate
                           : 'Service en cours',
-                      style: const TextStyle(fontSize: 12, color: AppTheme.textSecondaryLight),
+                      style: TextStyle(fontSize: 12, color: c.fgSecondary),
                     ),
                   ],
                 ),
               ),
               OutlinedButton.icon(
+                onPressed: _openArchivesSheet,
+                icon: const Icon(Icons.history_rounded, size: 17),
+                label: const Text('Archives'),
+              ),
+              const SizedBox(width: 8),
+              OutlinedButton.icon(
                 onPressed: _archivingLedger ? null : _archiveToday,
-                icon: const Icon(Icons.archive_outlined, size: 18),
+                icon: const Icon(Icons.archive_outlined, size: 17),
                 label: Text(_archivingLedger ? '...' : 'Clôturer'),
               ),
             ],
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 14),
           if (_loadingLedger && ledger == null)
             const Center(child: Padding(padding: EdgeInsets.all(24), child: CircularProgressIndicator()))
-          else
+          else ...[
             GridView.count(
               crossAxisCount: 2,
               crossAxisSpacing: 10,
               mainAxisSpacing: 10,
               shrinkWrap: true,
               physics: const NeverScrollableScrollPhysics(),
-              childAspectRatio: 1.55,
+              childAspectRatio: 1.48,
               children: [
                 _KpiCard(
-                  label: 'Tickets vendus',
-                  value: '${ledger?.totalTicketsSold ?? 0}',
-                  color: AppTheme.primary,
+                  label: 'TOTAL TICKETS VENDUS',
+                  value: '$sold',
+                  subLabel: 'Tarif subventionné 200 FCFA',
+                  color: c.fg,
                 ),
                 _KpiCard(
-                  label: 'Repas validés',
-                  value: '${ledger?.mealsValidated ?? 0}',
+                  label: 'REPAS SERVIS (VALIDÉS)',
+                  value: '$validated',
+                  subLabel: 'Passages au self',
                   color: AppTheme.success,
                 ),
                 _KpiCard(
-                  label: 'En circulation',
+                  label: 'TICKETS EN CIRCULATION',
                   value: '${ledger?.ticketsInCirculation ?? 0}',
-                  color: AppTheme.warning,
+                  subLabel: 'Disponibles',
+                  color: AppTheme.primary,
                 ),
                 _KpiCard(
-                  label: 'Recette du jour',
-                  value: '${ledger?.revenueCollected ?? 0} F',
-                  color: AppTheme.darkBackground,
+                  label: 'RECETTES ENCAISSÉES',
+                  value: '${_formatFcfa(ledger?.revenueCollected ?? 0)} F',
+                  subLabel: 'Compte Régie CROU-K',
+                  color: c.fg,
                 ),
               ],
             ),
-          const SizedBox(height: 24),
+            if (sold > 0) ...[
+              const SizedBox(height: 12),
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: c.surface,
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(color: c.border),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          'Progression du service du jour',
+                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: c.fgSecondary),
+                        ),
+                        Text(
+                          '$pct% scannés ($validated / $sold)',
+                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: c.fg),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(8),
+                      child: LinearProgressIndicator(
+                        value: sold > 0 ? math.min(1.0, validated / sold) : 0,
+                        minHeight: 8,
+                        backgroundColor: c.border,
+                        valueColor: const AlwaysStoppedAnimation<Color>(AppTheme.primary),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ],
+          const SizedBox(height: 22),
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              const Text(
+              Text(
                 'Menu officiel du Resto U',
-                style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
+                style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: c.fg),
               ),
               ElevatedButton.icon(
                 onPressed: () => _openDishEditor(),
@@ -1078,26 +1756,56 @@ class _AdminScreenState extends State<AdminScreen> with WidgetsBindingObserver {
           ),
           const SizedBox(height: 10),
           if (dishes.isEmpty)
-            const Card(
-              child: Padding(
-                padding: EdgeInsets.all(20),
-                child: Text('Aucun plat enregistré pour le moment.'),
+            Container(
+              padding: const EdgeInsets.all(20),
+              decoration: BoxDecoration(
+                color: c.surface,
+                borderRadius: BorderRadius.circular(18),
+                border: Border.all(color: c.border),
               ),
+              child: Text('Aucun plat enregistré pour le moment.', style: TextStyle(color: c.fgSecondary)),
             )
           else
             ...dishes.map(
-              (dish) => Card(
+              (dish) => Container(
                 margin: const EdgeInsets.only(bottom: 10),
+                decoration: BoxDecoration(
+                  color: c.surface,
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(color: c.border),
+                ),
                 child: ListTile(
+                  leading: ClipRRect(
+                    borderRadius: BorderRadius.circular(10),
+                    child: dish.imageUrl.isNotEmpty
+                        ? Image.network(
+                            dish.imageUrl,
+                            width: 46,
+                            height: 46,
+                            fit: BoxFit.cover,
+                            errorBuilder: (_, __, ___) => Container(
+                              width: 46,
+                              height: 46,
+                              color: c.bg,
+                              child: const Icon(Icons.restaurant, color: AppTheme.primary, size: 20),
+                            ),
+                          )
+                        : Container(
+                            width: 46,
+                            height: 46,
+                            color: c.bg,
+                            child: const Icon(Icons.restaurant, color: AppTheme.primary, size: 20),
+                          ),
+                  ),
                   title: Text(
                     dish.name,
-                    style: const TextStyle(fontWeight: FontWeight.w700),
+                    style: TextStyle(fontWeight: FontWeight.w800, color: c.fg, fontSize: 14),
                   ),
                   subtitle: Text(
                     '${dish.mealType == 'diner' ? 'Dîner (Soir)' : 'Déjeuner (Midi)'} • ${dish.isAvailable ? 'Disponible' : 'Épuisé'}',
                     style: TextStyle(
-                      color: dish.isAvailable ? AppTheme.secondaryGreen : AppTheme.danger,
-                      fontWeight: FontWeight.w600,
+                      color: dish.isAvailable ? AppTheme.success : AppTheme.danger,
+                      fontWeight: FontWeight.w700,
                       fontSize: 12,
                     ),
                   ),
@@ -1106,7 +1814,7 @@ class _AdminScreenState extends State<AdminScreen> with WidgetsBindingObserver {
                     children: [
                       IconButton(
                         onPressed: () => _openDishEditor(dish),
-                        icon: const Icon(Icons.edit_outlined),
+                        icon: Icon(Icons.edit_outlined, color: c.fg),
                       ),
                       IconButton(
                         onPressed: () async {
@@ -1346,45 +2054,111 @@ class _AdminScreenState extends State<AdminScreen> with WidgetsBindingObserver {
   }
 }
 
+class _TurnstileModePill extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final bool active;
+  final VoidCallback onTap;
+
+  const _TurnstileModePill({
+    required this.icon,
+    required this.label,
+    required this.active,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.pColors;
+    return Expanded(
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: onTap,
+        child: Container(
+          height: 40,
+          decoration: BoxDecoration(
+            color: active ? AppTheme.primary : Colors.transparent,
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(icon, size: 15, color: active ? Colors.white : c.fgSecondary),
+              const SizedBox(width: 5),
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w800,
+                    color: active ? Colors.white : c.fgSecondary,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _KpiCard extends StatelessWidget {
   final String label;
   final String value;
+  final String subLabel;
   final Color color;
 
   const _KpiCard({
     required this.label,
     required this.value,
+    required this.subLabel,
     required this.color,
   });
 
   @override
   Widget build(BuildContext context) {
+    final c = context.pColors;
     return Container(
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: AppTheme.borderLight),
+        color: c.surface,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: c.border),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisAlignment: MainAxisAlignment.center,
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
           Text(
             label,
-            style: const TextStyle(
-              fontSize: 12,
-              color: AppTheme.textSecondaryLight,
-              fontWeight: FontWeight.w600,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 10.5,
+              color: c.fgSecondary,
+              fontWeight: FontWeight.w800,
+              letterSpacing: 0.4,
             ),
           ),
-          const SizedBox(height: 6),
           Text(
             value,
             style: TextStyle(
-              fontSize: 22,
+              fontSize: 24,
               fontWeight: FontWeight.w900,
               color: color,
+            ),
+          ),
+          Text(
+            subLabel,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 11,
+              color: c.fgSecondary,
+              fontWeight: FontWeight.w600,
             ),
           ),
         ],

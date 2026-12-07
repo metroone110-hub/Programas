@@ -239,137 +239,39 @@ class _LoginScreenState extends State<LoginScreen> {
     }
   }
 
-  void _handleGoogleLogin({required bool isAdmin}) {
+  Future<void> _handleGoogleLogin({required bool isAdmin}) async {
     HapticFeedback.lightImpact();
-    final c = context.pColors;
-    final googleEmailCtrl = TextEditingController(
-      text: _identifierController.text.contains('@') ? _identifierController.text.trim() : '',
-    );
-
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (ctx) => Padding(
-        padding: EdgeInsets.only(bottom: MediaQuery.of(ctx).viewInsets.bottom),
-        child: Container(
-          decoration: BoxDecoration(
-            color: c.surface,
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
-            border: Border.all(color: c.border),
-          ),
-          padding: const EdgeInsets.fromLTRB(20, 16, 20, 26),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Center(
-                child: Container(
-                  width: 38,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: c.fgSecondary.withValues(alpha: 0.3),
-                    borderRadius: BorderRadius.circular(2),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 16),
-              Row(
-                children: [
-                  Container(
-                    width: 44,
-                    height: 44,
-                    decoration: BoxDecoration(
-                      color: c.bg,
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(color: c.border),
-                    ),
-                    alignment: Alignment.center,
-                    child: const GoogleBadgeIcon(size: 22),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          isAdmin ? 'Connexion Admin Google' : 'Connexion Google',
-                          style: TextStyle(
-                            fontSize: 17,
-                            fontWeight: FontWeight.w800,
-                            color: c.fg,
-                          ),
-                        ),
-                        Text(
-                          'Accès instantané par votre compte Google / Gmail',
-                          style: TextStyle(fontSize: 12.5, color: c.fgSecondary),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 18),
-              Text(
-                'Entrez votre adresse Gmail pour recevoir votre code à 6 chiffres ou vous connecter :',
-                style: TextStyle(fontSize: 13, color: c.fgSecondary, height: 1.35),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: googleEmailCtrl,
-                keyboardType: TextInputType.emailAddress,
-                autofocus: true,
-                decoration: InputDecoration(
-                  hintText: 'mon.compte@gmail.com',
-                  labelText: 'Adresse Gmail',
-                  prefixIcon: const Icon(Icons.mail_outline_rounded, size: 20),
-                  filled: true,
-                  fillColor: c.bg,
-                ),
-              ),
-              const SizedBox(height: 16),
-              SizedBox(
-                height: 52,
-                child: ElevatedButton.icon(
-                  onPressed: () {
-                    final email = googleEmailCtrl.text.trim();
-                    if (email.isEmpty || !email.contains('@')) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text('Veuillez entrer une adresse Gmail valide.')),
-                      );
-                      return;
-                    }
-                    Navigator.of(ctx).pop();
-                    setState(() {
-                      _portalMode = 0;
-                      _useOtpMode = true;
-                      _otpEmailController.text = email;
-                    });
-                    _handleSendOtp();
-                  },
-                  icon: const Icon(Icons.arrow_forward_rounded, size: 18),
-                  label: const Text('Continuer avec ce compte Google'),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: AppTheme.primary,
-                    foregroundColor: Colors.white,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
+    setState(() {
+      _errorMessage = null;
+      _infoMessage = null;
+    });
+    await widget.authService.startGoogleFirebaseAuth(isAdmin: isAdmin);
   }
 
   Widget _buildGoogleButton({required bool isAdmin}) {
     final c = context.pColors;
+    final gLoading = widget.authService.isGoogleAuthLoading;
+    final gError = widget.authService.googleAuthError;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        if (gError != null && gError.isNotEmpty) ...[
+          Container(
+            margin: const EdgeInsets.only(bottom: 10),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            decoration: BoxDecoration(
+              color: AppTheme.danger.withValues(alpha: 0.1),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: AppTheme.danger.withValues(alpha: 0.3)),
+            ),
+            child: Text(
+              gError,
+              style: const TextStyle(color: AppTheme.danger, fontSize: 12.5, fontWeight: FontWeight.w600),
+            ),
+          ),
+        ],
         InkWell(
-          onTap: () => _handleGoogleLogin(isAdmin: isAdmin),
+          onTap: gLoading ? null : () => _handleGoogleLogin(isAdmin: isAdmin),
           borderRadius: BorderRadius.circular(20),
           child: Container(
             height: 56,
@@ -392,10 +294,19 @@ class _LoginScreenState extends State<LoginScreen> {
             child: Row(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                const GoogleBadgeIcon(size: 21),
+                if (gLoading)
+                  const SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2.4, color: AppTheme.primary),
+                  )
+                else
+                  const GoogleBadgeIcon(size: 21),
                 const SizedBox(width: 12),
                 Text(
-                  isAdmin ? 'Connexion Admin Google' : 'Continuer avec Google',
+                  gLoading
+                      ? 'Redirection Google Firebase...'
+                      : (isAdmin ? 'Connexion Admin Google' : 'Continuer avec Google'),
                   style: TextStyle(
                     fontSize: 15.5,
                     fontWeight: FontWeight.w800,

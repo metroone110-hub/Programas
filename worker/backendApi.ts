@@ -2344,6 +2344,197 @@ async function handleStudentUpdateProfilePost(request: Request, env: any): Promi
   }
 }
 
+
+function generateRandomBridgeCode(): string {
+  const bytes = new Uint8Array(18);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function handleGoogleAppAuthPageGet(request: Request): Promise<Response> {
+  const url = new URL(request.url);
+  const mode = url.searchParams.get("mode") === "admin" ? "admin" : "student";
+  const html = `<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Connexion Google • Programas CROU-K</title>
+  <style>
+    body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; background:#f5f5f7; color:#111827; display:flex; align-items:center; justify-content:center; min-height:100vh; padding:20px; box-sizing:border-box; }
+    .card { width:100%; max-width:380px; background:#fff; border:1px solid #e5e7eb; border-radius:24px; padding:28px 24px; text-align:center; box-shadow:0 12px 32px rgba(0,0,0,0.06); }
+    .badge { display:inline-block; padding:6px 12px; border-radius:999px; background:#fff7ed; color:#ea580c; font-size:12px; font-weight:700; margin-bottom:14px; }
+    h1 { font-size:20px; font-weight:800; margin:0 0 8px; }
+    p { font-size:13.5px; color:#4b5563; line-height:1.45; margin:0 0 20px; }
+    .btn { display:inline-flex; align-items:center; justify-content:center; gap:10px; width:100%; padding:14px 18px; border-radius:16px; border:none; background:#ea580c; color:#fff; font-size:14.5px; font-weight:800; cursor:pointer; text-decoration:none; box-sizing:border-box; }
+    .btn.secondary { background:#111827; margin-top:10px; }
+    .err { margin-top:14px; padding:10px 12px; border-radius:12px; background:#fef2f2; color:#b91c1c; font-size:12.5px; font-weight:600; display:none; }
+  </style>
+  <script src="https://www.gstatic.com/firebasejs/11.4.0/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/11.4.0/firebase-auth-compat.js"></script>
+</head>
+<body>
+  <div class="card">
+    <div class="badge">${mode === "admin" ? "Administration CROU-K" : "Espace Étudiant"}</div>
+    <h1 id="title">Connexion Firebase Google</h1>
+    <p id="desc">Redirection vers votre compte Google en cours…</p>
+    <button id="loginBtn" class="btn" type="button" style="display:none;">Continuer avec Google</button>
+    <a id="returnBtn" class="btn" href="#" style="display:none;">Ouvrir Programas</a>
+    <div id="errBox" class="err"></div>
+  </div>
+  <script>
+    (function() {
+      var mode = ${JSON.stringify(mode)};
+      var FLAG = "pg_app_fb_redirect";
+      var errBox = document.getElementById("errBox");
+      var titleEl = document.getElementById("title");
+      var descEl = document.getElementById("desc");
+      var loginBtn = document.getElementById("loginBtn");
+      var returnBtn = document.getElementById("returnBtn");
+
+      function showErr(msg) {
+        errBox.style.display = "block";
+        errBox.textContent = msg;
+        loginBtn.style.display = "inline-flex";
+      }
+
+      firebase.initializeApp({
+        apiKey: "AIzaSyAwxZhgcBaVbCaKTcqHo2V4ihZpnaQ6SDQ",
+        authDomain: "gen-lang-client-0578572037.firebaseapp.com",
+        projectId: "gen-lang-client-0578572037",
+        storageBucket: "gen-lang-client-0578572037.firebasestorage.app",
+        messagingSenderId: "648760950612",
+        appId: "1:648760950612:web:a9bb135ea608b2d65e92c1"
+      });
+      var auth = firebase.auth();
+      var provider = new firebase.auth.GoogleAuthProvider();
+      provider.setCustomParameters({ prompt: "select_account" });
+
+      async function finishWithUser(user) {
+        titleEl.textContent = "Validation en cours…";
+        descEl.textContent = "Retour automatique vers l’application Programas.";
+        loginBtn.style.display = "none";
+        var idToken = await user.getIdToken(true);
+        var res = await fetch("/api/auth/google-bridge-code", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "Authorization": "Bearer " + idToken },
+          body: JSON.stringify({ mode: mode })
+        });
+        var data = await res.json();
+        if (!data || !data.success || !data.code) {
+          throw new Error((data && data.error) || "Impossible de créer la session.");
+        }
+        var deepLink = "programas://auth/callback?code=" + encodeURIComponent(data.code) + "&mode=" + encodeURIComponent(mode);
+        returnBtn.href = deepLink;
+        returnBtn.style.display = "inline-flex";
+        titleEl.textContent = "Compte vérifié";
+        descEl.textContent = "Appuyez ci-dessous si l’application ne s’ouvre pas automatiquement.";
+        window.location.href = deepLink;
+      }
+
+      loginBtn.addEventListener("click", async function() {
+        errBox.style.display = "none";
+        try {
+          var pop = await auth.signInWithPopup(provider);
+          if (pop && pop.user) {
+            await finishWithUser(pop.user);
+            return;
+          }
+        } catch (e) {
+          try {
+            sessionStorage.setItem(FLAG, "1");
+            await auth.signInWithRedirect(provider);
+          } catch (e2) {
+            showErr((e2 && e2.message) || "Connexion Google impossible.");
+          }
+        }
+      });
+
+      (async function init() {
+        try {
+          var returned = sessionStorage.getItem(FLAG) === "1";
+          if (returned) {
+            sessionStorage.removeItem(FLAG);
+            var res = await auth.getRedirectResult();
+            var user = (res && res.user) || auth.currentUser;
+            if (user) {
+              await finishWithUser(user);
+              return;
+            }
+          } else {
+            await auth.signOut().catch(function(){});
+          }
+          sessionStorage.setItem(FLAG, "1");
+          await auth.signInWithRedirect(provider);
+        } catch (err) {
+          sessionStorage.removeItem(FLAG);
+          showErr((err && err.message) || "Touchez le bouton ci-dessous pour continuer avec Google.");
+        }
+      })();
+    })();
+  </script>
+</body>
+</html>`;
+  return new Response(html, {
+    status: 200,
+    headers: {
+      "Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": "no-store, no-cache",
+    },
+  });
+}
+
+async function handleGoogleBridgeCodePost(request: Request, env: any): Promise<Response> {
+  const blocked = await rateLimit(env, request, "login");
+  if (blocked) return blocked;
+  try {
+    const authHeader = request.headers.get("Authorization") || "";
+    if (!authHeader.startsWith("Bearer ")) {
+      return jsonResponse({ success: false, error: "Jeton Firebase manquant." }, 401);
+    }
+    const idToken = authHeader.slice(7).trim();
+    const fbUser = await lookupFirebaseUser(idToken);
+    if (!fbUser || !fbUser.uid || !isTrustedFbUser(fbUser)) {
+      return jsonResponse({ success: false, error: "Compte Google non vérifié." }, 401);
+    }
+    const code = generateRandomBridgeCode();
+    await vaultPutDoc(env, "oauth_bridge_codes", code, {
+      idToken,
+      uid: fbUser.uid,
+      email: fbUser.email || "",
+      createdAtMs: Date.now(),
+    });
+    return jsonResponse({ success: true, code });
+  } catch (err: any) {
+    return jsonResponse({ success: false, error: err?.message || "Erreur passerelle Google." }, 500);
+  }
+}
+
+async function handleGoogleBridgeExchangePost(request: Request, env: any): Promise<Response> {
+  const blocked = await rateLimit(env, request, "login");
+  if (blocked) return blocked;
+  try {
+    const body: any = await request.json().catch(() => null);
+    const code = String(body?.code || "").trim().replace(/[^a-f0-9]/gi, "");
+    if (!code || code.length < 16) {
+      return jsonResponse({ success: false, error: "Code de retour Google invalide." }, 400);
+    }
+    const oauthToken = await getServiceAccountTokenOptional(env);
+    const doc = await vaultGetDoc(env, oauthToken, "oauth_bridge_codes", code);
+    await vaultDeleteDoc(env, "oauth_bridge_codes", code).catch(() => {});
+    if (!doc || !doc.data?.idToken) {
+      return jsonResponse({ success: false, error: "Lien Google expiré. Veuillez réessayer." }, 404);
+    }
+    const ageMs = Date.now() - Number(doc.data.createdAtMs || 0);
+    if (ageMs > 180_000) {
+      return jsonResponse({ success: false, error: "Session Google expirée. Veuillez réessayer." }, 410);
+    }
+    return jsonResponse({ success: true, idToken: String(doc.data.idToken) });
+  } catch (err: any) {
+    return jsonResponse({ success: false, error: err?.message || "Erreur échange session Google." }, 500);
+  }
+}
+
 async function handleStudentFirebaseSyncPost(request: Request, env: any): Promise<Response> {
   const blocked = await rateLimit(env, request, 'login');
   if (blocked) return blocked;
@@ -2569,6 +2760,10 @@ async function handleStudentFirebaseSyncPost(request: Request, env: any): Promis
     const syncToken = effectivePass
       ? await signSyncToken(env, cleanMatricule, await shortPassTag(effectivePass))
       : undefined;
+    const adminToken =
+      resolvedRole === "admin"
+        ? await signAdminToken(env, fbUser.email || fbUser.uid)
+        : undefined;
 
     const safeUser = {
       ...(existingDoc?.data || {}),
@@ -2576,7 +2771,12 @@ async function handleStudentFirebaseSyncPost(request: Request, env: any): Promis
     };
     delete (safeUser as any).passwordHash;
 
-    return jsonResponse({ success: true, ...(syncToken ? { syncToken } : {}), user: safeUser });
+    return jsonResponse({
+      success: true,
+      ...(syncToken ? { syncToken } : {}),
+      ...(adminToken ? { adminToken } : {}),
+      user: safeUser,
+    });
   } catch (err: any) {
     console.error('handleStudentFirebaseSyncPost error:', err);
     return jsonResponse({ success: false, error: err?.message || 'Erreur synchronisation compte.' }, 500);
@@ -4325,6 +4525,9 @@ export async function handleBackendApiRequest(request: Request, env: any): Promi
     '/api/student/email-otp-send',
     '/api/student/email-otp-verify',
     '/api/student/firebase-sync',
+    '/api/auth/google-app',
+    '/api/auth/google-bridge-code',
+    '/api/auth/google-bridge-exchange',
     '/api/student/pin',
     '/api/student/recovery-lookup',
     '/api/student/recovery-reset',
@@ -4404,6 +4607,15 @@ export async function handleBackendApiRequest(request: Request, env: any): Promi
   }
   if (url.pathname === '/api/student/firebase-sync' && request.method === 'POST') {
     return handleStudentFirebaseSyncPost(request, env);
+  }
+  if (url.pathname === '/api/auth/google-app' && request.method === 'GET') {
+    return handleGoogleAppAuthPageGet(request);
+  }
+  if (url.pathname === '/api/auth/google-bridge-code' && request.method === 'POST') {
+    return handleGoogleBridgeCodePost(request, env);
+  }
+  if (url.pathname === '/api/auth/google-bridge-exchange' && request.method === 'POST') {
+    return handleGoogleBridgeExchangePost(request, env);
   }
   if (url.pathname === '/api/student/pin' && request.method === 'POST') {
     return handleStudentPinPost(request, env);

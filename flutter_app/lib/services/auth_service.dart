@@ -1,6 +1,9 @@
+import 'dart:async';
 import 'dart:convert';
+import 'package:app_links/app_links.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../models/models.dart';
 import 'api_client.dart';
 import 'pin_crypto.dart';
@@ -9,6 +12,7 @@ class AuthService extends ChangeNotifier {
   static const String _userStorageKey = 'programas_user_profile_v2';
   static const String _syncTokenKey = 'programas_sync_token_v2';
   static const String _adminTokenKey = 'programas_admin_token_v2';
+  static const String _fbIdTokenKey = 'programas_fb_id_token_v2';
 
   final ApiClient api;
   final FlutterSecureStorage _secureStorage = const FlutterSecureStorage(
@@ -18,7 +22,13 @@ class AuthService extends ChangeNotifier {
   UserProfile? _currentUser;
   String? _syncToken;
   String? _adminToken;
+  String? _fbIdToken;
   bool _isInitialized = false;
+  bool _isGoogleAuthLoading = false;
+  String? _googleAuthError;
+  String _pendingGoogleMode = 'student';
+  final AppLinks _appLinks = AppLinks();
+  StreamSubscription<Uri>? _deepLinkSub;
 
   AuthService(this.api) {
     _init();
@@ -27,8 +37,13 @@ class AuthService extends ChangeNotifier {
   UserProfile? get currentUser => _currentUser;
   String? get syncToken => _syncToken;
   String? get adminToken => _adminToken;
+  String? get fbIdToken => _fbIdToken;
+  bool get isGoogleAuthLoading => _isGoogleAuthLoading;
+  String? get googleAuthError => _googleAuthError;
   bool get isAuthenticated => _currentUser != null;
-  bool get isAdmin => _currentUser?.role == 'admin' && (_adminToken?.isNotEmpty ?? false);
+  bool get isAdmin =>
+      _currentUser?.role == 'admin' &&
+      ((_adminToken?.isNotEmpty ?? false) || (_fbIdToken?.isNotEmpty ?? false));
   bool get isBlocked => _currentUser?.isBlocked ?? false;
   bool get isInitialized => _isInitialized;
   int get failedPinCount => _currentUser?.pinFails ?? 0;
@@ -41,6 +56,10 @@ class AuthService extends ChangeNotifier {
       if (_adminToken != null && _adminToken!.isNotEmpty) {
         api.adminToken = _adminToken;
       }
+      _fbIdToken = await _secureStorage.read(key: _fbIdTokenKey);
+      if (_fbIdToken != null && _fbIdToken!.isNotEmpty) {
+        api.fbIdToken = _fbIdToken;
+      }
 
       final userRaw = await _secureStorage.read(key: _userStorageKey);
       if (userRaw != null && userRaw.isNotEmpty) {
@@ -51,6 +70,7 @@ class AuthService extends ChangeNotifier {
       debugPrint('Erreur chargement session sécurisée: $e');
     }
 
+    _initDeepLinks();
     _isInitialized = true;
     notifyListeners();
 
@@ -59,10 +79,121 @@ class AuthService extends ChangeNotifier {
     }
   }
 
+  void _initDeepLinks() {
+    _deepLinkSub?.cancel();
+    _deepLinkSub = _appLinks.uriLinkStream.listen(
+      (uri) => unawaited(_handleIncomingDeepLink(uri)),
+      onError: (_) {},
+    );
+    unawaited(_appLinks.getInitialLink().then((uri) {
+      if (uri != null) {
+        unawaited(_handleIncomingDeepLink(uri));
+      }
+    }).catchError((_) {}));
+  }
+
+  void clearGoogleAuthError() {
+    if (_googleAuthError != null) {
+      _googleAuthError = null;
+      notifyListeners();
+    }
+  }
+
+  Future<void> startGoogleFirebaseAuth({bool isAdmin = false}) async {
+    _pendingGoogleMode = isAdmin ? 'admin' : 'student';
+    _googleAuthError = null;
+    _isGoogleAuthLoading = true;
+    notifyListeners();
+    final url = Uri.parse(
+      '${ApiClient.baseUrl}/api/auth/google-app?mode=$_pendingGoogleMode',
+    );
+    try {
+      var opened = await launchUrl(url, mode: LaunchMode.inAppBrowserView);
+      if (!opened) {
+        opened = await launchUrl(url, mode: LaunchMode.externalApplication);
+      }
+      if (!opened) {
+        _isGoogleAuthLoading = false;
+        _googleAuthError = 'Impossible d’ouvrir la page Google Firebase.';
+        notifyListeners();
+      }
+    } catch (_) {
+      _isGoogleAuthLoading = false;
+      _googleAuthError = 'Impossible d’ouvrir la page de connexion Google.';
+      notifyListeners();
+    }
+  }
+
+  Future<void> _handleIncomingDeepLink(Uri uri) async {
+    if (uri.scheme != 'programas' || uri.host != 'auth') return;
+    final code = (uri.queryParameters['code'] ?? '').trim();
+    final mode = (uri.queryParameters['mode'] ?? _pendingGoogleMode).trim();
+    if (code.isEmpty) {
+      _isGoogleAuthLoading = false;
+      notifyListeners();
+      return;
+    }
+    _isGoogleAuthLoading = true;
+    _googleAuthError = null;
+    notifyListeners();
+    try {
+      try {
+        await closeInAppWebView();
+      } catch (_) {}
+      final exRes = await api.postJson(
+        '/api/auth/google-bridge-exchange',
+        body: {'code': code},
+      );
+      final idToken = (exRes['idToken'] ?? '').toString().trim();
+      if (exRes['success'] != true || idToken.isEmpty) {
+        _isGoogleAuthLoading = false;
+        _googleAuthError =
+            (exRes['error'] ?? 'Session Google expirée. Réessayez.').toString();
+        notifyListeners();
+        return;
+      }
+      final syncRes = await api.postJson(
+        '/api/student/firebase-sync',
+        extraHeaders: {'Authorization': 'Bearer $idToken'},
+        body: {'authProvider': 'firebase_google'},
+      );
+      if (syncRes['success'] == true && syncRes['user'] is Map) {
+        final user = UserProfile.fromJson(
+          Map<String, dynamic>.from(syncRes['user']),
+        );
+        if (mode == 'admin' && user.role != 'admin') {
+          _isGoogleAuthLoading = false;
+          _googleAuthError =
+              'Ce compte Google n’est pas enregistré comme administrateur CROU-K.';
+          notifyListeners();
+          return;
+        }
+        _isGoogleAuthLoading = false;
+        _googleAuthError = null;
+        await _persistSession(
+          user: user,
+          syncToken: syncRes['syncToken']?.toString(),
+          adminToken: syncRes['adminToken']?.toString(),
+          fbIdToken: idToken,
+        );
+      } else {
+        _isGoogleAuthLoading = false;
+        _googleAuthError =
+            (syncRes['error'] ?? 'Impossible de synchroniser le compte Google.').toString();
+        notifyListeners();
+      }
+    } catch (_) {
+      _isGoogleAuthLoading = false;
+      _googleAuthError = 'Erreur réseau pendant la connexion Google.';
+      notifyListeners();
+    }
+  }
+
   Future<void> _persistSession({
     required UserProfile user,
     String? syncToken,
     String? adminToken,
+    String? fbIdToken,
   }) async {
     _currentUser = user;
     if (syncToken != null && syncToken.isNotEmpty) {
@@ -73,6 +204,11 @@ class AuthService extends ChangeNotifier {
       _adminToken = adminToken;
       api.adminToken = adminToken;
       await _secureStorage.write(key: _adminTokenKey, value: adminToken);
+    }
+    if (fbIdToken != null && fbIdToken.isNotEmpty) {
+      _fbIdToken = fbIdToken;
+      api.fbIdToken = fbIdToken;
+      await _secureStorage.write(key: _fbIdTokenKey, value: fbIdToken);
     }
     await _secureStorage.write(
       key: _userStorageKey,
@@ -562,8 +698,18 @@ class AuthService extends ChangeNotifier {
     _currentUser = null;
     _syncToken = null;
     _adminToken = null;
+    _fbIdToken = null;
+    _isGoogleAuthLoading = false;
+    _googleAuthError = null;
     api.adminToken = null;
+    api.fbIdToken = null;
     await _secureStorage.deleteAll();
     notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _deepLinkSub?.cancel();
+    super.dispose();
   }
 }

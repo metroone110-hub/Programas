@@ -1,8 +1,11 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-
     <!-- Accès API CROU Korhogo en HTTPS uniquement -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
+    <!-- Localisation GPS (Radar 65m & Vague de 10 GPS strict) -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
 
     <!-- Caméra (scanner QR tourniquet & photo carte étudiante) -->
     <uses-permission android:name="android.permission.CAMERA" />
@@ -18,7 +21,7 @@
     <uses-feature android:name="android.hardware.nfc.hce" android:required="false" />
 
     <queries>
-        <!-- Requis sur Android 11+ pour ouvrir Wave/DexPay et Google Wallet via navigateur système -->
+        <!-- Requis sur Android 11+ pour ouvrir Wave/DexPay, Firebase Google Auth et Google Maps -->
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="https" />
@@ -30,7 +33,6 @@
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher"
         android:usesCleartextTraffic="false">
-
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -40,14 +42,21 @@
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
             android:hardwareAccelerated="true"
             android:windowSoftInputMode="adjustResize">
-
             <meta-data
                 android:name="io.flutter.embedding.android.NormalTheme"
                 android:resource="@style/NormalTheme" />
-
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- Retour OAuth Firebase Auth Google vers l'application -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="programas"
+                    android:host="auth" />
             </intent-filter>
         </activity>
 
@@ -62,6 +71,12 @@
                 android:name="android.nfc.cardemulation.host_apdu_service"
                 android:resource="@xml/programas_hce_apdu" />
         </service>
+
+        <!-- Clé Google Maps SDK (synchronisée avec /api/maps-config) -->
+        <meta-data
+            android:name="com.google.android.geo.API_KEY"
+            android:value="AIzaSyBv-BcsWC3_aWfLKMh7sz6CF0bqFV4F7bs" />
+
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />

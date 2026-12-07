@@ -4,7 +4,7 @@ publish_to: 'none'
 version: 2.4.0+240
 
 environment:
-  sdk: '>=3.4.0 <4.0.0'
+  sdk: '>=3.5.0 <4.0.0'
 
 dependencies:
   flutter:
@@ -21,6 +21,9 @@ dependencies:
   image_picker: ^1.1.2
   url_launcher: ^6.3.1
   intl: ^0.19.0
+  google_maps_flutter: ^2.10.1
+  geolocator: ^13.0.4
+  app_links: ^6.4.0
 
 dev_dependencies:
   flutter_test:

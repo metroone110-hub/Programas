@@ -11,6 +11,8 @@ class ProgramasNavbar extends StatelessWidget {
   final ValueChanged<Canteen> onSelectCanteen;
   final int cartCount;
   final VoidCallback onOpenCart;
+  final int unreadNotificationsCount;
+  final VoidCallback? onOpenNotifications;
   final VoidCallback onOpenSupport;
   final VoidCallback? onOpenAdmin;
   final VoidCallback? onLockApp;
@@ -24,6 +26,8 @@ class ProgramasNavbar extends StatelessWidget {
     required this.onSelectCanteen,
     required this.cartCount,
     required this.onOpenCart,
+    this.unreadNotificationsCount = 0,
+    this.onOpenNotifications,
     required this.onOpenSupport,
     this.onOpenAdmin,
     this.onLockApp,
@@ -223,13 +227,53 @@ class ProgramasNavbar extends StatelessWidget {
                 children: [
                   _NavCircleBtn(
                     icon: isDark ? Icons.wb_sunny_rounded : Icons.nightlight_round,
-                    iconColor: isDark ? const Color(0xFFF59E0B) : AppTheme.primary,
-                    tooltip: isDark ? 'Passer en mode Blanc' : 'Passer en mode Noir',
+                    iconColor: isDark ? const Color(0xFFF59E0B) : c.fg,
+                    tooltip: isDark ? 'Mode clair' : 'Mode sombre',
                     onTap: () {
                       HapticFeedback.lightImpact();
                       onToggleTheme();
                     },
                   ),
+                  if (onOpenNotifications != null) ...[
+                    const SizedBox(width: 7),
+                    Stack(
+                      clipBehavior: Clip.none,
+                      children: [
+                        _NavCircleBtn(
+                          icon: Icons.notifications_none_rounded,
+                          iconColor: c.fg,
+                          tooltip: 'Notifications',
+                          onTap: () {
+                            HapticFeedback.lightImpact();
+                            onOpenNotifications!();
+                          },
+                        ),
+                        if (unreadNotificationsCount > 0)
+                          Positioned(
+                            top: -3,
+                            right: -3,
+                            child: Container(
+                              constraints: const BoxConstraints(minWidth: 17, height: 17),
+                              padding: const EdgeInsets.symmetric(horizontal: 4),
+                              decoration: BoxDecoration(
+                                color: AppTheme.danger,
+                                borderRadius: BorderRadius.circular(9),
+                                border: Border.all(color: c.surface, width: 1.5),
+                              ),
+                              alignment: Alignment.center,
+                              child: Text(
+                                unreadNotificationsCount > 99 ? '99+' : '$unreadNotificationsCount',
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 9.5,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ],
                   if (onOpenAdmin != null) ...[
                     const SizedBox(width: 7),
                     _NavCircleBtn(
