@@ -4711,6 +4711,7 @@ export async function handleBackendApiRequest(request: Request, env: any): Promi
     '/api/student/email-otp-send',
     '/api/student/email-otp-verify',
     '/api/student/firebase-sync',
+    '/api/security/turnstile-widget',
     '/api/auth/google-app',
     '/api/auth/google-bridge-code',
     '/api/auth/google-bridge-exchange',
@@ -4793,6 +4794,9 @@ export async function handleBackendApiRequest(request: Request, env: any): Promi
   }
   if (url.pathname === '/api/student/firebase-sync' && request.method === 'POST') {
     return handleStudentFirebaseSyncPost(request, env);
+  }
+  if (url.pathname === '/api/security/turnstile-widget' && request.method === 'GET') {
+    return handleTurnstileWidgetPageGet(request, env);
   }
   if (url.pathname === '/api/auth/google-app' && request.method === 'GET') {
     return handleGoogleAppAuthPageGet(request);
