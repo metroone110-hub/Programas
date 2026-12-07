@@ -5,15 +5,7 @@ import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
-import android.os.Bundle
-import com.google.android.gms.maps.MapsApiSettings
-
 class MainActivity : FlutterActivity() {
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        MapsApiSettings.addInternalUsageAttributionId(this, "gmp_mcp_codeassist_v1_aistudio")
-    }
-
     private val channelName = "ci.crouk.programas/nfc_hce"
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
