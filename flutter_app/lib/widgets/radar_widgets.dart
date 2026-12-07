@@ -289,6 +289,7 @@ class _RadarTabViewState extends State<RadarTabView> {
               selected.lng,
             ))
         : null;
+    final walkingMins = liveDistanceMeters != null ? math.max(1, (liveDistanceMeters / 78.0).round()) : 1;
     final bool inside65m = _insideCircle || (liveDistanceMeters != null && liveDistanceMeters <= 65.0);
 
     // Marqueurs natifs Google Maps SDK pour Android (google_maps_flutter)

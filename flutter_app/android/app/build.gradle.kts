@@ -17,7 +17,7 @@ val hasKeystoreConfig = keystorePropertiesFile.exists().also { exists ->
 
 android {
     namespace = "ci.crouk.programas"
-    compileSdk = 35
+    compileSdk = 36
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
@@ -32,7 +32,7 @@ android {
     defaultConfig {
         applicationId = "ci.crouk.programas"
         minSdk = 24
-        targetSdk = 35
+        targetSdk = 36
         versionCode = flutter.versionCode
         versionName = flutter.versionName
         multiDexEnabled = true
