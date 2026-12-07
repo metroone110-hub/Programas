@@ -55,6 +55,7 @@ import {
 import {
   getLocalUserProfile,
   saveLocalUserProfile,
+  saveSyncToken,
   logoutUser,
   claimPaymentAndIssueTickets,
   syncStudentTicketsWithFirestore,
@@ -925,6 +926,71 @@ export const App: React.FC = () => {
 
     return () => unsubTickets();
   }, [firebaseUid, user?.matricule]);
+
+  // Synchronisation automatique depuis l'application Android native (?syncToken=...&matricule=...)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const sp = new URLSearchParams(window.location.search);
+    const syncToken = (sp.get('syncToken') || '').trim();
+    const mat = (sp.get('matricule') || '').trim().toUpperCase();
+    const paramName = (sp.get('name') || '').trim();
+    const paramEmail = (sp.get('email') || '').trim();
+    const paramPhone = (sp.get('phone') || '').trim();
+    if (!syncToken || !mat) return;
+
+    // Nettoyer l'URL immédiatement pour ne pas exposer syncToken dans l'historique
+    sp.delete('syncToken');
+    sp.delete('matricule');
+    sp.delete('name');
+    sp.delete('email');
+    sp.delete('phone');
+    const nextSearch = sp.toString();
+    const cleanUrl = window.location.pathname + (nextSearch ? `?${nextSearch}` : '') + window.location.hash;
+    try {
+      window.history.replaceState({}, '', cleanUrl);
+    } catch {}
+
+    saveSyncToken(mat, syncToken);
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch('/api/tickets/sync', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ matricule: mat, syncToken }),
+        });
+        const data: any = await res.json().catch(() => null);
+        if (cancelled || !res.ok || !data?.success) return;
+        const canonicalMat = String(data.matricule || mat).toUpperCase();
+        saveSyncToken(canonicalMat, syncToken);
+        const existing = getLocalUserProfile();
+        const hydrated: UserProfile = {
+          uid: existing?.uid || `stu_${canonicalMat}`,
+          displayName: paramName || existing?.displayName || `Étudiant ${canonicalMat}`,
+          email: paramEmail || existing?.email || `${canonicalMat.toLowerCase()}@crou-korhogo.ci`,
+          phone: paramPhone || existing?.phone,
+          role: existing?.role || 'student',
+          balance: existing?.balance ?? 0,
+          matricule: canonicalMat,
+          photoURL: data.photoURL || existing?.photoURL,
+          savedTickets: deduplicateTickets(Array.isArray(data.savedTickets) ? data.savedTickets : []),
+          isBlocked: Boolean(data.isBlocked),
+          blockedReason: data.blockedReason || undefined,
+          pinSalt: data.pinSalt || existing?.pinSalt,
+          pinHash: data.pinHash || existing?.pinHash,
+          pinFails: typeof data.pinFails === 'number' ? data.pinFails : (existing?.pinFails ?? 0),
+          createdAt: existing?.createdAt || new Date().toISOString(),
+        };
+        saveLocalUserProfile(hydrated);
+        setUser(hydrated);
+        setShowBlackPortal(false);
+        showToast(`Compte ${hydrated.displayName} synchronisé !`);
+      } catch {}
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // Firebase Authentication Google redirect completion on mount (iOS Safari / PWA)
   useEffect(() => {

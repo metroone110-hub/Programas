@@ -6,6 +6,7 @@ import '../services/canteen_service.dart';
 import '../services/ticket_service.dart';
 import '../theme/app_theme.dart';
 import 'ticket_counter_box.dart';
+import 'turnstile_widget.dart';
 
 /// 2-column Dish Card matching `DishCard.tsx`
 class DishCard extends StatefulWidget {
@@ -318,6 +319,8 @@ class _DishDetailSheet extends StatefulWidget {
 class _DishDetailSheetState extends State<_DishDetailSheet> {
   String? _submittingVote;
   bool _buyingNow = false;
+  String? _turnstileToken;
+  int _turnstileResetNonce = 0;
 
   String _todayLabelFr() {
     final now = DateTime.now();
@@ -345,9 +348,16 @@ class _DishDetailSheetState extends State<_DishDetailSheet> {
       quantity: 1,
       paymentMethod: 'wave',
       canteen: widget.canteenService.selectedCanteen,
+      turnstileToken: _turnstileToken,
     );
     if (!mounted) return;
-    setState(() => _buyingNow = false);
+    setState(() {
+      _buyingNow = false;
+      if (res['success'] != true) {
+        _turnstileToken = null;
+        _turnstileResetNonce++;
+      }
+    });
     if (res['success'] != true) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -633,6 +643,15 @@ class _DishDetailSheetState extends State<_DishDetailSheet> {
                           ],
                         ),
                       ),
+                      if (dish.isAvailable) ...[
+                        const SizedBox(height: 14),
+                        CloudflareTurnstileWidget(
+                          api: widget.ticketService.api,
+                          action: 'recharge',
+                          resetNonce: _turnstileResetNonce,
+                          onTokenChanged: (t) => _turnstileToken = t,
+                        ),
+                      ],
                     ],
                   ),
                 ),
@@ -797,6 +816,8 @@ class _CartDrawerSheet extends StatefulWidget {
 class _CartDrawerSheetState extends State<_CartDrawerSheet> {
   String _method = 'wave';
   bool _checkingOut = false;
+  String? _turnstileToken;
+  int _turnstileResetNonce = 0;
 
   Future<void> _checkout() async {
     final items = widget.canteenService.cartItems;
@@ -808,9 +829,16 @@ class _CartDrawerSheetState extends State<_CartDrawerSheet> {
       items: items,
       paymentMethod: _method,
       canteen: widget.canteenService.selectedCanteen,
+      turnstileToken: _turnstileToken,
     );
     if (!mounted) return;
-    setState(() => _checkingOut = false);
+    setState(() {
+      _checkingOut = false;
+      if (res['success'] != true) {
+        _turnstileToken = null;
+        _turnstileResetNonce++;
+      }
+    });
 
     if (res['success'] != true) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -1084,7 +1112,14 @@ class _CartDrawerSheetState extends State<_CartDrawerSheet> {
                             );
                           }).toList(),
                         ),
-                        const SizedBox(height: 12),
+                        const SizedBox(height: 10),
+                        CloudflareTurnstileWidget(
+                          api: widget.ticketService.api,
+                          action: 'recharge',
+                          resetNonce: _turnstileResetNonce,
+                          onTokenChanged: (t) => _turnstileToken = t,
+                        ),
+                        const SizedBox(height: 10),
                         SizedBox(
                           height: 54,
                           child: ElevatedButton(

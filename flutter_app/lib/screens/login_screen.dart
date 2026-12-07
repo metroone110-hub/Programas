@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import '../services/auth_service.dart';
 import '../theme/app_theme.dart';
+import '../widgets/turnstile_widget.dart';
 
 /// Auth portal matching `BlackGatewayPortal.tsx` (Connexion | Inscription | Admin)
 class LoginScreen extends StatefulWidget {
@@ -20,7 +22,7 @@ class LoginScreen extends StatefulWidget {
   State<LoginScreen> createState() => _LoginScreenState();
 }
 
-class _LoginScreenState extends State<LoginScreen> {
+class _LoginScreenState extends State<LoginScreen> with WidgetsBindingObserver {
   // Student Login
   final _identifierController = TextEditingController();
   final _passwordController = TextEditingController();
@@ -53,9 +55,29 @@ class _LoginScreenState extends State<LoginScreen> {
   bool _obscurePass = true;
   String? _errorMessage;
   String? _infoMessage;
+  String? _turnstileToken;
+  int _turnstileResetNonce = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && widget.authService.isGoogleAuthLoading) {
+      Future<void>.delayed(const Duration(milliseconds: 900), () {
+        if (mounted && widget.authService.isGoogleAuthLoading) {
+          widget.authService.cancelPendingGoogleAuth();
+        }
+      });
+    }
+  }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _identifierController.dispose();
     _passwordController.dispose();
     _otpEmailController.dispose();
@@ -86,16 +108,28 @@ class _LoginScreenState extends State<LoginScreen> {
       _infoMessage = null;
     });
 
+    final usedToken = _turnstileToken;
     final res = id.contains('@')
-        ? await widget.authService.loginWithEmail(email: id, password: pass)
-        : await widget.authService.loginWithMatricule(matricule: id, password: pass);
+        ? await widget.authService.loginWithEmail(
+            email: id,
+            password: pass,
+            turnstileToken: usedToken,
+          )
+        : await widget.authService.loginWithMatricule(
+            matricule: id,
+            password: pass,
+            turnstileToken: usedToken,
+          );
 
     if (!mounted) return;
-    setState(() => _isLoading = false);
-
-    if (res['success'] != true) {
-      setState(() => _errorMessage = res['message']?.toString() ?? 'Connexion impossible.');
-    }
+    setState(() {
+      _isLoading = false;
+      if (res['success'] != true) {
+        _turnstileToken = null;
+        _turnstileResetNonce++;
+        _errorMessage = res['message']?.toString() ?? 'Connexion impossible.';
+      }
+    });
   }
 
   Future<void> _handleSendOtp() async {
@@ -110,7 +144,10 @@ class _LoginScreenState extends State<LoginScreen> {
       _infoMessage = null;
     });
 
-    final res = await widget.authService.sendEmailOtp(email);
+    final res = await widget.authService.sendEmailOtp(
+      email,
+      turnstileToken: _turnstileToken,
+    );
     if (!mounted) return;
     setState(() {
       _isLoading = false;
@@ -118,6 +155,8 @@ class _LoginScreenState extends State<LoginScreen> {
         _otpSent = true;
         _infoMessage = 'Code à 6 chiffres envoyé à ${res['maskedEmail'] ?? email}.';
       } else {
+        _turnstileToken = null;
+        _turnstileResetNonce++;
         _errorMessage = res['message']?.toString();
       }
     });
@@ -163,14 +202,18 @@ class _LoginScreenState extends State<LoginScreen> {
       matricule: _regMatController.text.trim(),
       phone: _regPhoneController.text.trim(),
       campus: _regCampus,
+      turnstileToken: _turnstileToken,
     );
 
     if (!mounted) return;
-    setState(() => _isLoading = false);
-
-    if (res['success'] != true) {
-      setState(() => _errorMessage = res['message']?.toString() ?? 'Inscription échouée.');
-    }
+    setState(() {
+      _isLoading = false;
+      if (res['success'] != true) {
+        _turnstileToken = null;
+        _turnstileResetNonce++;
+        _errorMessage = res['message']?.toString() ?? 'Inscription échouée.';
+      }
+    });
   }
 
   Future<void> _scanStudentCard(ImageSource source) async {
@@ -229,14 +272,18 @@ class _LoginScreenState extends State<LoginScreen> {
     final res = await widget.authService.loginAdmin(
       username: _adminUserController.text.trim(),
       password: _adminPassController.text.trim(),
+      turnstileToken: _turnstileToken,
     );
 
     if (!mounted) return;
-    setState(() => _isLoading = false);
-
-    if (res['success'] != true) {
-      setState(() => _errorMessage = res['message']?.toString() ?? 'Accès admin refusé.');
-    }
+    setState(() {
+      _isLoading = false;
+      if (res['success'] != true) {
+        _turnstileToken = null;
+        _turnstileResetNonce++;
+        _errorMessage = res['message']?.toString() ?? 'Accès admin refusé.';
+      }
+    });
   }
 
   Future<void> _handleGoogleLogin({required bool isAdmin}) async {
@@ -353,6 +400,8 @@ class _LoginScreenState extends State<LoginScreen> {
     String? accountSummary;
     String? sheetError;
     bool busy = false;
+    String? sheetTurnstileToken;
+    int sheetResetNonce = 0;
 
     showModalBottomSheet(
       context: context,
@@ -416,6 +465,13 @@ class _LoginScreenState extends State<LoginScreen> {
                     prefixIcon: Icon(Icons.person_search_outlined),
                   ),
                 ),
+                const SizedBox(height: 12),
+                CloudflareTurnstileWidget(
+                  api: widget.authService.api,
+                  action: 'login',
+                  resetNonce: sheetResetNonce,
+                  onTokenChanged: (t) => sheetTurnstileToken = t,
+                ),
                 if (!foundAccount) ...[
                   const SizedBox(height: 14),
                   ElevatedButton(
@@ -426,7 +482,10 @@ class _LoginScreenState extends State<LoginScreen> {
                               busy = true;
                               sheetError = null;
                             });
-                            final res = await widget.authService.recoveryLookup(idCtrl.text);
+                            final res = await widget.authService.recoveryLookup(
+                              idCtrl.text,
+                              turnstileToken: sheetTurnstileToken,
+                            );
                             setSheetState(() {
                               busy = false;
                               if (res['success'] == true && res['account'] is Map) {
@@ -436,6 +495,8 @@ class _LoginScreenState extends State<LoginScreen> {
                                 accountSummary =
                                     'Compte : ${acc['maskedName']} (${acc['maskedEmail'] ?? acc['campus']})';
                               } else {
+                                sheetTurnstileToken = null;
+                                sheetResetNonce++;
                                 sheetError = (res['message'] ?? 'Compte introuvable.').toString();
                               }
                             });
@@ -509,6 +570,7 @@ class _LoginScreenState extends State<LoginScreen> {
                               phoneInput: phoneCtrl.text,
                               nameInput: nameCtrl.text,
                               newPassword: newPassCtrl.text,
+                              turnstileToken: sheetTurnstileToken,
                             );
                             if (!ctx.mounted) return;
                             setSheetState(() => busy = false);
@@ -516,6 +578,8 @@ class _LoginScreenState extends State<LoginScreen> {
                               Navigator.pop(ctx);
                             } else {
                               setSheetState(() {
+                                sheetTurnstileToken = null;
+                                sheetResetNonce++;
                                 sheetError = (res['message'] ?? 'Échec de validation.').toString();
                               });
                             }
@@ -646,6 +710,8 @@ class _LoginScreenState extends State<LoginScreen> {
                                   _portalMode = 0;
                                   _errorMessage = null;
                                   _infoMessage = null;
+                                  _turnstileToken = null;
+                                  _turnstileResetNonce++;
                                 }),
                               ),
                               _PortalPill(
@@ -655,6 +721,8 @@ class _LoginScreenState extends State<LoginScreen> {
                                   _portalMode = 1;
                                   _errorMessage = null;
                                   _infoMessage = null;
+                                  _turnstileToken = null;
+                                  _turnstileResetNonce++;
                                 }),
                               ),
                               _PortalPill(
@@ -664,6 +732,8 @@ class _LoginScreenState extends State<LoginScreen> {
                                   _portalMode = 2;
                                   _errorMessage = null;
                                   _infoMessage = null;
+                                  _turnstileToken = null;
+                                  _turnstileResetNonce++;
                                 }),
                               ),
                             ],
@@ -830,6 +900,13 @@ class _LoginScreenState extends State<LoginScreen> {
             ),
           ),
           const SizedBox(height: 8),
+          CloudflareTurnstileWidget(
+            api: widget.authService.api,
+            action: 'login',
+            resetNonce: _turnstileResetNonce,
+            onTokenChanged: (t) => _turnstileToken = t,
+          ),
+          const SizedBox(height: 12),
           SizedBox(
             height: 54,
             child: ElevatedButton(
@@ -854,7 +931,14 @@ class _LoginScreenState extends State<LoginScreen> {
             ),
           ),
           const SizedBox(height: 14),
-          if (!_otpSent)
+          if (!_otpSent) ...[
+            CloudflareTurnstileWidget(
+              api: widget.authService.api,
+              action: 'login',
+              resetNonce: _turnstileResetNonce,
+              onTokenChanged: (t) => _turnstileToken = t,
+            ),
+            const SizedBox(height: 12),
             SizedBox(
               height: 54,
               child: ElevatedButton(
@@ -867,8 +951,8 @@ class _LoginScreenState extends State<LoginScreen> {
                       )
                     : const Text('Recevoir un code à 6 chiffres'),
               ),
-            )
-          else ...[
+            ),
+          ] else ...[
             if (!_otpNeedsProfile)
               TextField(
                 controller: _otpCodeController,
@@ -1056,7 +1140,14 @@ class _LoginScreenState extends State<LoginScreen> {
             ),
           ),
         ),
-        const SizedBox(height: 16),
+        const SizedBox(height: 14),
+        CloudflareTurnstileWidget(
+          api: widget.authService.api,
+          action: 'register',
+          resetNonce: _turnstileResetNonce,
+          onTokenChanged: (t) => _turnstileToken = t,
+        ),
+        const SizedBox(height: 14),
         SizedBox(
           height: 54,
           child: ElevatedButton(
@@ -1117,7 +1208,14 @@ class _LoginScreenState extends State<LoginScreen> {
             prefixIcon: Icon(Icons.shield_outlined, size: 20),
           ),
         ),
-        const SizedBox(height: 18),
+        const SizedBox(height: 14),
+        CloudflareTurnstileWidget(
+          api: widget.authService.api,
+          action: 'login',
+          resetNonce: _turnstileResetNonce,
+          onTokenChanged: (t) => _turnstileToken = t,
+        ),
+        const SizedBox(height: 14),
         SizedBox(
           height: 54,
           child: ElevatedButton(

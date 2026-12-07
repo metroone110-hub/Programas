@@ -99,6 +99,13 @@ class AuthService extends ChangeNotifier {
     }
   }
 
+  void cancelPendingGoogleAuth() {
+    if (_isGoogleAuthLoading) {
+      _isGoogleAuthLoading = false;
+      notifyListeners();
+    }
+  }
+
   Future<void> startGoogleFirebaseAuth({bool isAdmin = false}) async {
     _pendingGoogleMode = isAdmin ? 'admin' : 'student';
     _googleAuthError = null;
@@ -108,9 +115,9 @@ class AuthService extends ChangeNotifier {
       '${ApiClient.baseUrl}/api/auth/google-app?mode=$_pendingGoogleMode',
     );
     try {
-      var opened = await launchUrl(url, mode: LaunchMode.inAppBrowserView);
+      var opened = await launchUrl(url, mode: LaunchMode.externalApplication);
       if (!opened) {
-        opened = await launchUrl(url, mode: LaunchMode.externalApplication);
+        opened = await launchUrl(url, mode: LaunchMode.inAppBrowserView);
       }
       if (!opened) {
         _isGoogleAuthLoading = false;
@@ -126,9 +133,10 @@ class AuthService extends ChangeNotifier {
 
   Future<void> _handleIncomingDeepLink(Uri uri) async {
     if (uri.scheme != 'programas' || uri.host != 'auth') return;
+    final cancelled = uri.queryParameters['cancel'] == '1';
     final code = (uri.queryParameters['code'] ?? '').trim();
     final mode = (uri.queryParameters['mode'] ?? _pendingGoogleMode).trim();
-    if (code.isEmpty) {
+    if (cancelled || code.isEmpty) {
       _isGoogleAuthLoading = false;
       notifyListeners();
       return;
@@ -217,9 +225,16 @@ class AuthService extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<String?> _resolveTurnstileToken(String action, String? widgetToken) async {
+    final clean = widgetToken?.trim();
+    if (clean != null && clean.isNotEmpty) return clean;
+    return api.fetchSecurityChallengeToken(action);
+  }
+
   Future<Map<String, dynamic>> loginWithEmail({
     required String email,
     required String password,
+    String? turnstileToken,
   }) async {
     final cleanEmail = email.trim().toLowerCase();
     final cleanPass = password.trim();
@@ -231,11 +246,12 @@ class AuthService extends ChangeNotifier {
     }
 
     try {
-      final challengeToken = await api.fetchSecurityChallengeToken('login');
+      final challengeToken = await _resolveTurnstileToken('login', turnstileToken);
       if (challengeToken == null) {
         return {
           'success': false,
-          'message': 'Impossible de joindre le serveur CROU. Vérifiez votre connexion internet.',
+          'turnstileError': true,
+          'message': 'Validez d\x27abord la vérification Cloudflare Turnstile.',
         };
       }
 
@@ -270,6 +286,7 @@ class AuthService extends ChangeNotifier {
   Future<Map<String, dynamic>> loginWithMatricule({
     required String matricule,
     required String password,
+    String? turnstileToken,
   }) async {
     final cleanMat = matricule.trim().toUpperCase();
     final cleanPass = password.trim();
@@ -278,11 +295,12 @@ class AuthService extends ChangeNotifier {
     }
 
     try {
-      final challengeToken = await api.fetchSecurityChallengeToken('login');
+      final challengeToken = await _resolveTurnstileToken('login', turnstileToken);
       if (challengeToken == null) {
         return {
           'success': false,
-          'message': 'Impossible de joindre le serveur de sécurité CROU.',
+          'turnstileError': true,
+          'message': 'Validez d\x27abord la vérification Cloudflare Turnstile.',
         };
       }
 
@@ -314,16 +332,16 @@ class AuthService extends ChangeNotifier {
     }
   }
 
-  Future<Map<String, dynamic>> sendEmailOtp(String email) async {
+  Future<Map<String, dynamic>> sendEmailOtp(String email, {String? turnstileToken}) async {
     final cleanEmail = email.trim().toLowerCase();
     if (cleanEmail.isEmpty || !cleanEmail.contains('@')) {
       return {'success': false, 'message': 'Adresse e-mail invalide.'};
     }
 
     try {
-      final challengeToken = await api.fetchSecurityChallengeToken('login');
+      final challengeToken = await _resolveTurnstileToken('login', turnstileToken);
       if (challengeToken == null) {
-        return {'success': false, 'message': 'Serveur de sécurité injoignable.'};
+        return {'success': false, 'turnstileError': true, 'message': 'Validez la sécurité Cloudflare Turnstile.'};
       }
 
       final res = await api.postJson(
@@ -399,11 +417,12 @@ class AuthService extends ChangeNotifier {
     required String matricule,
     String phone = '',
     String campus = 'Campus UPGC Korhogo',
+    String? turnstileToken,
   }) async {
     try {
-      final challengeToken = await api.fetchSecurityChallengeToken('register');
+      final challengeToken = await _resolveTurnstileToken('register', turnstileToken);
       if (challengeToken == null) {
-        return {'success': false, 'message': 'Serveur de sécurité injoignable.'};
+        return {'success': false, 'turnstileError': true, 'message': 'Validez la sécurité Cloudflare Turnstile.'};
       }
 
       final res = await api.postJson(
@@ -449,9 +468,9 @@ class AuthService extends ChangeNotifier {
     }
   }
 
-  Future<Map<String, dynamic>> recoveryLookup(String identifier) async {
+  Future<Map<String, dynamic>> recoveryLookup(String identifier, {String? turnstileToken}) async {
     try {
-      final challengeToken = await api.fetchSecurityChallengeToken('login');
+      final challengeToken = await _resolveTurnstileToken('login', turnstileToken);
       if (challengeToken == null) {
         return {'success': false, 'message': 'Serveur de sécurité injoignable.'};
       }
@@ -473,9 +492,10 @@ class AuthService extends ChangeNotifier {
     String phoneInput = '',
     String nameInput = '',
     required String newPassword,
+    String? turnstileToken,
   }) async {
     try {
-      final challengeToken = await api.fetchSecurityChallengeToken('login');
+      final challengeToken = await _resolveTurnstileToken('login', turnstileToken);
       if (challengeToken == null) {
         return {'success': false, 'message': 'Serveur de sécurité injoignable.'};
       }
@@ -503,6 +523,7 @@ class AuthService extends ChangeNotifier {
   Future<Map<String, dynamic>> loginAdmin({
     required String username,
     required String password,
+    String? turnstileToken,
   }) async {
     final cleanUser = username.trim().toLowerCase();
     final cleanPass = password.trim();
@@ -511,7 +532,7 @@ class AuthService extends ChangeNotifier {
     }
 
     try {
-      final challengeToken = await api.fetchSecurityChallengeToken('login');
+      final challengeToken = await _resolveTurnstileToken('login', turnstileToken);
       if (challengeToken == null) {
         return {'success': false, 'message': 'Serveur de sécurité injoignable.'};
       }

@@ -1007,7 +1007,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       final name = Uri.encodeComponent(user?.displayName ?? '');
                       final email = Uri.encodeComponent(user?.email ?? '');
                       final phone = Uri.encodeComponent(user?.phone ?? '');
-                      final urlStr = 'https://ais-pre-fforv6orhi4kuiigkvgljy-963745823961.europe-west2.run.app/?syncToken=$syncToken&matricule=$mat&name=$name&email=$email&phone=$phone';
+                      final urlStr = 'https://programas-upgc.metroone110.workers.dev/?syncToken=$syncToken&matricule=$mat&name=$name&email=$email&phone=$phone';
                       final uri = Uri.parse(urlStr);
                       try {
                         var launched = await launchUrl(uri, mode: LaunchMode.externalApplication);

@@ -54,6 +54,7 @@ class TicketService extends ChangeNotifier {
     required List<CartItem> items,
     required String paymentMethod, // 'wave' | 'orange' | 'mtn' | 'moov' | 'djamo'
     Canteen? canteen,
+    String? turnstileToken,
   }) async {
     final user = authService.currentUser;
     if (user == null) {
@@ -66,7 +67,10 @@ class TicketService extends ChangeNotifier {
       return {'success': false, 'message': 'Votre panier est vide.'};
     }
 
-    final challengeToken = await api.fetchSecurityChallengeToken('recharge');
+    final cleanTok = turnstileToken?.trim();
+    final challengeToken = (cleanTok != null && cleanTok.isNotEmpty)
+        ? cleanTok
+        : await api.fetchSecurityChallengeToken('recharge');
     if (challengeToken == null) {
       return {
         'success': false,
@@ -172,11 +176,13 @@ class TicketService extends ChangeNotifier {
     required int quantity,
     required String paymentMethod,
     Canteen? canteen,
+    String? turnstileToken,
   }) =>
       createDexPayCheckoutForItems(
         items: [CartItem(dish: dish, quantity: quantity)],
         paymentMethod: paymentMethod,
         canteen: canteen,
+        turnstileToken: turnstileToken,
       );
 
   Future<Map<String, dynamic>> checkDexPayStatus({

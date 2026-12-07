@@ -1,12 +1,11 @@
 import 'dart:async';
 import 'dart:math' as math;
 
-import 'package:flutter/foundation.dart';
-import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_map/flutter_map.dart';
 import 'package:geolocator/geolocator.dart';
-import 'package:google_maps_flutter/google_maps_flutter.dart';
+import 'package:latlong2/latlong.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../models/models.dart';
@@ -59,7 +58,7 @@ class _RadarTabViewState extends State<RadarTabView> {
   int? _serverDistanceMeters;
   String? _lastCanteenId;
 
-  GoogleMapController? _mapCtrl;
+  final MapController _mapCtrl = MapController();
   StreamSubscription<Position>? _posSub;
   Timer? _heartbeatTimer;
 
@@ -75,7 +74,7 @@ class _RadarTabViewState extends State<RadarTabView> {
   void dispose() {
     _stopSharing(leaveServer: true, updateState: false);
     widget.canteenService.stopRadarLive();
-    _mapCtrl?.dispose();
+    _mapCtrl.dispose();
     super.dispose();
   }
 
@@ -91,14 +90,8 @@ class _RadarTabViewState extends State<RadarTabView> {
   }
 
   Future<void> _focusCamera(LatLng target, double zoom) async {
-    final ctrl = _mapCtrl;
-    if (ctrl == null) return;
     try {
-      await ctrl.animateCamera(
-        CameraUpdate.newCameraPosition(
-          CameraPosition(target: target, zoom: zoom),
-        ),
-      );
+      _mapCtrl.move(target, zoom);
     } catch (_) {}
   }
 
@@ -258,7 +251,7 @@ class _RadarTabViewState extends State<RadarTabView> {
       _lastCanteenId = selected.id;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
-        unawaited(_focusCamera(LatLng(selected.lat, selected.lng), 18));
+        unawaited(_focusCamera(LatLng(selected.lat, selected.lng), 17.5));
         if (_sharingPosition && _userPos != null) {
           unawaited(_sendHeartbeat(_userPos!));
         }
@@ -293,73 +286,120 @@ class _RadarTabViewState extends State<RadarTabView> {
         : null;
     final bool inside65m = _insideCircle || (liveDistanceMeters != null && liveDistanceMeters <= 65.0);
 
-    // Markers Google Maps
-    final markers = <Marker>{
+    // Marqueurs FlutterMap (tuiles Satellite Esri / Plan OSM + cercle 65 m)
+    final mapMarkers = <Marker>[
       Marker(
-        markerId: MarkerId('canteen_${selected.id}'),
-        position: LatLng(selected.lat, selected.lng),
-        icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueOrange),
-        infoWindow: InfoWindow(
-          title: selected.name,
-          snippet: '$activeCount en file · $waitLabel',
+        point: LatLng(selected.lat, selected.lng),
+        width: 120,
+        height: 54,
+        alignment: Alignment.topCenter,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              decoration: BoxDecoration(
+                color: AppTheme.primary,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: Colors.white, width: 1.5),
+                boxShadow: const [
+                  BoxShadow(color: Colors.black26, blurRadius: 6, offset: Offset(0, 2)),
+                ],
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(Icons.restaurant_rounded, color: Colors.white, size: 12),
+                  const SizedBox(width: 4),
+                  Flexible(
+                    child: Text(
+                      selected.name.split(" - ").first,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const Icon(Icons.arrow_drop_down_rounded, color: AppTheme.primary, size: 20),
+          ],
         ),
       ),
-    };
+    ];
 
     if (radar != null) {
       for (final m in radar.markers) {
         if (_myAnonId != null && m.anonId == _myAnonId) continue;
-        markers.add(
+        mapMarkers.add(
           Marker(
-            markerId: MarkerId('q_${m.anonId}'),
-            position: LatLng(m.lat, m.lng),
-            icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueRose),
-            alpha: 0.9,
+            point: LatLng(m.lat, m.lng),
+            width: 18,
+            height: 18,
+            child: Container(
+              decoration: BoxDecoration(
+                color: const Color(0xFFF43F5E),
+                shape: BoxShape.circle,
+                border: Border.all(color: Colors.white, width: 2),
+                boxShadow: const [BoxShadow(color: Colors.black26, blurRadius: 4)],
+              ),
+            ),
           ),
         );
       }
     }
 
     if (_sharingPosition && userPos != null) {
-      markers.add(
+      mapMarkers.add(
         Marker(
-          markerId: const MarkerId('user_me'),
-          position: LatLng(userPos.latitude, userPos.longitude),
-          icon: BitmapDescriptor.defaultMarkerWithHue(
-            inside65m ? BitmapDescriptor.hueGreen : BitmapDescriptor.hueAzure,
-          ),
-          infoWindow: InfoWindow(
-            title: 'Vous',
-            snippet: liveDistanceMeters != null ? formatDistance(liveDistanceMeters) : null,
+          point: LatLng(userPos.latitude, userPos.longitude),
+          width: 26,
+          height: 26,
+          child: Container(
+            decoration: BoxDecoration(
+              color: (inside65m ? const Color(0xFF10B981) : const Color(0xFF0EA5E9))
+                  .withValues(alpha: 0.25),
+              shape: BoxShape.circle,
+            ),
+            padding: const EdgeInsets.all(5),
+            child: Container(
+              decoration: BoxDecoration(
+                color: inside65m ? const Color(0xFF10B981) : const Color(0xFF0EA5E9),
+                shape: BoxShape.circle,
+                border: Border.all(color: Colors.white, width: 2.2),
+              ),
+            ),
           ),
         ),
       );
     }
 
-    final circles = <Circle>{
-      Circle(
-        circleId: const CircleId('geofence_65m'),
-        center: LatLng(selected.lat, selected.lng),
+    final mapCircles = <CircleMarker>[
+      CircleMarker(
+        point: LatLng(selected.lat, selected.lng),
         radius: 65,
-        strokeColor: crowdColor,
-        strokeWidth: 2,
-        fillColor: crowdColor.withValues(alpha: 0.16),
+        useRadiusInMeter: true,
+        color: crowdColor.withValues(alpha: 0.18),
+        borderColor: crowdColor,
+        borderStrokeWidth: 2.2,
       ),
-    };
+    ];
 
-    final polylines = <Polyline>{
+    final mapPolylines = <Polyline>[
       if (_subTab == 2 && _sharingPosition && userPos != null)
         Polyline(
-          polylineId: const PolylineId('walk_line'),
           points: [
             LatLng(userPos.latitude, userPos.longitude),
             LatLng(selected.lat, selected.lng),
           ],
           color: AppTheme.primary,
-          width: 4,
-          patterns: [PatternItem.dash(14), PatternItem.gap(8)],
+          strokeWidth: 4.0,
         ),
-    };
+    ];
 
     final walkingMins = liveDistanceMeters != null
         ? math.max(1, (liveDistanceMeters / 78.0).round())
@@ -549,28 +589,59 @@ class _RadarTabViewState extends State<RadarTabView> {
                   height: 300,
                   child: Stack(
                     children: [
-                      GoogleMap(
-                        initialCameraPosition: CameraPosition(
-                          target: LatLng(selected.lat, selected.lng),
-                          zoom: 18,
-                        ),
-                        mapType: _satelliteMode ? MapType.hybrid : MapType.normal,
-                        circles: circles,
-                        markers: markers,
-                        polylines: polylines,
-                        myLocationEnabled: _sharingPosition,
-                        myLocationButtonEnabled: false,
-                        zoomControlsEnabled: false,
-                        compassEnabled: false,
-                        mapToolbarEnabled: false,
-                        gestureRecognizers: <Factory<OneSequenceGestureRecognizer>>{
-                          Factory<OneSequenceGestureRecognizer>(
-                            () => EagerGestureRecognizer(),
+                      FlutterMap(
+                        mapController: _mapCtrl,
+                        options: MapOptions(
+                          initialCenter: LatLng(selected.lat, selected.lng),
+                          initialZoom: 17.5,
+                          minZoom: 13.0,
+                          maxZoom: 19.5,
+                          interactionOptions: const InteractionOptions(
+                            flags: InteractiveFlag.all,
                           ),
-                        },
-                        onMapCreated: (ctrl) {
-                          _mapCtrl = ctrl;
-                        },
+                        ),
+                        children: [
+                          if (_satelliteMode) ...[
+                            TileLayer(
+                              urlTemplate:
+                                  'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+                              userAgentPackageName: 'ci.crouk.programas',
+                              maxNativeZoom: 18,
+                              maxZoom: 19.5,
+                            ),
+                            TileLayer(
+                              urlTemplate:
+                                  'https://basemaps.cartocdn.com/rastertiles/voyager_only_labels/{z}/{x}/{y}.png',
+                              userAgentPackageName: 'ci.crouk.programas',
+                              maxNativeZoom: 18,
+                              maxZoom: 19.5,
+                            ),
+                          ] else
+                            TileLayer(
+                              urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                              userAgentPackageName: 'ci.crouk.programas',
+                              maxNativeZoom: 18,
+                              maxZoom: 19.5,
+                            ),
+                          CircleLayer(circles: mapCircles),
+                          if (mapPolylines.isNotEmpty) PolylineLayer(polylines: mapPolylines),
+                          MarkerLayer(markers: mapMarkers),
+                        ],
+                      ),
+                      Positioned(
+                        right: 8,
+                        bottom: 6,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: Colors.black.withValues(alpha: 0.45),
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Text(
+                            _satelliteMode ? '© Esri Satellite · Carto' : '© OpenStreetMap',
+                            style: const TextStyle(color: Colors.white, fontSize: 9.5, fontWeight: FontWeight.w600),
+                          ),
+                        ),
                       ),
                       // Boutons flottants haut-gauche : Zone 65 m, Moi, Plan/Satellite
                       Positioned(
@@ -586,7 +657,7 @@ class _RadarTabViewState extends State<RadarTabView> {
                               label: 'Zone 65 m',
                               onTap: () {
                                 HapticFeedback.lightImpact();
-                                unawaited(_focusCamera(LatLng(selected.lat, selected.lng), 18));
+                                unawaited(_focusCamera(LatLng(selected.lat, selected.lng), 17.5));
                               },
                             ),
                             if (_sharingPosition && userPos != null)

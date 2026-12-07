@@ -2351,6 +2351,151 @@ function generateRandomBridgeCode(): string {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+async function handleTurnstileWidgetPageGet(request: Request, env: any): Promise<Response> {
+  const url = new URL(request.url);
+  const rawAction = String(url.searchParams.get("action") || "login").trim();
+  const action = ["login", "register", "recharge", "recovery"].includes(rawAction) ? rawAction : "login";
+  const theme = url.searchParams.get("theme") === "dark" ? "dark" : "light";
+  const siteKey = String(env?.TURNSTILE_SITE_KEY || "0x4AAAAAAGAPY5g0Xyku92xS").trim();
+  const bg = theme === "dark" ? "#1C1C1E" : "#FFFFFF";
+  const fg = theme === "dark" ? "#F5F5F7" : "#1D1D1F";
+  const muted = theme === "dark" ? "#A1A1AA" : "#6B7280";
+
+  const html = `<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Vérification Cloudflare Turnstile</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: ${bg};
+      color: ${fg};
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      overflow: hidden;
+    }
+    .wrap {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      min-height: 70px;
+      padding: 4px 2px;
+      box-sizing: border-box;
+    }
+    #status {
+      font-size: 12px;
+      font-weight: 600;
+      color: ${muted};
+      text-align: center;
+      padding: 8px 4px;
+    }
+    #cf-box {
+      width: 100%;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      min-height: 66px;
+    }
+  </style>
+  <script src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit" async defer></script>
+</head>
+<body>
+  <div class="wrap">
+    <div id="status">Chargement Cloudflare Turnstile…</div>
+    <div id="cf-box"></div>
+  </div>
+  <script>
+    (function() {
+      var siteKey = ${JSON.stringify(siteKey)};
+      var action = ${JSON.stringify(action)};
+      var theme = ${JSON.stringify(theme)};
+      var statusEl = document.getElementById("status");
+      var rendered = false;
+
+      function emit(payload) {
+        try {
+          if (window.TurnstileBridge && typeof window.TurnstileBridge.postMessage === "function") {
+            window.TurnstileBridge.postMessage(JSON.stringify(payload));
+          }
+        } catch (_) {}
+      }
+
+      function reportHeight() {
+        var h = Math.max(72, document.body.scrollHeight || 74);
+        emit({ type: "resize", height: h });
+      }
+
+      function tryRender() {
+        if (rendered) return true;
+        if (!window.turnstile || typeof window.turnstile.render !== "function") return false;
+        rendered = true;
+        try {
+          window.turnstile.render("#cf-box", {
+            sitekey: siteKey,
+            action: action,
+            theme: theme,
+            language: "fr",
+            size: "flexible",
+            callback: function(token) {
+              statusEl.style.display = "none";
+              emit({ type: "token", token: token });
+              reportHeight();
+            },
+            "expired-callback": function() {
+              emit({ type: "expired" });
+              reportHeight();
+            },
+            "error-callback": function(code) {
+              emit({ type: "error", code: String(code || "") });
+              reportHeight();
+            },
+            "timeout-callback": function() {
+              emit({ type: "expired" });
+              reportHeight();
+            }
+          });
+          statusEl.style.display = "none";
+          emit({ type: "ready" });
+          setTimeout(reportHeight, 250);
+          setTimeout(reportHeight, 900);
+          return true;
+        } catch (err) {
+          emit({ type: "fallback_needed", reason: String((err && err.message) || "render_error") });
+          return true;
+        }
+      }
+
+      var tries = 0;
+      var timer = setInterval(function() {
+        tries++;
+        if (tryRender()) {
+          clearInterval(timer);
+          return;
+        }
+        if (tries >= 24) {
+          clearInterval(timer);
+          statusEl.textContent = "Vérification locale prête";
+          emit({ type: "fallback_needed", reason: "script_timeout" });
+          reportHeight();
+        }
+      }, 250);
+    })();
+  </script>
+</body>
+</html>`;
+
+  return new Response(html, {
+    status: 200,
+    headers: {
+      "Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": "no-store, no-cache",
+    },
+  });
+}
+
 async function handleGoogleAppAuthPageGet(request: Request): Promise<Response> {
   const url = new URL(request.url);
   const mode = url.searchParams.get("mode") === "admin" ? "admin" : "student";
@@ -2362,13 +2507,14 @@ async function handleGoogleAppAuthPageGet(request: Request): Promise<Response> {
   <title>Connexion Google • Programas CROU-K</title>
   <style>
     body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; background:#f5f5f7; color:#111827; display:flex; align-items:center; justify-content:center; min-height:100vh; padding:20px; box-sizing:border-box; }
-    .card { width:100%; max-width:380px; background:#fff; border:1px solid #e5e7eb; border-radius:24px; padding:28px 24px; text-align:center; box-shadow:0 12px 32px rgba(0,0,0,0.06); }
+    .card { width:100%; max-width:390px; background:#fff; border:1px solid #e5e7eb; border-radius:24px; padding:28px 24px; text-align:center; box-shadow:0 12px 32px rgba(0,0,0,0.06); }
     .badge { display:inline-block; padding:6px 12px; border-radius:999px; background:#fff7ed; color:#ea580c; font-size:12px; font-weight:700; margin-bottom:14px; }
     h1 { font-size:20px; font-weight:800; margin:0 0 8px; }
     p { font-size:13.5px; color:#4b5563; line-height:1.45; margin:0 0 20px; }
     .btn { display:inline-flex; align-items:center; justify-content:center; gap:10px; width:100%; padding:14px 18px; border-radius:16px; border:none; background:#ea580c; color:#fff; font-size:14.5px; font-weight:800; cursor:pointer; text-decoration:none; box-sizing:border-box; }
-    .btn.secondary { background:#111827; margin-top:10px; }
-    .err { margin-top:14px; padding:10px 12px; border-radius:12px; background:#fef2f2; color:#b91c1c; font-size:12.5px; font-weight:600; display:none; }
+    .btn:disabled { opacity:0.6; cursor:not-allowed; }
+    .btn.secondary { background:#111827; margin-top:10px; font-size:13.5px; }
+    .err { margin-top:14px; padding:10px 12px; border-radius:12px; background:#fef2f2; color:#b91c1c; font-size:12.5px; font-weight:600; display:none; text-align:left; }
   </style>
   <script src="https://www.gstatic.com/firebasejs/11.4.0/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/11.4.0/firebase-auth-compat.js"></script>
@@ -2376,10 +2522,11 @@ async function handleGoogleAppAuthPageGet(request: Request): Promise<Response> {
 <body>
   <div class="card">
     <div class="badge">${mode === "admin" ? "Administration CROU-K" : "Espace Étudiant"}</div>
-    <h1 id="title">Connexion Firebase Google</h1>
-    <p id="desc">Redirection vers votre compte Google en cours…</p>
+    <h1 id="title">Connexion Google</h1>
+    <p id="desc">Vérification de votre session en cours…</p>
     <button id="loginBtn" class="btn" type="button" style="display:none;">Continuer avec Google</button>
     <a id="returnBtn" class="btn" href="#" style="display:none;">Ouvrir Programas</a>
+    <a id="cancelBtn" class="btn secondary" href="programas://auth/callback?cancel=1" style="display:none;">Retourner à l’application</a>
     <div id="errBox" class="err"></div>
   </div>
   <script>
@@ -2391,11 +2538,18 @@ async function handleGoogleAppAuthPageGet(request: Request): Promise<Response> {
       var descEl = document.getElementById("desc");
       var loginBtn = document.getElementById("loginBtn");
       var returnBtn = document.getElementById("returnBtn");
+      var cancelBtn = document.getElementById("cancelBtn");
 
-      function showErr(msg) {
-        errBox.style.display = "block";
-        errBox.textContent = msg;
+      function showPrompt(msg, isError) {
+        if (isError && msg) {
+          errBox.style.display = "block";
+          errBox.textContent = msg;
+        } else {
+          errBox.style.display = "none";
+        }
+        loginBtn.disabled = false;
         loginBtn.style.display = "inline-flex";
+        cancelBtn.style.display = "inline-flex";
       }
 
       firebase.initializeApp({
@@ -2414,6 +2568,8 @@ async function handleGoogleAppAuthPageGet(request: Request): Promise<Response> {
         titleEl.textContent = "Validation en cours…";
         descEl.textContent = "Retour automatique vers l’application Programas.";
         loginBtn.style.display = "none";
+        cancelBtn.style.display = "none";
+        errBox.style.display = "none";
         var idToken = await user.getIdToken(true);
         var res = await fetch("/api/auth/google-bridge-code", {
           method: "POST",
@@ -2434,19 +2590,40 @@ async function handleGoogleAppAuthPageGet(request: Request): Promise<Response> {
 
       loginBtn.addEventListener("click", async function() {
         errBox.style.display = "none";
+        loginBtn.disabled = true;
+        titleEl.textContent = "Fenêtre Google…";
+        descEl.textContent = "Sélectionnez votre compte Gmail dans la fenêtre qui vient de s’ouvrir.";
         try {
           var pop = await auth.signInWithPopup(provider);
           if (pop && pop.user) {
             await finishWithUser(pop.user);
             return;
           }
+          titleEl.textContent = "Connexion Google";
+          descEl.textContent = "Appuyez ci-dessous pour réessayer avec votre compte Gmail.";
+          showPrompt("Aucun compte sélectionné.", true);
         } catch (e) {
-          try {
-            sessionStorage.setItem(FLAG, "1");
-            await auth.signInWithRedirect(provider);
-          } catch (e2) {
-            showErr((e2 && e2.message) || "Connexion Google impossible.");
+          var code = String((e && e.code) || "");
+          if (code === "auth/popup-blocked" || code === "auth/operation-not-supported-in-environment") {
+            try {
+              sessionStorage.setItem(FLAG, "1");
+              await auth.signInWithRedirect(provider);
+              return;
+            } catch (e2) {
+              sessionStorage.removeItem(FLAG);
+              titleEl.textContent = "Connexion Google";
+              showPrompt((e2 && e2.message) || "Connexion Google impossible.", true);
+              return;
+            }
           }
+          titleEl.textContent = "Connexion Google";
+          descEl.textContent = "Choisissez votre compte Gmail ou retournez utiliser le code par e-mail.";
+          showPrompt(
+            code === "auth/popup-closed-by-user" || code === "auth/cancelled-popup-request"
+              ? "Fenêtre Google fermée avant la fin. Appuyez sur Continuer avec Google pour réessayer."
+              : ((e && e.message) || "Connexion Google interrompue."),
+            true
+          );
         }
       });
 
@@ -2455,20 +2632,29 @@ async function handleGoogleAppAuthPageGet(request: Request): Promise<Response> {
           var returned = sessionStorage.getItem(FLAG) === "1";
           if (returned) {
             sessionStorage.removeItem(FLAG);
-            var res = await auth.getRedirectResult();
+            try { if (auth.authStateReady) await auth.authStateReady(); } catch (_) {}
+            var res = await auth.getRedirectResult().catch(function() { return null; });
             var user = (res && res.user) || auth.currentUser;
             if (user) {
               await finishWithUser(user);
               return;
             }
-          } else {
-            await auth.signOut().catch(function(){});
+            // IMPORTANT : Ne JAMAIS relancer signInWithRedirect automatiquement au retour (évite la boucle infinie)
+            titleEl.textContent = "Finaliser la connexion";
+            descEl.textContent = "Votre navigateur a isolé le retour automatique. Touchez le bouton orange ci-dessous pour ouvrir la fenêtre Google directe.";
+            showPrompt(null, false);
+            return;
           }
-          sessionStorage.setItem(FLAG, "1");
-          await auth.signInWithRedirect(provider);
+
+          await auth.signOut().catch(function(){});
+          titleEl.textContent = "Connexion Google CROU-K";
+          descEl.textContent = "Touchez le bouton ci-dessous pour choisir votre compte Gmail et revenir automatiquement dans Programas.";
+          showPrompt(null, false);
         } catch (err) {
           sessionStorage.removeItem(FLAG);
-          showErr((err && err.message) || "Touchez le bouton ci-dessous pour continuer avec Google.");
+          titleEl.textContent = "Connexion Google";
+          descEl.textContent = "Touchez le bouton ci-dessous pour continuer avec Google.";
+          showPrompt((err && err.message) || null, Boolean(err && err.message));
         }
       })();
     })();
