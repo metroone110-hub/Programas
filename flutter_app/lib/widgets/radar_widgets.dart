@@ -3,9 +3,9 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_map/flutter_map.dart';
+import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'package:geolocator/geolocator.dart';
-import 'package:latlong2/latlong.dart';
+
 import 'package:url_launcher/url_launcher.dart';
 
 import '../models/models.dart';
@@ -378,8 +378,8 @@ class _RadarTabViewState extends State<RadarTabView> {
       );
     }
 
-    final mapCircles = <CircleMarker>[
-      CircleMarker(
+    final mapCircles = <Circle>[
+      Circle(
         point: LatLng(selected.lat, selected.lng),
         radius: 65,
         useRadiusInMeter: true,
@@ -589,44 +589,25 @@ class _RadarTabViewState extends State<RadarTabView> {
                   height: 300,
                   child: Stack(
                     children: [
-                      FlutterMap(
-                        mapController: _mapCtrl,
-                        options: MapOptions(
-                          initialCenter: LatLng(selected.lat, selected.lng),
-                          initialZoom: 17.5,
-                          minZoom: 13.0,
-                          maxZoom: 19.5,
-                          interactionOptions: const InteractionOptions(
-                            flags: InteractiveFlag.all,
-                          ),
+                      GoogleMap(
+                        initialCameraPosition: CameraPosition(
+                          target: LatLng(selected.lat, selected.lng),
+                          zoom: 17.5,
                         ),
-                        children: [
-                          if (_satelliteMode) ...[
-                            TileLayer(
-                              urlTemplate:
-                                  'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
-                              userAgentPackageName: 'ci.crouk.programas',
-                              maxNativeZoom: 18,
-                              maxZoom: 19.5,
-                            ),
-                            TileLayer(
-                              urlTemplate:
-                                  'https://basemaps.cartocdn.com/rastertiles/voyager_only_labels/{z}/{x}/{y}.png',
-                              userAgentPackageName: 'ci.crouk.programas',
-                              maxNativeZoom: 18,
-                              maxZoom: 19.5,
-                            ),
-                          ] else
-                            TileLayer(
-                              urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-                              userAgentPackageName: 'ci.crouk.programas',
-                              maxNativeZoom: 18,
-                              maxZoom: 19.5,
-                            ),
-                          CircleLayer(circles: mapCircles),
-                          if (mapPolylines.isNotEmpty) PolylineLayer(polylines: mapPolylines),
-                          MarkerLayer(markers: mapMarkers),
-                        ],
+                        mapType: _satelliteMode ? MapType.hybrid : MapType.normal,
+                        myLocationEnabled: true,
+                        myLocationButtonEnabled: false,
+                        zoomControlsEnabled: false,
+                        compassEnabled: true,
+                        mapToolbarEnabled: false,
+                        markers: mapMarkers,
+                        circles: mapCircles,
+                        polylines: mapPolylines,
+                        onMapCreated: (controller) {
+                          if (!_completer.isCompleted) {
+                            _completer.complete(controller);
+                          }
+                        },
                       ),
                       Positioned(
                         right: 8,
