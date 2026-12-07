@@ -286,125 +286,64 @@ class _RadarTabViewState extends State<RadarTabView> {
         : null;
     final bool inside65m = _insideCircle || (liveDistanceMeters != null && liveDistanceMeters <= 65.0);
 
-    // Marqueurs FlutterMap (tuiles Satellite Esri / Plan OSM + cercle 65 m)
-    final mapMarkers = <Marker>[
+    // Marqueurs natifs Google Maps SDK pour Android (google_maps_flutter)
+    final Set<Marker> mapMarkers = {
       Marker(
-        point: LatLng(selected.lat, selected.lng),
-        width: 120,
-        height: 54,
-        alignment: Alignment.topCenter,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-              decoration: BoxDecoration(
-                color: AppTheme.primary,
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: Colors.white, width: 1.5),
-                boxShadow: const [
-                  BoxShadow(color: Colors.black26, blurRadius: 6, offset: Offset(0, 2)),
-                ],
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Icon(Icons.restaurant_rounded, color: Colors.white, size: 12),
-                  const SizedBox(width: 4),
-                  Flexible(
-                    child: Text(
-                      selected.name.split(" - ").first,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 10.5,
-                        fontWeight: FontWeight.w800,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const Icon(Icons.arrow_drop_down_rounded, color: AppTheme.primary, size: 20),
-          ],
+        markerId: MarkerId('canteen_${selected.id}'),
+        position: LatLng(selected.lat, selected.lng),
+        infoWindow: InfoWindow(
+          title: selected.name,
+          snippet: '${activeCount} en file · ${waitLabel}',
         ),
+        icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueOrange),
       ),
-    ];
-
+    };
     if (radar != null) {
       for (final m in radar.markers) {
         if (_myAnonId != null && m.anonId == _myAnonId) continue;
         mapMarkers.add(
           Marker(
-            point: LatLng(m.lat, m.lng),
-            width: 18,
-            height: 18,
-            child: Container(
-              decoration: BoxDecoration(
-                color: const Color(0xFFF43F5E),
-                shape: BoxShape.circle,
-                border: Border.all(color: Colors.white, width: 2),
-                boxShadow: const [BoxShadow(color: Colors.black26, blurRadius: 4)],
-              ),
-            ),
+            markerId: MarkerId('student_${m.anonId}'),
+            position: LatLng(m.lat, m.lng),
+            icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueRose),
           ),
         );
       }
     }
-
     if (_sharingPosition && userPos != null) {
       mapMarkers.add(
         Marker(
-          point: LatLng(userPos.latitude, userPos.longitude),
-          width: 26,
-          height: 26,
-          child: Container(
-            decoration: BoxDecoration(
-              color: (inside65m ? const Color(0xFF10B981) : const Color(0xFF0EA5E9))
-                  .withValues(alpha: 0.25),
-              shape: BoxShape.circle,
-            ),
-            padding: const EdgeInsets.all(5),
-            child: Container(
-              decoration: BoxDecoration(
-                color: inside65m ? const Color(0xFF10B981) : const Color(0xFF0EA5E9),
-                shape: BoxShape.circle,
-                border: Border.all(color: Colors.white, width: 2.2),
-              ),
-            ),
+          markerId: const MarkerId('user_position'),
+          position: LatLng(userPos.latitude, userPos.longitude),
+          icon: BitmapDescriptor.defaultMarkerWithHue(
+            inside65m ? BitmapDescriptor.hueGreen : BitmapDescriptor.hueAzure,
           ),
+          infoWindow: const InfoWindow(title: 'Votre position GPS'),
         ),
       );
     }
-
-    final mapCircles = <Circle>[
+    final Set<Circle> mapCircles = {
       Circle(
-        point: LatLng(selected.lat, selected.lng),
-        radius: 65,
-        useRadiusInMeter: true,
-        color: crowdColor.withValues(alpha: 0.18),
-        borderColor: crowdColor,
-        borderStrokeWidth: 2.2,
+        circleId: const CircleId('geofence_65m'),
+        center: LatLng(selected.lat, selected.lng),
+        radius: 65.0,
+        fillColor: crowdColor.withValues(alpha: 0.18),
+        strokeColor: crowdColor,
+        strokeWidth: 2,
       ),
-    ];
-
-    final mapPolylines = <Polyline>[
+    };
+    final Set<Polyline> mapPolylines = {
       if (_subTab == 2 && _sharingPosition && userPos != null)
         Polyline(
+          polylineId: const PolylineId('walking_route'),
           points: [
             LatLng(userPos.latitude, userPos.longitude),
             LatLng(selected.lat, selected.lng),
           ],
-          color: AppTheme.primary,
-          strokeWidth: 4.0,
+          color: const Color(0xFFEA580C),
+          width: 5,
         ),
-    ];
-
-    final walkingMins = liveDistanceMeters != null
-        ? math.max(1, (liveDistanceMeters / 78.0).round())
-        : null;
-
+    };
     return RefreshIndicator(
       color: AppTheme.primary,
       onRefresh: () async {
