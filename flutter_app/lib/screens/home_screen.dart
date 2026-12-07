@@ -15,6 +15,7 @@ import '../widgets/ticket_counter_box.dart';
 import '../widgets/ticket_widgets.dart';
 import 'pin_screen.dart';
 import 'support_screen.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'tickets_screen.dart';
 
 /// Exact 5-tab Programas UI Shell (`Accueil`, `Menu`, `Radar`, `Tickets`, `Profil`)
@@ -993,6 +994,21 @@ class _HomeScreenState extends State<HomeScreen> {
                     icon: Icons.support_agent_rounded,
                     title: 'Assistance CROU Korhogo (M. Kouassi)',
                     onTap: _openSupport,
+                  ),
+                  Divider(height: 1, color: c.border),
+                  _ProfileActionTile(
+                    icon: Icons.open_in_browser_rounded,
+                    title: 'Ouvrir le Dashboard Web (PWA)',
+                    subtitle: 'Accéder à la version web de Programas',
+                    onTap: () async {
+                      final uri = Uri.parse('https://ais-pre-fforv6orhi4kuiigkvgljy-963745823961.europe-west2.run.app');
+                      try {
+                        var launched = await launchUrl(uri, mode: LaunchMode.externalApplication);
+                        if (!launched) {
+                          await launchUrl(uri, mode: LaunchMode.inAppBrowserView);
+                        }
+                      } catch (_) {}
+                    },
                   ),
                   Divider(height: 1, color: c.border),
 
