@@ -63,11 +63,7 @@ class HomeAboutProgramasSection extends StatelessWidget {
                   child: Stack(
                     fit: StackFit.expand,
                     children: [
-                      Image.network(
-                        'https://lh3.googleusercontent.com/gps-cs-s/ANWiy9REdr6Ay4t_b82cXx6mq_wKi4hb0EYo1zlg6EJpXIDL2-qqFN5Chpwjl2QFew0kjGMvDz3MAXPbV6pQG676w5dTNWMUSMwWfXR9ncHHnGMDwoTcHgmRkcMlFgX2TmhPSMmCanhF=w186-h133-n-k-no-nu',
-                        fit: BoxFit.cover,
-                        errorBuilder: (_, __, ___) => Image.asset('assets/images/upgc_facade.jpg', fit: BoxFit.cover),
-                      ),
+                      Image.asset('assets/images/upgc_facade.jpg', fit: BoxFit.cover),
                       Container(
                         decoration: const BoxDecoration(
                           gradient: LinearGradient(
@@ -248,11 +244,7 @@ class CroukOfficialGalleryAndAbout extends StatelessWidget {
             children: [
               Stack(
                 children: [
-                  Image.network(
-                    photo.url,
-                    fit: BoxFit.contain,
-                    errorBuilder: (_, __, ___) => Image.asset(photo.fallbackAsset, fit: BoxFit.contain),
-                  ),
+                  Image.asset(photo.fallbackAsset, fit: BoxFit.contain),
                   Positioned(
                     top: 12,
                     right: 12,
@@ -329,11 +321,7 @@ class CroukOfficialGalleryAndAbout extends StatelessWidget {
                 child: Stack(
                   fit: StackFit.expand,
                   children: [
-                    Image.network(
-                      photo.url,
-                      fit: BoxFit.cover,
-                      errorBuilder: (_, __, ___) => Image.asset(photo.fallbackAsset, fit: BoxFit.cover),
-                    ),
+                    Image.asset(photo.fallbackAsset, fit: BoxFit.cover),
                     Container(
                       decoration: const BoxDecoration(
                         gradient: LinearGradient(

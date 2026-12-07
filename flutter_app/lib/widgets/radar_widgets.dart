@@ -531,7 +531,7 @@ class _RadarTabViewState extends State<RadarTabView> {
             child: Column(
               children: [
                 SizedBox(
-                  height: 300,
+                  height: 480,
                   child: Stack(
                     children: [
                       GoogleMap(
