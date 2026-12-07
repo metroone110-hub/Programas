@@ -1,13 +1,13 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as math;
-
+import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import 'package:geolocator/geolocator.dart';
-
 import 'package:url_launcher/url_launcher.dart';
-
 import '../models/models.dart';
 import '../services/canteen_service.dart';
 import '../theme/app_theme.dart';
@@ -32,11 +32,10 @@ String formatDistance(double meters) {
   return '${(meters / 1000).toStringAsFixed(1).replaceAll('.', ',')} km';
 }
 
-/// Réplique native fidèle du `RadarView.tsx` PWA avec Google Maps SDK,
-/// cercle 65 m, WebSocket temps réel `/api/queue/ws` et GPS réel `geolocator`.
+/// Vue Radar 65 m haute définition avec tuiles Google Satellite & Plan,
+/// cercle de 65 m interactif, WebSocket temps réel et suivi GPS précis.
 class RadarTabView extends StatefulWidget {
   final CanteenService canteenService;
-
   const RadarTabView({super.key, required this.canteenService});
 
   @override
@@ -45,36 +44,206 @@ class RadarTabView extends StatefulWidget {
 
 class _RadarTabViewState extends State<RadarTabView> {
   int _subTab = 0; // 0 = Ma position, 1 = Restos U, 2 = Trajet
-  bool _satelliteMode = true; // Vue hybride/satellite par défaut comme la PWA
+  bool _satelliteMode = true;
   bool _sharingPosition = false;
   bool _startingGps = false;
   String? _gpsError;
-  bool _permissionDeniedForever = false;
-
   Position? _userPos;
   bool _insideCircle = false;
   String? _outsideReason;
   String? _myAnonId;
   int? _serverDistanceMeters;
   String? _lastCanteenId;
-
-  final Completer<GoogleMapController> _completer = Completer<GoogleMapController>();
+  
+  late final WebViewController _webController;
+  bool _webControllerReady = false;
   StreamSubscription<Position>? _posSub;
   Timer? _heartbeatTimer;
 
   @override
   void initState() {
     super.initState();
-    final cid = widget.canteenService.selectedCanteen.id;
-    _lastCanteenId = cid;
-    widget.canteenService.startRadarLive(cid);
+    final selected = widget.canteenService.selectedCanteen;
+    _lastCanteenId = selected.id;
+    widget.canteenService.startRadarLive(selected.id);
+    _initWebController(selected);
+  }
+
+  void _initWebController(Canteen selected) {
+    final html = _buildMapHtml(selected);
+    _webController = WebViewController()
+      ..setJavaScriptMode(JavaScriptMode.unrestricted)
+      ..setBackgroundColor(const Color(0xFF0C0C0E))
+      ..setNavigationDelegate(
+        NavigationDelegate(
+          onPageFinished: (_) {
+            _webControllerReady = true;
+            if (_userPos != null) {
+              _syncPositionToWebMap(_userPos!.latitude, _userPos!.longitude, _insideCircle);
+            }
+          },
+        ),
+      )
+      ..loadHtmlString(html);
+  }
+
+  String _buildMapHtml(Canteen selected) {
+    final lat = selected.lat;
+    final lng = selected.lng;
+    // Google Satellite (lyrs=y : hybrid satellite + labels, lyrs=m : standard roadmap)
+    final googleTileUrl = _satelliteMode
+        ? 'https://mt1.google.com/vt/lyrs=y&x={x}&y={y}&z={z}'
+        : 'https://mt1.google.com/vt/lyrs=m&x={x}&y={y}&z={z}';
+    final fallbackTileUrl = _satelliteMode
+        ? 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'
+        : 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
+
+    return '''<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <style>
+    * { -webkit-tap-highlight-color: transparent; }
+    body, html { margin: 0; padding: 0; height: 100%; width: 100%; background: #0c0c0e; overflow: hidden; }
+    #map { height: 100%; width: 100%; }
+    .leaflet-control-attribution { display: none !important; }
+    .custom-canteen-pin {
+      background: #ea580c;
+      width: 24px;
+      height: 24px;
+      border-radius: 50%;
+      border: 3px solid #ffffff;
+      box-shadow: 0 4px 14px rgba(0,0,0,0.6);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: white;
+      font-weight: 900;
+      font-size: 11px;
+      font-family: sans-serif;
+    }
+    .custom-student-pin {
+      background: #ec4899;
+      width: 12px;
+      height: 12px;
+      border-radius: 50%;
+      border: 2px solid #ffffff;
+      box-shadow: 0 2px 6px rgba(0,0,0,0.5);
+    }
+  </style>
+</head>
+<body>
+  <div id="map"></div>
+  <script>
+    var map = L.map('map', {
+      zoomControl: false,
+      attributionControl: false,
+      maxZoom: 19
+    }).setView([''' + str(lat) + ''', ''' + str(lng) + '''], 18);
+
+    var mainLayer = L.tileLayer('''' + googleTileUrl + '''', {
+      maxZoom: 19,
+      subdomains: ['mt0', 'mt1', 'mt2', 'mt3']
+    }).addTo(map);
+
+    mainLayer.on('tileerror', function() {
+      L.tileLayer('''' + fallbackTileUrl + '''', { maxZoom: 19 }).addTo(map);
+    });
+
+    var canteenIcon = L.divIcon({
+      className: '',
+      html: '<div class="custom-canteen-pin">U</div>',
+      iconSize: [24, 24],
+      iconAnchor: [12, 12]
+    });
+
+    var canteenMarker = L.marker([''' + str(lat) + ''', ''' + str(lng) + '''], { icon: canteenIcon }).addTo(map);
+    canteenMarker.bindPopup("<b>''' + selected.name + '''</b><br/>Resto U 1 - CROU-K").openPopup();
+
+    var circle65m = L.circle([''' + str(lat) + ''', ''' + str(lng) + '''], {
+      color: '#10b981',
+      fillColor: '#10b981',
+      fillOpacity: 0.18,
+      weight: 2.5,
+      radius: 65
+    }).addTo(map);
+
+    var studentMarkers = {};
+    window.updateStudents = function(list) {
+      for (var id in studentMarkers) {
+        map.removeLayer(studentMarkers[id]);
+      }
+      studentMarkers = {};
+      list.forEach(function(s) {
+        var icon = L.divIcon({
+          className: '',
+          html: '<div class="custom-student-pin"></div>',
+          iconSize: [12, 12],
+          iconAnchor: [6, 6]
+        });
+        studentMarkers[s.anonId] = L.marker([s.lat, s.lng], { icon: icon }).addTo(map);
+      });
+    };
+
+    var userMarker = null;
+    window.updateUserPos = function(uLat, uLng, isInside) {
+      var color = isInside ? '#10b981' : '#0ea5e9';
+      var userIcon = L.divIcon({
+        className: '',
+        html: '<div style="background:' + color + ';width:16px;height:16px;border-radius:50%;border:3px solid #fff;box-shadow:0 0 10px rgba(0,0,0,0.6);"></div>',
+        iconSize: [16, 16],
+        iconAnchor: [8, 8]
+      });
+
+      if (!userMarker) {
+        userMarker = L.marker([uLat, uLng], { icon: userIcon }).addTo(map).bindPopup("<b>Votre position GPS</b>");
+      } else {
+        userMarker.setLatLng([uLat, uLng]);
+        userMarker.setIcon(userIcon);
+      }
+    };
+
+    window.centerOn = function(cLat, cLng, zoom) {
+      map.flyTo([cLat, cLng], zoom, { duration: 0.8 });
+    };
+  </script>
+</body>
+</html>''';
+  }
+
+  void _syncPositionToWebMap(double lat, double lng, bool isInside) {
+    if (!_webControllerReady) return;
+    try {
+      _webController.runJavaScript('window.updateUserPos($lat, $lng, $isInside);');
+    } catch (_) {}
+  }
+
+  void _syncStudentsToWebMap(List<RadarMarker> markers) {
+    if (!_webControllerReady) return;
+    try {
+      final jsonStr = jsonEncode(markers.map((m) => {
+        'anonId': m.anonId,
+        'lat': m.lat,
+        'lng': m.lng,
+      }).toList());
+      _webController.runJavaScript('window.updateStudents($jsonStr);');
+    } catch (_) {}
+  }
+
+  void _flyTo(double lat, double lng, double zoom) {
+    if (!_webControllerReady) return;
+    try {
+      _webController.runJavaScript('window.centerOn($lat, $lng, $zoom);');
+    } catch (_) {}
   }
 
   @override
   void dispose() {
     _stopSharing(leaveServer: true, updateState: false);
     widget.canteenService.stopRadarLive();
-    
     super.dispose();
   }
 
@@ -89,25 +258,12 @@ class _RadarTabViewState extends State<RadarTabView> {
     }
   }
 
-  Future<void> _focusCamera(LatLng target, double zoom) async {
-    try {
-      final controller = await _completer.future;
-      await controller.animateCamera(
-        CameraUpdate.newCameraPosition(
-          CameraPosition(target: target, zoom: zoom),
-        ),
-      );
-    } catch (_) {}
-  }
-
   Future<void> _startSharing() async {
     if (_startingGps) return;
     setState(() {
       _startingGps = true;
       _gpsError = null;
-      _permissionDeniedForever = false;
     });
-
     try {
       final serviceEnabled = await Geolocator.isLocationServiceEnabled();
       if (!serviceEnabled) {
@@ -118,134 +274,118 @@ class _RadarTabViewState extends State<RadarTabView> {
         });
         return;
       }
-
       var permission = await Geolocator.checkPermission();
       if (permission == LocationPermission.denied) {
         permission = await Geolocator.requestPermission();
-      }
-      if (permission == LocationPermission.denied) {
-        if (!mounted) return;
-        setState(() {
-          _startingGps = false;
-          _gpsError = 'Autorisation de localisation refusée.';
-        });
-        return;
+        if (permission == LocationPermission.denied) {
+          if (!mounted) return;
+          setState(() {
+            _startingGps = false;
+            _gpsError = 'Permission GPS refusée.';
+          });
+          return;
+        }
       }
       if (permission == LocationPermission.deniedForever) {
         if (!mounted) return;
         setState(() {
           _startingGps = false;
-          _permissionDeniedForever = true;
-          _gpsError = 'Localisation bloquée dans les paramètres Android.';
+          _gpsError = 'Permission refusée définitivement. Activez-la dans les réglages Android.';
         });
         return;
       }
 
-      Position? pos;
-      try {
-        pos = await Geolocator.getCurrentPosition(
-          locationSettings: const LocationSettings(
-            accuracy: LocationAccuracy.high,
-            timeLimit: Duration(seconds: 10),
-          ),
-        );
-      } catch (_) {
-        pos = await Geolocator.getLastKnownPosition();
-      }
+      final pos = await Geolocator.getCurrentPosition(
+        desiredAccuracy: LocationAccuracy.bestForNavigation,
+      ).timeout(const Duration(seconds: 10));
 
       if (!mounted) return;
       setState(() {
-        _sharingPosition = true;
         _startingGps = false;
-        if (pos != null) _userPos = pos;
+        _sharingPosition = true;
+        _userPos = pos;
       });
 
-      if (pos != null) {
-        await _sendHeartbeat(pos);
-      }
+      await _sendHeartbeat(pos);
+      _syncPositionToWebMap(pos.latitude, pos.longitude, _insideCircle);
 
-      await _posSub?.cancel();
+      _posSub?.cancel();
       _posSub = Geolocator.getPositionStream(
         locationSettings: const LocationSettings(
-          accuracy: LocationAccuracy.high,
-          distanceFilter: 4,
+          accuracy: LocationAccuracy.bestForNavigation,
+          distanceFilter: 3,
         ),
-      ).listen(
-        (nextPos) {
-          if (!mounted || !_sharingPosition) return;
-          setState(() => _userPos = nextPos);
-          unawaited(_sendHeartbeat(nextPos));
-        },
-        onError: (_) {},
-      );
+      ).listen((p) {
+        if (!mounted) return;
+        setState(() => _userPos = p);
+        unawaited(_sendHeartbeat(p));
+        _syncPositionToWebMap(p.latitude, p.longitude, _insideCircle);
+      });
 
       _heartbeatTimer?.cancel();
-      _heartbeatTimer = Timer.periodic(const Duration(seconds: 6), (_) {
-        final current = _userPos;
-        if (_sharingPosition && current != null) {
-          unawaited(_sendHeartbeat(current));
+      _heartbeatTimer = Timer.periodic(const Duration(seconds: 4), (_) {
+        if (_userPos != null) {
+          unawaited(_sendHeartbeat(_userPos!));
         }
       });
-    } catch (_) {
+    } catch (e) {
       if (!mounted) return;
       setState(() {
         _startingGps = false;
-        _gpsError = 'Impossible de récupérer votre position GPS.';
+        _gpsError = 'Erreur position GPS: $e';
       });
     }
   }
 
   Future<void> _sendHeartbeat(Position pos) async {
-    final canteen = widget.canteenService.selectedCanteen;
-    final res = await widget.canteenService.sendQueueHeartbeat(
-      canteenId: canteen.id,
-      lat: pos.latitude,
-      lng: pos.longitude,
-      accuracy: pos.accuracy,
-      heading: pos.heading.isFinite ? pos.heading : null,
-    );
-    if (!mounted) return;
-    if (res['ok'] == true) {
-      setState(() {
-        _insideCircle = res['insideCircle'] == true;
-        _outsideReason = res['outsideReason']?.toString();
-        _myAnonId = res['anonId']?.toString();
-        _serverDistanceMeters = (res['distanceMeters'] as num?)?.toInt();
-        _gpsError = null;
-      });
-    }
+    final selected = widget.canteenService.selectedCanteen;
+    try {
+      final res = await widget.canteenService.sendQueueHeartbeat(
+        canteenId: selected.id,
+        lat: pos.latitude,
+        lng: pos.longitude,
+        accuracy: pos.accuracy,
+        heading: pos.heading,
+      );
+      if (mounted && res is Map) {
+        setState(() {
+          _insideCircle = res['insideCircle'] == true;
+          _outsideReason = res['reason']?.toString();
+          if (res['distanceMeters'] != null) {
+            _serverDistanceMeters = (res['distanceMeters'] as num).toInt();
+          }
+        });
+        _syncPositionToWebMap(pos.latitude, pos.longitude, _insideCircle);
+      }
+    } catch (_) {}
   }
 
-  void _stopSharing({bool leaveServer = true, bool updateState = true}) {
+  Future<void> _stopSharing({bool leaveServer = true, bool updateState = true}) async {
+    _posSub?.cancel();
+    _posSub = null;
     _heartbeatTimer?.cancel();
     _heartbeatTimer = null;
-    unawaited(_posSub?.cancel());
-    _posSub = null;
-    if (leaveServer && _sharingPosition) {
-      unawaited(
-        widget.canteenService.leaveQueueRadar(
-          widget.canteenService.selectedCanteen.id,
-        ),
-      );
+    if (leaveServer) {
+      final selected = widget.canteenService.selectedCanteen;
+      await widget.canteenService.leaveQueueRadar(selected.id);
     }
     if (updateState && mounted) {
       setState(() {
         _sharingPosition = false;
+        _userPos = null;
         _insideCircle = false;
-        _outsideReason = null;
-        _myAnonId = null;
         _serverDistanceMeters = null;
       });
-    } else {
-      _sharingPosition = false;
     }
   }
 
-  Future<void> _openGoogleMapsDirections(Canteen canteen) async {
-    final uri = Uri.parse(
-      'https://www.google.com/maps/dir/?api=1&destination=${canteen.lat},${canteen.lng}&travelmode=walking',
+  Future<void> _openGoogleMapsDirections(Canteen c) async {
+    final url = Uri.parse(
+      'https://www.google.com/maps/dir/?api=1&destination=${c.lat},${c.lng}',
     );
-    await launchUrl(uri, mode: LaunchMode.externalApplication);
+    try {
+      await launchUrl(url, mode: LaunchMode.externalApplication);
+    } catch (_) {}
   }
 
   @override
@@ -254,19 +394,19 @@ class _RadarTabViewState extends State<RadarTabView> {
     final selected = widget.canteenService.selectedCanteen;
     if (_lastCanteenId != selected.id) {
       _lastCanteenId = selected.id;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
-        unawaited(_focusCamera(LatLng(selected.lat, selected.lng), 17.5));
-        if (_sharingPosition && _userPos != null) {
-          unawaited(_sendHeartbeat(_userPos!));
-        }
-      });
+      _webController.loadHtmlString(_buildMapHtml(selected));
+      if (_sharingPosition && _userPos != null) {
+        unawaited(_sendHeartbeat(_userPos!));
+      }
     }
 
     final radar = widget.canteenService.radarSnapshot;
+    if (radar != null && radar.markers.isNotEmpty) {
+      _syncStudentsToWebMap(radar.markers);
+    }
+
     final canteens = widget.canteenService.canteens;
     final summaries = widget.canteenService.allSummaries;
-
     final level = radar?.crowdLevel ?? selected.crowdLevel;
     final (crowdColor, crowdLabel) = _crowdInfo(level);
     final activeCount = radar?.activeCount ?? 0;
@@ -292,64 +432,6 @@ class _RadarTabViewState extends State<RadarTabView> {
     final walkingMins = liveDistanceMeters != null ? math.max(1, (liveDistanceMeters / 78.0).round()) : 1;
     final bool inside65m = _insideCircle || (liveDistanceMeters != null && liveDistanceMeters <= 65.0);
 
-    // Marqueurs natifs Google Maps SDK pour Android (google_maps_flutter)
-    final Set<Marker> mapMarkers = {
-      Marker(
-        markerId: MarkerId('canteen_${selected.id}'),
-        position: LatLng(selected.lat, selected.lng),
-        infoWindow: InfoWindow(
-          title: selected.name,
-          snippet: '${activeCount} en file · ${waitLabel}',
-        ),
-        icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueOrange),
-      ),
-    };
-    if (radar != null) {
-      for (final m in radar.markers) {
-        if (_myAnonId != null && m.anonId == _myAnonId) continue;
-        mapMarkers.add(
-          Marker(
-            markerId: MarkerId('student_${m.anonId}'),
-            position: LatLng(m.lat, m.lng),
-            icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueRose),
-          ),
-        );
-      }
-    }
-    if (_sharingPosition && userPos != null) {
-      mapMarkers.add(
-        Marker(
-          markerId: const MarkerId('user_position'),
-          position: LatLng(userPos.latitude, userPos.longitude),
-          icon: BitmapDescriptor.defaultMarkerWithHue(
-            inside65m ? BitmapDescriptor.hueGreen : BitmapDescriptor.hueAzure,
-          ),
-          infoWindow: const InfoWindow(title: 'Votre position GPS'),
-        ),
-      );
-    }
-    final Set<Circle> mapCircles = {
-      Circle(
-        circleId: const CircleId('geofence_65m'),
-        center: LatLng(selected.lat, selected.lng),
-        radius: 65.0,
-        fillColor: crowdColor.withValues(alpha: 0.18),
-        strokeColor: crowdColor,
-        strokeWidth: 2,
-      ),
-    };
-    final Set<Polyline> mapPolylines = {
-      if (_subTab == 2 && _sharingPosition && userPos != null)
-        Polyline(
-          polylineId: const PolylineId('walking_route'),
-          points: [
-            LatLng(userPos.latitude, userPos.longitude),
-            LatLng(selected.lat, selected.lng),
-          ],
-          color: const Color(0xFFEA580C),
-          width: 5,
-        ),
-    };
     return RefreshIndicator(
       color: AppTheme.primary,
       onRefresh: () async {
@@ -359,7 +441,7 @@ class _RadarTabViewState extends State<RadarTabView> {
       child: ListView(
         padding: const EdgeInsets.fromLTRB(16, 14, 16, 110),
         children: [
-          // En-tête statut + sélecteur Resto U (identique PWA)
+          // En-tête statut + sélecteur Resto U
           Row(
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
@@ -449,51 +531,57 @@ class _RadarTabViewState extends State<RadarTabView> {
                   ],
                 ),
               ),
-              const SizedBox(width: 8),
-              Flexible(
-                child: Container(
-                  height: 40,
-                  padding: const EdgeInsets.symmetric(horizontal: 10),
-                  decoration: BoxDecoration(
-                    color: c.surface,
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: c.border),
-                  ),
-                  child: DropdownButtonHideUnderline(
-                    child: DropdownButton<String>(
-                      value: selected.id,
-                      isExpanded: true,
-                      dropdownColor: c.surface,
-                      style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: c.fg),
-                      items: canteens
-                          .map((item) => DropdownMenuItem(
-                                value: item.id,
-                                child: Text(item.name, overflow: TextOverflow.ellipsis),
-                              ))
-                          .toList(),
-                      onChanged: (id) {
-                        final found = canteens.where((e) => e.id == id).firstOrNull;
-                        if (found != null) widget.canteenService.selectCanteen(found);
-                      },
-                    ),
-                  ),
-                ),
-              ),
             ],
           ),
+
           const SizedBox(height: 14),
 
-          // 3 Cartes KPI : En file | Attente | Passage
+          // Sélecteur de Resto U (Dropdown)
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+            decoration: BoxDecoration(
+              color: c.surface,
+              borderRadius: BorderRadius.circular(20),
+              border: Border.all(color: c.border),
+            ),
+            child: DropdownButtonHideUnderline(
+              child: DropdownButton<Canteen>(
+                value: selected,
+                isExpanded: true,
+                dropdownColor: c.surface,
+                icon: const Icon(Icons.keyboard_arrow_down_rounded, color: AppTheme.primary),
+                items: canteens.map((ct) {
+                  return DropdownMenuItem<Canteen>(
+                    value: ct,
+                    child: Text(
+                      ct.name,
+                      style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: c.fg),
+                    ),
+                  );
+                }).toList(),
+                onChanged: (val) {
+                  if (val != null) {
+                    HapticFeedback.selectionClick();
+                    widget.canteenService.selectCanteen(val);
+                  }
+                },
+              ),
+            ),
+          ),
+
+          const SizedBox(height: 14),
+
+          // KPI Cards (3 colonnes)
           Row(
             children: [
               Expanded(
                 child: _KpiCard(
-                  icon: Icons.people_outline_rounded,
+                  icon: Icons.people_alt_rounded,
                   label: 'En file',
                   value: '$activeCount',
                 ),
               ),
-              const SizedBox(width: 10),
+              const SizedBox(width: 8),
               Expanded(
                 child: _KpiCard(
                   icon: Icons.timer_outlined,
@@ -501,112 +589,74 @@ class _RadarTabViewState extends State<RadarTabView> {
                   value: waitLabel,
                 ),
               ),
-              const SizedBox(width: 10),
+              const SizedBox(width: 8),
               Expanded(
                 child: _KpiCard(
-                  icon: Icons.sensors_rounded,
+                  icon: Icons.speed_rounded,
                   label: 'Passage',
                   value: paceLabel,
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 14),
 
-          // Carte Google Maps Satellite / Plan 65 m (identique PWA)
-          Container(
-            decoration: BoxDecoration(
-              color: c.surface,
-              borderRadius: BorderRadius.circular(22),
-              border: Border.all(color: c.border),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.05),
-                  blurRadius: 12,
-                  offset: const Offset(0, 4),
-                ),
-              ],
-            ),
-            clipBehavior: Clip.antiAlias,
+          const SizedBox(height: 16),
+
+          // Carte Radar Haute Définition (480px)
+          IosCard(
+            padding: EdgeInsets.zero,
             child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 SizedBox(
                   height: 480,
                   child: Stack(
                     children: [
-                      GoogleMap(
-                        initialCameraPosition: CameraPosition(
-                          target: LatLng(selected.lat, selected.lng),
-                          zoom: 17.5,
-                        ),
-                        mapType: _satelliteMode ? MapType.hybrid : MapType.normal,
-                        myLocationEnabled: true,
-                        myLocationButtonEnabled: false,
-                        zoomControlsEnabled: false,
-                        compassEnabled: true,
-                        mapToolbarEnabled: false,
-                        markers: mapMarkers,
-                        circles: mapCircles,
-                        polylines: mapPolylines,
-                        onMapCreated: (controller) {
-                          if (!_completer.isCompleted) {
-                            _completer.complete(controller);
-                          }
-                        },
-                      ),
-                      Positioned(
-                        right: 8,
-                        bottom: 6,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                          decoration: BoxDecoration(
-                            color: Colors.black.withValues(alpha: 0.45),
-                            borderRadius: BorderRadius.circular(6),
-                          ),
-                          child: Text(
-                            _satelliteMode ? '© Esri Satellite · Carto' : '© OpenStreetMap',
-                            style: const TextStyle(color: Colors.white, fontSize: 9.5, fontWeight: FontWeight.w600),
-                          ),
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(26),
+                        child: WebViewWidget(
+                          controller: _webController,
+                          gestureRecognizers: {
+                            Factory<OneSequenceGestureRecognizer>(() => EagerGestureRecognizer()),
+                          },
                         ),
                       ),
-                      // Boutons flottants haut-gauche : Zone 65 m, Moi, Plan/Satellite
                       Positioned(
                         top: 12,
                         left: 12,
                         right: 12,
-                        child: Wrap(
-                          spacing: 8,
-                          runSpacing: 6,
+                        child: Row(
                           children: [
                             _MapPillBtn(
-                              icon: Icons.my_location_rounded,
+                              icon: Icons.radar_rounded,
                               label: 'Zone 65 m',
                               onTap: () {
                                 HapticFeedback.lightImpact();
-                                unawaited(_focusCamera(LatLng(selected.lat, selected.lng), 17.5));
+                                _flyTo(selected.lat, selected.lng, 18);
                               },
                             ),
-                            if (_sharingPosition && userPos != null)
+                            const SizedBox(width: 8),
+                            if (_sharingPosition && userPos != null) ...[
                               _MapPillBtn(
-                                icon: Icons.gps_fixed_rounded,
+                                icon: Icons.my_location_rounded,
                                 iconColor: const Color(0xFF0EA5E9),
                                 label: 'Moi',
                                 onTap: () {
                                   HapticFeedback.lightImpact();
-                                  unawaited(
-                                    _focusCamera(
-                                      LatLng(userPos.latitude, userPos.longitude),
-                                      16.5,
-                                    ),
-                                  );
+                                  _flyTo(userPos.latitude, userPos.longitude, 18);
                                 },
                               ),
+                              const SizedBox(width: 8),
+                            ],
                             _MapPillBtn(
-                              icon: Icons.layers_outlined,
+                              icon: Icons.layers_rounded,
                               label: _satelliteMode ? 'Plan' : 'Satellite',
                               onTap: () {
                                 HapticFeedback.lightImpact();
-                                setState(() => _satelliteMode = !_satelliteMode);
+                                setState(() {
+                                  _satelliteMode = !_satelliteMode;
+                                  _webController.loadHtmlString(_buildMapHtml(selected));
+                                });
                               },
                             ),
                           ],
@@ -615,75 +665,28 @@ class _RadarTabViewState extends State<RadarTabView> {
                     ],
                   ),
                 ),
-                if (activeCount == 0)
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                    decoration: const BoxDecoration(
-                      color: Color(0x1A10B981),
-                      border: Border(top: BorderSide(color: Color(0x3310B981))),
-                    ),
-                    child: Row(
-                      children: [
-                        Container(
-                          width: 8,
-                          height: 8,
-                          decoration: const BoxDecoration(
-                            color: Color(0xFF10B981),
-                            shape: BoxShape.circle,
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            'Personne dans le cercle de 65 m pour l’instant.',
-                            style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: c.fg),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
-                  decoration: BoxDecoration(
-                    border: Border(top: BorderSide(color: c.border)),
-                  ),
+                Padding(
+                  padding: const EdgeInsets.all(14),
                   child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Row(
-                        children: [
-                          Container(
-                            width: 10,
-                            height: 10,
-                            decoration: const BoxDecoration(
-                              color: AppTheme.primary,
-                              shape: BoxShape.circle,
-                            ),
-                          ),
-                          const SizedBox(width: 6),
-                          Text(
-                            'En file (65 m)',
-                            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: c.fgSecondary),
-                          ),
-                          const SizedBox(width: 14),
-                          Container(
-                            width: 10,
-                            height: 10,
-                            decoration: const BoxDecoration(
-                              color: Color(0xFF0EA5E9),
-                              shape: BoxShape.circle,
-                            ),
-                          ),
-                          const SizedBox(width: 6),
-                          Text(
-                            'Vous',
-                            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: c.fgSecondary),
-                          ),
-                        ],
+                      Container(
+                        width: 8,
+                        height: 8,
+                        decoration: BoxDecoration(
+                          color: inside65m ? AppTheme.success : AppTheme.primary,
+                          shape: BoxShape.circle,
+                        ),
                       ),
-                      Text(
-                        'Rayon : 65 m',
-                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: c.fgSecondary),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          _sharingPosition
+                              ? (inside65m
+                                  ? 'Vous êtes dans le cercle de 65 m (${liveDistanceMeters?.round() ?? 0} m).'
+                                  : 'Hors du cercle (${liveDistanceMeters?.round() ?? 0} m). ${_outsideReason ?? ""}')
+                              : 'Appuyez sur "Activer ma position GPS" pour participer au radar.',
+                          style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: c.fg),
+                        ),
                       ),
                     ],
                   ),
@@ -691,11 +694,12 @@ class _RadarTabViewState extends State<RadarTabView> {
               ],
             ),
           ),
-          const SizedBox(height: 14),
 
-          // 3 Sous-onglets : Ma position | Restos U | Trajet
+          const SizedBox(height: 16),
+
+          // Sous-onglets de navigation bas de carte
           Container(
-            padding: const EdgeInsets.all(5),
+            padding: const EdgeInsets.all(4),
             decoration: BoxDecoration(
               color: c.surface,
               borderRadius: BorderRadius.circular(18),
@@ -704,19 +708,16 @@ class _RadarTabViewState extends State<RadarTabView> {
             child: Row(
               children: [
                 _SubTabBtn(
-                  icon: Icons.sensors_rounded,
+                  icon: Icons.my_location_rounded,
                   label: 'Ma position',
                   active: _subTab == 0,
                   onTap: () => setState(() => _subTab = 0),
                 ),
                 _SubTabBtn(
-                  icon: Icons.people_outline_rounded,
+                  icon: Icons.restaurant_rounded,
                   label: 'Restos U',
                   active: _subTab == 1,
-                  onTap: () {
-                    setState(() => _subTab = 1);
-                    unawaited(widget.canteenService.fetchAllCanteensRadarSummary());
-                  },
+                  onTap: () => setState(() => _subTab = 1),
                 ),
                 _SubTabBtn(
                   icon: Icons.directions_walk_rounded,
@@ -727,298 +728,62 @@ class _RadarTabViewState extends State<RadarTabView> {
               ],
             ),
           ),
-          const SizedBox(height: 14),
 
-          if (_subTab == 0)
-            Container(
-              padding: const EdgeInsets.all(18),
-              decoration: BoxDecoration(
-                color: c.surface,
-                borderRadius: BorderRadius.circular(20),
-                border: Border.all(color: c.border),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          const SizedBox(height: 16),
+
+          // Contenu du sous-onglet sélectionné
+          if (_subTab == 1)
+            ...canteens.map((ct) {
+              final sm = summaries.where((s) => s.canteenId == ct.id).firstOrNull;
+              final ac = sm?.activeCount ?? (ct.id == selected.id ? activeCount : 0);
+              final wt = sm?.estimatedWaitMinutes ?? ct.waitingTimeMinutes;
+              return Container(
+                margin: const EdgeInsets.only(bottom: 10),
+                child: IosCard(
+                  padding: const EdgeInsets.all(14),
+                  child: Row(
                     children: [
-                      Row(
-                        children: [
-                          const Icon(Icons.location_on_outlined, color: AppTheme.primary, size: 20),
-                          const SizedBox(width: 8),
-                          Text(
-                            'Ma position',
-                            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: c.fg),
-                          ),
-                        ],
-                      ),
-                      if (_sharingPosition)
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                          decoration: BoxDecoration(
-                            color: const Color(0x1E10B981),
-                            borderRadius: BorderRadius.circular(20),
-                          ),
-                          child: const Text(
-                            'Activée',
-                            style: TextStyle(
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w800,
-                              color: Color(0xFF10B981),
-                            ),
-                          ),
+                      Container(
+                        width: 44,
+                        height: 44,
+                        decoration: BoxDecoration(
+                          color: AppTheme.primary.withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(14),
                         ),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-                  if (_gpsError != null) ...[
-                    Container(
-                      padding: const EdgeInsets.all(12),
-                      margin: const EdgeInsets.only(bottom: 12),
-                      decoration: BoxDecoration(
-                        color: AppTheme.danger.withValues(alpha: 0.1),
-                        borderRadius: BorderRadius.circular(14),
-                        border: Border.all(color: AppTheme.danger.withValues(alpha: 0.3)),
+                        child: const Icon(Icons.restaurant_rounded, color: AppTheme.primary, size: 22),
                       ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            _gpsError!,
-                            style: const TextStyle(
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w700,
-                              color: AppTheme.danger,
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              ct.name,
+                              style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800, color: c.fg),
                             ),
-                          ),
-                          if (_permissionDeniedForever) ...[
-                            const SizedBox(height: 8),
-                            TextButton(
-                              onPressed: Geolocator.openAppSettings,
-                              child: const Text('Ouvrir les paramètres Android'),
+                            const SizedBox(height: 2),
+                            Text(
+                              '$ac en file · ~$wt min d’attente',
+                              style: TextStyle(fontSize: 12, color: c.fgSecondary),
                             ),
                           ],
-                        ],
-                      ),
-                    ),
-                  ],
-                  if (_sharingPosition && userPos != null) ...[
-                    Container(
-                      padding: const EdgeInsets.all(14),
-                      margin: const EdgeInsets.only(bottom: 14),
-                      decoration: BoxDecoration(
-                        color: inside65m ? const Color(0x1810B981) : const Color(0x180EA5E9),
-                        borderRadius: BorderRadius.circular(16),
-                        border: Border.all(
-                          color: inside65m ? const Color(0x4010B981) : const Color(0x400EA5E9),
                         ),
                       ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              Icon(
-                                inside65m ? Icons.check_circle_rounded : Icons.explore_outlined,
-                                size: 18,
-                                color: inside65m ? const Color(0xFF10B981) : const Color(0xFF0EA5E9),
-                              ),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: Text(
-                                  inside65m
-                                      ? 'Vous êtes dans le cercle de 65 m'
-                                      : liveDistanceMeters != null
-                                          ? 'À ${formatDistance(liveDistanceMeters)} du Resto U'
-                                          : 'Calcul de la distance...',
-                                  style: TextStyle(
-                                    fontSize: 14,
-                                    fontWeight: FontWeight.w800,
-                                    color: inside65m ? const Color(0xFF10B981) : const Color(0xFF0EA5E9),
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 6),
-                          Text(
-                            inside65m
-                                ? 'Votre présence anonyme est visible sur le radar.'
-                                : _outsideReason == 'low_accuracy'
-                                    ? 'Signal GPS approximatif (±${userPos.accuracy.round()} m) : placez-vous dans un endroit dégagé.'
-                                    : 'Hors du périmètre de 65 m : votre position reste privée.',
-                            style: TextStyle(fontSize: 12.5, color: c.fgSecondary, height: 1.35),
-                          ),
-                        ],
-                      ),
-                    ),
-                    SizedBox(
-                      height: 48,
-                      child: ElevatedButton.icon(
+                      TextButton(
                         onPressed: () {
-                          HapticFeedback.mediumImpact();
-                          _stopSharing(leaveServer: true, updateState: true);
+                          HapticFeedback.selectionClick();
+                          widget.canteenService.selectCanteen(ct);
                         },
-                        icon: const Icon(Icons.stop_circle_outlined, size: 18),
-                        label: const Text('Arrêter le partage'),
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: const Color(0xFFEF4444),
-                          foregroundColor: Colors.white,
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                        ),
+                        child: const Text('Voir'),
                       ),
-                    ),
-                  ] else ...[
-                    Text(
-                      'Activez le partage anonyme pour apparaître dans le rayon de 65 m lorsque vous attendez au Resto U.',
-                      style: TextStyle(fontSize: 13, color: c.fgSecondary, height: 1.4),
-                    ),
-                    const SizedBox(height: 14),
-                    SizedBox(
-                      height: 48,
-                      child: ElevatedButton.icon(
-                        onPressed: _startingGps
-                            ? null
-                            : () {
-                                HapticFeedback.mediumImpact();
-                                unawaited(_startSharing());
-                              },
-                        icon: _startingGps
-                            ? const SizedBox(
-                                width: 18,
-                                height: 18,
-                                child: CircularProgressIndicator(strokeWidth: 2.2, color: Colors.white),
-                              )
-                            : const Icon(Icons.sensors_rounded, size: 18),
-                        label: Text(_startingGps ? 'Localisation GPS...' : 'Partager ma position'),
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: AppTheme.primary,
-                          foregroundColor: Colors.white,
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                        ),
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            )
-          else if (_subTab == 1)
-            Container(
-              padding: const EdgeInsets.all(18),
-              decoration: BoxDecoration(
-                color: c.surface,
-                borderRadius: BorderRadius.circular(20),
-                border: Border.all(color: c.border),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Text(
-                    'Restaurants UPGC',
-                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: c.fg),
+                    ],
                   ),
-                  const SizedBox(height: 2),
-                  Text(
-                    'Choisissez le restaurant le plus fluide.',
-                    style: TextStyle(fontSize: 12.5, color: c.fgSecondary),
-                  ),
-                  const SizedBox(height: 12),
-                  for (final canteen in canteens) ...[
-                    Builder(
-                      builder: (_) {
-                        final s = summaries.where((e) => e.canteenId == canteen.id).firstOrNull;
-                        final count = s?.activeCount ?? (canteen.id == selected.id ? activeCount : 0);
-                        final wait = s?.estimatedWaitMinutes ?? 0;
-                        final (cColor, _) = _crowdInfo(s?.crowdLevel ?? 'faible');
-                        final isSel = canteen.id == selected.id;
-                        return Container(
-                          margin: const EdgeInsets.only(bottom: 8),
-                          child: InkWell(
-                            borderRadius: BorderRadius.circular(16),
-                            onTap: () {
-                              HapticFeedback.selectionClick();
-                              widget.canteenService.selectCanteen(canteen);
-                            },
-                            child: Container(
-                              padding: const EdgeInsets.all(14),
-                              decoration: BoxDecoration(
-                                color: isSel ? AppTheme.primary.withValues(alpha: 0.08) : c.bg,
-                                borderRadius: BorderRadius.circular(16),
-                                border: Border.all(
-                                  color: isSel ? AppTheme.primary.withValues(alpha: 0.45) : c.border,
-                                ),
-                              ),
-                              child: Row(
-                                children: [
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment: CrossAxisAlignment.start,
-                                      children: [
-                                        Text(
-                                          canteen.name,
-                                          style: TextStyle(
-                                            fontSize: 13.5,
-                                            fontWeight: FontWeight.w800,
-                                            color: c.fg,
-                                          ),
-                                        ),
-                                        const SizedBox(height: 2),
-                                        Text(
-                                          canteen.campus,
-                                          style: TextStyle(fontSize: 12, color: c.fgSecondary),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                  Column(
-                                    crossAxisAlignment: CrossAxisAlignment.end,
-                                    children: [
-                                      Text(
-                                        '$count pers.',
-                                        style: TextStyle(
-                                          fontSize: 14,
-                                          fontWeight: FontWeight.w900,
-                                          color: c.fg,
-                                        ),
-                                      ),
-                                      const SizedBox(height: 3),
-                                      Container(
-                                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                                        decoration: BoxDecoration(
-                                          color: cColor.withValues(alpha: 0.14),
-                                          borderRadius: BorderRadius.circular(12),
-                                        ),
-                                        child: Text(
-                                          wait > 0 ? '~$wait min' : 'Fluide',
-                                          style: TextStyle(
-                                            fontSize: 11,
-                                            fontWeight: FontWeight.w700,
-                                            color: cColor,
-                                          ),
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        );
-                      },
-                    ),
-                  ],
-                ],
-              ),
-            )
-          else
-            Container(
-              padding: const EdgeInsets.all(18),
-              decoration: BoxDecoration(
-                color: c.surface,
-                borderRadius: BorderRadius.circular(20),
-                border: Border.all(color: c.border),
-              ),
+                ),
+              );
+            })
+          else if (_subTab == 2)
+            IosCard(
+              padding: const EdgeInsets.all(16),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
@@ -1113,6 +878,71 @@ class _RadarTabViewState extends State<RadarTabView> {
                   ),
                 ],
               ),
+            )
+          else
+            IosCard(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(Icons.my_location_rounded, color: AppTheme.primary, size: 19),
+                      const SizedBox(width: 8),
+                      Text(
+                        'Ma position & GPS 65 m',
+                        style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: c.fg),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    'Partagez votre position GPS pour apparaître sur le radar d’affluence en temps réel et valider votre présence dans le cercle.',
+                    style: TextStyle(fontSize: 13, height: 1.4, color: c.fgSecondary),
+                  ),
+                  const SizedBox(height: 14),
+                  if (_gpsError != null)
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      margin: const EdgeInsets.only(bottom: 12),
+                      decoration: BoxDecoration(
+                        color: AppTheme.danger.withValues(alpha: 0.1),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: AppTheme.danger.withValues(alpha: 0.3)),
+                      ),
+                      child: Text(
+                        _gpsError!,
+                        style: const TextStyle(fontSize: 12.5, color: AppTheme.danger, fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                  SizedBox(
+                    height: 50,
+                    child: ElevatedButton.icon(
+                      onPressed: _startingGps
+                          ? null
+                          : _sharingPosition
+                              ? () => unawaited(_stopSharing())
+                              : () => unawaited(_startSharing()),
+                      icon: Icon(
+                        _sharingPosition ? Icons.gps_off_rounded : Icons.gps_fixed_rounded,
+                        size: 18,
+                      ),
+                      label: Text(
+                        _startingGps
+                            ? 'Recherche GPS...'
+                            : _sharingPosition
+                                ? 'Arrêter le partage GPS'
+                                : 'Activer ma position GPS',
+                      ),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: _sharingPosition ? AppTheme.danger : AppTheme.primary,
+                        foregroundColor: Colors.white,
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
         ],
       ),
@@ -1124,7 +954,6 @@ class _KpiCard extends StatelessWidget {
   final IconData icon;
   final String label;
   final String value;
-
   const _KpiCard({
     required this.icon,
     required this.label,
@@ -1182,7 +1011,6 @@ class _MapPillBtn extends StatelessWidget {
   final Color? iconColor;
   final String label;
   final VoidCallback onTap;
-
   const _MapPillBtn({
     required this.icon,
     this.iconColor,
@@ -1232,7 +1060,6 @@ class _SubTabBtn extends StatelessWidget {
   final String label;
   final bool active;
   final VoidCallback onTap;
-
   const _SubTabBtn({
     required this.icon,
     required this.label,
