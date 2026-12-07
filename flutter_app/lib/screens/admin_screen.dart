@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:nfc_manager/nfc_manager.dart';
 import '../models/models.dart';
+import '../services/admin_live_sync.dart';
 import '../services/auth_service.dart';
 import '../services/canteen_service.dart';
 import '../services/ticket_service.dart';
@@ -25,7 +26,7 @@ class AdminScreen extends StatefulWidget {
   State<AdminScreen> createState() => _AdminScreenState();
 }
 
-class _AdminScreenState extends State<AdminScreen> {
+class _AdminScreenState extends State<AdminScreen> with WidgetsBindingObserver {
   int _tabIndex = 0; // 0: Tourniquet, 1: Bilan & Plats, 2: Étudiants, 3: Fraude
 
   // Tourniquet (QR + NFC)
@@ -55,16 +56,56 @@ class _AdminScreenState extends State<AdminScreen> {
   List<FraudLog> _fraudLogs = [];
   bool _loadingFrauds = false;
 
+  // Synchronisation temps réel (WebSocket + rattrapage versions)
+  AdminLiveSync? _liveSync;
+  Timer? _liveLedgerDebounce;
+  Timer? _liveStudentsDebounce;
+
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _loadLedger();
     _loadStudents();
     _loadFrauds();
+    _liveSync = AdminLiveSync(
+      api: widget.ticketService.api,
+      getAdminToken: () => widget.authService.adminToken,
+      onLedgerChanged: _scheduleLiveLedgerRefresh,
+      onFraudChanged: () => _loadFrauds(silent: true),
+      onStudentsChanged: _scheduleLiveStudentsRefresh,
+      onDishesChanged: () => unawaited(widget.canteenService.fetchDishes()),
+    )..start();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _liveSync?.reconnectIfNeeded();
+      unawaited(_loadLedger(silent: true));
+    }
+  }
+
+  void _scheduleLiveLedgerRefresh() {
+    _liveLedgerDebounce?.cancel();
+    _liveLedgerDebounce = Timer(const Duration(milliseconds: 220), () {
+      if (mounted) unawaited(_loadLedger(silent: true));
+    });
+  }
+
+  void _scheduleLiveStudentsRefresh() {
+    _liveStudentsDebounce?.cancel();
+    _liveStudentsDebounce = Timer(const Duration(milliseconds: 450), () {
+      if (mounted) unawaited(_loadStudents(null, silent: true));
+    });
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _liveSync?.dispose();
+    _liveLedgerDebounce?.cancel();
+    _liveStudentsDebounce?.cancel();
     _searchDebounce?.cancel();
     _manualSerialCtrl.dispose();
     _studentSearchCtrl.dispose();
@@ -75,19 +116,25 @@ class _AdminScreenState extends State<AdminScreen> {
     super.dispose();
   }
 
-  Future<void> _loadLedger() async {
-    setState(() => _loadingLedger = true);
+  Future<void> _loadLedger({bool silent = false}) async {
+    if (!silent) {
+      setState(() => _loadingLedger = true);
+    }
     final ledger = await widget.ticketService.fetchAdminLedger();
     if (mounted) {
       setState(() {
-        _ledger = ledger;
+        if (ledger != null) {
+          _ledger = ledger;
+        }
         _loadingLedger = false;
       });
     }
   }
 
-  Future<void> _loadStudents([String? query]) async {
-    setState(() => _loadingStudents = true);
+  Future<void> _loadStudents([String? query, bool silent = false]) async {
+    if (!silent) {
+      setState(() => _loadingStudents = true);
+    }
     final list = await widget.ticketService.fetchAdminStudents(
       query: query ?? _studentSearchCtrl.text,
     );
@@ -99,8 +146,10 @@ class _AdminScreenState extends State<AdminScreen> {
     }
   }
 
-  Future<void> _loadFrauds() async {
-    setState(() => _loadingFrauds = true);
+  Future<void> _loadFrauds({bool silent = false}) async {
+    if (!silent) {
+      setState(() => _loadingFrauds = true);
+    }
     final logs = await widget.ticketService.fetchAdminFraudLogs();
     if (mounted) {
       setState(() {
@@ -659,7 +708,14 @@ class _AdminScreenState extends State<AdminScreen> {
       ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _tabIndex,
-        onDestinationSelected: (idx) => setState(() => _tabIndex = idx),
+        onDestinationSelected: (idx) {
+          setState(() => _tabIndex = idx);
+          if (idx == 1) {
+            unawaited(_loadLedger(silent: true));
+          } else if (idx == 3) {
+            unawaited(_loadFrauds(silent: true));
+          }
+        },
         indicatorColor: AppTheme.primary.withValues(alpha: 0.14),
         destinations: [
           const NavigationDestination(
