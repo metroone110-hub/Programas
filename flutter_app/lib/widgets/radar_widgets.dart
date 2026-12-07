@@ -142,15 +142,15 @@ class _RadarTabViewState extends State<RadarTabView> {
       zoomControl: false,
       attributionControl: false,
       maxZoom: 19
-    }).setView([''' + str(lat) + ''', ''' + str(lng) + '''], 18);
+    }).setView([$lat, $lng], 18);
 
-    var mainLayer = L.tileLayer('''' + googleTileUrl + '''', {
+    var mainLayer = L.tileLayer('$googleTileUrl', {
       maxZoom: 19,
       subdomains: ['mt0', 'mt1', 'mt2', 'mt3']
     }).addTo(map);
 
     mainLayer.on('tileerror', function() {
-      L.tileLayer('''' + fallbackTileUrl + '''', { maxZoom: 19 }).addTo(map);
+      L.tileLayer('$fallbackTileUrl', { maxZoom: 19 }).addTo(map);
     });
 
     var canteenIcon = L.divIcon({
@@ -160,10 +160,10 @@ class _RadarTabViewState extends State<RadarTabView> {
       iconAnchor: [12, 12]
     });
 
-    var canteenMarker = L.marker([''' + str(lat) + ''', ''' + str(lng) + '''], { icon: canteenIcon }).addTo(map);
-    canteenMarker.bindPopup("<b>''' + selected.name + '''</b><br/>Resto U 1 - CROU-K").openPopup();
+    var canteenMarker = L.marker([$lat, $lng], { icon: canteenIcon }).addTo(map);
+    canteenMarker.bindPopup("<b>${selected.name}</b><br/>Resto U 1 - CROU-K").openPopup();
 
-    var circle65m = L.circle([''' + str(lat) + ''', ''' + str(lng) + '''], {
+    var circle65m = L.circle([$lat, $lng], {
       color: '#10b981',
       fillColor: '#10b981',
       fillOpacity: 0.18,
