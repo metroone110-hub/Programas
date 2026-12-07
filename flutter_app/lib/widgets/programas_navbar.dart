@@ -253,7 +253,7 @@ class ProgramasNavbar extends StatelessWidget {
                             top: -3,
                             right: -3,
                             child: Container(
-                              constraints: const BoxConstraints(minWidth: 17, height: 17),
+                              constraints: const BoxConstraints(minWidth: 17, minHeight: 17),
                               padding: const EdgeInsets.symmetric(horizontal: 4),
                               decoration: BoxDecoration(
                                 color: AppTheme.danger,

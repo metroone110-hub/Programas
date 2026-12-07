@@ -113,7 +113,7 @@ class _AdminScreenState extends State<AdminScreen> with WidgetsBindingObserver {
   void _scheduleLiveStudentsRefresh() {
     _liveStudentsDebounce?.cancel();
     _liveStudentsDebounce = Timer(const Duration(milliseconds: 450), () {
-      if (mounted) unawaited(_loadStudents(null, silent: true));
+      if (mounted) unawaited(_loadStudents(null, true));
     });
   }
 
