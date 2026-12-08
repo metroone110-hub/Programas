@@ -13,6 +13,8 @@
     <!-- Puce NFC (encodage sticker étudiant & lecture badge tourniquet) -->
     <uses-permission android:name="android.permission.NFC" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- Notifications Push FCM v1 (Android 13+) -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <!-- Matériel optionnel afin d'autoriser les appareils sans NFC sur Play Store -->
     <uses-feature android:name="android.hardware.camera" android:required="false" />
@@ -77,6 +79,12 @@
             android:name="com.google.android.geo.API_KEY"
             android:value="AIzaSyBv-BcsWC3_aWfLKMh7sz6CF0bqFV4F7bs" />
 
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_channel_id"
+            android:value="programas_crou_alerts" />
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_icon"
+            android:resource="@mipmap/ic_launcher" />
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />

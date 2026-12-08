@@ -33,6 +33,7 @@ interface CachedToken {
 }
 
 let cachedTransferOAuthToken: CachedToken | null = null;
+let cachedFcmOAuthToken: { accessToken: string; projectId: string; expiresAtMs: number } | null = null;
 let cachedHmacSecret: string | null = null;
 
 export function jsonResponse(body: unknown, status = 200): Response {
@@ -299,6 +300,70 @@ export async function getServiceAccountTokenOptional(env: any): Promise<string> 
     return await getServiceAccountToken(env);
   } catch {
     return '';
+  }
+}
+
+
+export async function getFcmOAuthToken(
+  env: any
+): Promise<{ accessToken: string; projectId: string } | null> {
+  try {
+    const now = Date.now();
+    if (cachedFcmOAuthToken && cachedFcmOAuthToken.expiresAtMs - 60_000 > now) {
+      return {
+        accessToken: cachedFcmOAuthToken.accessToken,
+        projectId: cachedFcmOAuthToken.projectId,
+      };
+    }
+    const sa = parseServiceAccount(env);
+    const projectId = sa.project_id || FIREBASE_PROJECT_ID;
+    const iat = Math.floor(now / 1000);
+    const exp = iat + 3500;
+    const header = base64UrlEncode(JSON.stringify({ alg: 'RS256', typ: 'JWT' }));
+    const claim = base64UrlEncode(
+      JSON.stringify({
+        iss: sa.client_email,
+        sub: sa.client_email,
+        aud: 'https://oauth2.googleapis.com/token',
+        iat,
+        exp,
+        scope: 'https://www.googleapis.com/auth/firebase.messaging',
+      })
+    );
+    const signingInput = `${header}.${claim}`;
+    const key = await crypto.subtle.importKey(
+      'pkcs8',
+      pemToArrayBuffer(sa.private_key),
+      { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
+      false,
+      ['sign']
+    );
+    const signature = await crypto.subtle.sign(
+      'RSASSA-PKCS1-v1_5',
+      key,
+      new TextEncoder().encode(signingInput)
+    );
+    const jwt = `${signingInput}.${base64UrlEncode(new Uint8Array(signature))}`;
+    const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+        assertion: jwt,
+      }).toString(),
+    });
+    const tokenData: any = await tokenRes.json().catch(() => ({}));
+    if (!tokenRes.ok || !tokenData.access_token) {
+      return null;
+    }
+    cachedFcmOAuthToken = {
+      accessToken: tokenData.access_token,
+      projectId,
+      expiresAtMs: now + Number(tokenData.expires_in || 3500) * 1000,
+    };
+    return { accessToken: tokenData.access_token, projectId };
+  } catch {
+    return null;
   }
 }
 

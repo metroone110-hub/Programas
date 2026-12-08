@@ -1,5 +1,6 @@
 import { rateLimit } from './rateLimit.ts';
-import { verifyAdminAuth } from './ticketTransfer.ts';
+import { verifyAdminAuth, getFcmOAuthToken } from './ticketTransfer.ts';
+import { emitLiveEvents } from './liveHub.ts';
 import {
   vaultGetDoc,
   vaultListCollection,
@@ -41,13 +42,13 @@ export const BADING_TEMPLATES: BadingTemplate[] = [
     id: 'bading-zero-monnaie',
     label: 'Zéro galère monnaie',
     title: 'Laisse la monnaie derrière nous ! 💳',
-    body: '200 F + 10 F, zéro souci de jeton ! Wave ou Mobile Money sur Programas et tu manges calé au Resto U 🍽️✨',
+    body: '200 F net, zéro souci de jeton ! Wave ou Mobile Money sur Programas et tu manges calé au Resto U 🍽️✨',
     url: '/',
   },
   {
     id: 'bading-radar-calme',
     label: 'Radar + Ticket',
-    title: "Check le Radar et gère ton ticket ! 📍",
+    title: 'Check le Radar et gère ton ticket ! 📍',
     body: "Regarde la queue en direct au Resto U sur Programas, commande ton ticket depuis la classe et fonce manger sans stress 🏃‍♂️💨",
     url: '/#radar',
   },
@@ -60,18 +61,18 @@ function jsonResponse(body: unknown, status = 200) {
       'Content-Type': 'application/json',
       'Access-Control-Allow-Origin': 'https://programas-upgc.metroone110.workers.dev',
       'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Admin-Token',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Admin-Token, X-Sync-Token',
       'Cache-Control': 'no-cache, no-store',
     },
   });
 }
 
-function getVapidConfig(env: any): VapidConfig {
+function getVapidConfig(env: any): VapidConfig | null {
   const publicKey = String(env?.VAPID_PUBLIC_KEY || '').trim();
   const privateKeyJwk = String(env?.VAPID_PRIVATE_KEY_JWK || '').trim();
   const subject = String(env?.VAPID_SUBJECT || 'mailto:crouk_admin@upgc.ci').trim();
   if (!publicKey || !privateKeyJwk) {
-    throw new Error('Clés VAPID non configurées sur Cloudflare Workers (VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY_JWK).');
+    return null;
   }
   return { publicKey, privateKeyJwk, subject };
 }
@@ -95,19 +96,28 @@ function parseSubscription(raw: any): WebPushSubscription | null {
   return { endpoint, keys: { p256dh, auth } };
 }
 
-async function sha256DocId(key: string): Promise<string> {
+function parseFcmToken(raw: any): string | null {
+  if (typeof raw !== 'string') return null;
+  const clean = raw.trim();
+  if (clean.length < 24 || clean.length > 512) return null;
+  return clean;
+}
+
+async function sha256DocId(prefix: string, key: string): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(key));
   const bytes = new Uint8Array(digest);
   let hex = '';
   for (let i = 0; i < 20; i++) {
     hex += bytes[i].toString(16).padStart(2, '0');
   }
-  return `wp_${hex}`;
+  return `${prefix}${hex}`;
 }
 
 interface StoredPushDevice {
   docId: string;
-  subscription: WebPushSubscription;
+  provider: 'cloudflare_webpush' | 'fcm_v1';
+  subscription?: WebPushSubscription;
+  fcmToken?: string;
   platform: string;
   standalone: boolean;
   uid?: string;
@@ -121,10 +131,25 @@ async function listActivePushDevices(env: any): Promise<StoredPushDevice[]> {
   for (const row of rows) {
     const d = row.data || {};
     if (d.enabled === false) continue;
+    const fcmToken = parseFcmToken(d.fcmToken);
+    if (fcmToken) {
+      devices.push({
+        docId: row.docId,
+        provider: 'fcm_v1',
+        fcmToken,
+        platform: String(d.platform || 'android'),
+        standalone: true,
+        uid: d.uid ? String(d.uid) : undefined,
+        matricule: d.matricule ? String(d.matricule) : undefined,
+        updatedAt: d.updatedAt ? String(d.updatedAt) : undefined,
+      });
+      continue;
+    }
     const sub = parseSubscription(d.subscription);
     if (sub) {
       devices.push({
         docId: row.docId,
+        provider: 'cloudflare_webpush',
         subscription: sub,
         platform: String(d.platform || 'desktop'),
         standalone: Boolean(d.standalone),
@@ -140,6 +165,71 @@ async function listActivePushDevices(env: any): Promise<StoredPushDevice[]> {
 async function deleteDeviceDoc(env: any, docId: string): Promise<void> {
   if (!docId) return;
   await vaultDeleteDoc(env, 'fcm_tokens', docId).catch(() => {});
+}
+
+async function sendFcmV1Notification(
+  fcmToken: string,
+  msg: {
+    notifId: string;
+    timestamp: number;
+    title: string;
+    body: string;
+    url: string;
+    tag: string;
+  },
+  fcmAuth: { accessToken: string; projectId: string }
+): Promise<{ ok: boolean; stale?: boolean; error?: string }> {
+  try {
+    const endpoint = `https://fcm.googleapis.com/v1/projects/${fcmAuth.projectId}/messages:send`;
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${fcmAuth.accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        message: {
+          token: fcmToken,
+          notification: {
+            title: msg.title,
+            body: msg.body,
+          },
+          data: {
+            notifId: msg.notifId,
+            title: msg.title,
+            body: msg.body,
+            url: msg.url || '/',
+            tag: msg.tag || 'programas-campaign',
+            timestamp: String(msg.timestamp),
+          },
+          android: {
+            priority: 'HIGH',
+            notification: {
+              channel_id: 'programas_crou_alerts',
+              sound: 'default',
+              color: '#EA580C',
+              tag: msg.tag || 'programas-campaign',
+            },
+          },
+        },
+      }),
+    });
+    if (res.ok) {
+      return { ok: true };
+    }
+    const errText = await res.text().catch(() => '');
+    const stale =
+      res.status === 404 ||
+      errText.includes('UNREGISTERED') ||
+      errText.includes('INVALID_ARGUMENT');
+    return {
+      ok: false,
+      stale,
+      error: `FCM HTTP ${res.status}`,
+    };
+  } catch (err: any) {
+    return { ok: false, error: err?.message || 'Erreur FCM v1' };
+  }
 }
 
 async function getPushConfig(env: any): Promise<Record<string, any>> {
@@ -191,10 +281,13 @@ async function broadcastToAllDevices(
   sentCount: number;
   failedCount: number;
   cleanedCount: number;
+  fcmSentCount: number;
 }> {
   const vapid = getVapidConfig(env);
+  const fcmAuth = await getFcmOAuthToken(env);
   const devices = await listActivePushDevices(env);
   let sentCount = 0;
+  let fcmSentCount = 0;
   let failedCount = 0;
   let cleanedCount = 0;
 
@@ -217,20 +310,41 @@ async function broadcastToAllDevices(
     },
   };
 
-  // Send in batches of 20 concurrent Web Push requests
   const BATCH_SIZE = 20;
   for (let i = 0; i < devices.length; i += BATCH_SIZE) {
     const batch = devices.slice(i, i + BATCH_SIZE);
     const results = await Promise.all(
       batch.map(async (dev) => {
-        const res = await sendWebPushNotification(dev.subscription, payload, vapid);
-        return { dev, res };
+        if (dev.provider === 'fcm_v1' && dev.fcmToken) {
+          if (!fcmAuth) {
+            return { dev, res: { ok: false, error: 'FCM SA absent' } as { ok: boolean; stale?: boolean; error?: string } };
+          }
+          const res = await sendFcmV1Notification(
+            dev.fcmToken,
+            {
+              notifId,
+              timestamp: dispatchTs,
+              title: msg.title,
+              body: msg.body,
+              url: msg.url || '/',
+              tag: msg.tag || 'programas-campaign',
+            },
+            fcmAuth
+          );
+          return { dev, res };
+        }
+        if (dev.subscription && vapid) {
+          const res = await sendWebPushNotification(dev.subscription, payload, vapid);
+          return { dev, res };
+        }
+        return { dev, res: { ok: false, error: 'Canal indisponible' } as { ok: boolean; stale?: boolean; error?: string } };
       })
     );
 
     for (const { dev, res } of results) {
       if (res.ok) {
         sentCount++;
+        if (dev.provider === 'fcm_v1') fcmSentCount++;
       } else {
         failedCount++;
         if (res.stale) {
@@ -242,9 +356,10 @@ async function broadcastToAllDevices(
   }
 
   const nowIso = new Date().toISOString();
-  const campaignId = `camp_${Date.now()}`;
+  const campaignId = `camp_${dispatchTs}`;
   await vaultPutDoc(env, 'push_campaigns', campaignId, {
     id: campaignId,
+    notifId,
     title: msg.title,
     body: msg.body,
     url: msg.url || '/',
@@ -252,10 +367,29 @@ async function broadcastToAllDevices(
     sentBy: msg.sentBy || 'admin',
     totalDevices: devices.length,
     sentCount,
+    fcmSentCount,
     failedCount,
     cleanedCount,
+    timestampMs: dispatchTs,
     createdAt: nowIso,
   }).catch(() => {});
+
+  await emitLiveEvents(env, [
+    {
+      scope: 'public',
+      event: 'push:new',
+      payload: {
+        id: campaignId,
+        notifId,
+        title: msg.title,
+        body: msg.body,
+        url: msg.url || '/',
+        source: msg.source || 'manual',
+        timestampMs: dispatchTs,
+        createdAt: nowIso,
+      },
+    },
+  ]).catch(() => {});
 
   await updatePushConfig(env, {
     lastBroadcastAt: nowIso,
@@ -270,6 +404,7 @@ async function broadcastToAllDevices(
     sentCount,
     failedCount,
     cleanedCount,
+    fcmSentCount,
   };
 }
 
@@ -291,27 +426,82 @@ export async function handlePushRequest(request: Request, env: any): Promise<Res
       return jsonResponse({ success: true, publicKey }, 200);
     }
 
-    // 1. Register or refresh a Web Push subscription in Cloudflare Vault SQLite
+    // 0b. Public/Student Notification Inbox (latest admin broadcasts & CROU campaigns)
+    if (url.pathname === '/api/push/inbox' && request.method === 'GET') {
+      const rows = await vaultListCollection(env, '', 'push_campaigns', 80);
+      const list = rows
+        .map((r) => {
+          const d = r.data || {};
+          const title = String(d.title || '').trim();
+          const body = String(d.body || '').trim();
+          if (!title || !body) return null;
+          const createdAt = String(d.createdAt || '');
+          const parsedMs = createdAt ? Date.parse(createdAt) : 0;
+          const tsMs =
+            typeof d.timestampMs === 'number' && d.timestampMs > 0
+              ? d.timestampMs
+              : Number.isFinite(parsedMs) && parsedMs > 0
+                ? parsedMs
+                : 0;
+          return {
+            id: String(d.notifId || d.id || r.docId),
+            campaignId: String(d.id || r.docId),
+            title,
+            body,
+            url: String(d.url || '/'),
+            source: String(d.source || 'manual'),
+            createdAt,
+            timestampMs: tsMs,
+          };
+        })
+        .filter((x): x is NonNullable<typeof x> => x !== null)
+        .sort((a, b) => (b.timestampMs || 0) - (a.timestampMs || 0))
+        .slice(0, 30);
+      return jsonResponse({ success: true, notifications: list }, 200);
+    }
+
+    // 1. Register or refresh a Web Push subscription OR Native Android/iOS FCM V1 token
     if (url.pathname === '/api/push/register' && request.method === 'POST') {
       const blocked = await rateLimit(env, request, 'pushRegister');
       if (blocked) return blocked;
 
       const body: any = await request.json().catch(() => null);
-      const subscription = parseSubscription(body?.subscription || body?.token);
-      if (!subscription) {
-        return jsonResponse({ success: false, error: 'Abonnement Web Push invalide.' }, 400);
+      const nowIso = new Date().toISOString();
+      const uid = typeof body?.uid === 'string' ? body.uid.slice(0, 128) : '';
+      const matricule = typeof body?.matricule === 'string' ? body.matricule.slice(0, 64) : '';
+      const displayName = typeof body?.displayName === 'string' ? body.displayName.slice(0, 120) : '';
+
+      const fcmToken = parseFcmToken(body?.fcmToken || (typeof body?.token === 'string' ? body.token : null));
+      if (fcmToken) {
+        const docId = await sha256DocId('fcm_', fcmToken);
+        const platform = body?.platform === 'ios' ? 'ios' : 'android';
+        await vaultPutDoc(env, 'fcm_tokens', docId, {
+          fcmToken,
+          uid,
+          matricule,
+          displayName,
+          platform,
+          standalone: true,
+          enabled: true,
+          provider: 'fcm_v1',
+          updatedAt: nowIso,
+        });
+        try {
+          await (caches as any).default?.delete(PUSH_STATS_CACHE_KEY);
+        } catch {}
+        return jsonResponse({ success: true, docId, provider: 'fcm_v1' });
       }
 
-      const docId = await sha256DocId(subscription.endpoint);
-      const nowIso = new Date().toISOString();
+      const subscription = parseSubscription(body?.subscription || body?.token);
+      if (!subscription) {
+        return jsonResponse({ success: false, error: 'Abonnement Web Push ou jeton FCM invalide.' }, 400);
+      }
 
+      const docId = await sha256DocId('wp_', subscription.endpoint);
       const platform = ['ios', 'android', 'desktop'].includes(String(body?.platform))
         ? String(body.platform)
         : 'desktop';
       const standalone = Boolean(body?.standalone);
-      const uid = typeof body?.uid === 'string' ? body.uid.slice(0, 128) : '';
-      const matricule = typeof body?.matricule === 'string' ? body.matricule.slice(0, 64) : '';
-      const displayName = typeof body?.displayName === 'string' ? body.displayName.slice(0, 120) : '';
 
       await vaultPutDoc(env, 'fcm_tokens', docId, {
         endpoint: subscription.endpoint,
@@ -330,12 +520,22 @@ export async function handlePushRequest(request: Request, env: any): Promise<Res
         await (caches as any).default?.delete(PUSH_STATS_CACHE_KEY);
       } catch {}
 
-      return jsonResponse({ success: true, docId });
+      return jsonResponse({ success: true, docId, provider: 'cloudflare_webpush' });
     }
 
-    // 2. Unregister / disable a Web Push subscription
+    // 2. Unregister / disable a Web Push subscription or FCM token
     if (url.pathname === '/api/push/unregister' && request.method === 'POST') {
       const body: any = await request.json().catch(() => null);
+      const fcmToken = parseFcmToken(body?.fcmToken);
+      if (fcmToken) {
+        const docId = await sha256DocId('fcm_', fcmToken);
+        await deleteDeviceDoc(env, docId);
+        try {
+          await (caches as any).default?.delete(PUSH_STATS_CACHE_KEY);
+        } catch {}
+        return jsonResponse({ success: true });
+      }
+
       const subscription = parseSubscription(body?.subscription || body?.token);
       const endpoint =
         subscription?.endpoint ||
@@ -343,27 +543,60 @@ export async function handlePushRequest(request: Request, env: any): Promise<Res
 
       if (!endpoint) return jsonResponse({ success: true });
 
-      const docId = await sha256DocId(endpoint);
+      const docId = await sha256DocId('wp_', endpoint);
       await deleteDeviceDoc(env, docId);
       try {
         await (caches as any).default?.delete(PUSH_STATS_CACHE_KEY);
       } catch {}
+
       return jsonResponse({ success: true });
     }
 
-    // 3. Send a real self-test Web Push to the caller's own device subscription
+    // 3. Send a real self-test Push (FCM V1 or Web Push) to the caller's own device
     if (url.pathname === '/api/push/test' && request.method === 'POST') {
       const blocked = await rateLimit(env, request, 'pushTest');
       if (blocked) return blocked;
 
       const body: any = await request.json().catch(() => null);
+      const testTs = Date.now();
+      const fcmToken = parseFcmToken(body?.fcmToken);
+      if (fcmToken) {
+        const fcmAuth = await getFcmOAuthToken(env);
+        if (!fcmAuth) {
+          return jsonResponse({ success: false, error: 'FCM HTTP v1 non initialisé sur le serveur.' }, 503);
+        }
+        const res = await sendFcmV1Notification(
+          fcmToken,
+          {
+            notifId: `test_${testTs}`,
+            timestamp: testTs,
+            title: 'Programas activé ! C’est carré 🔥',
+            body: "Tu recevras maintenant les alertes du CROU même quand l'appli est fermée. Yako le rang ! 😎🍛",
+            url: '/',
+            tag: 'programas-test',
+          },
+          fcmAuth
+        );
+        if (!res.ok) {
+          if (res.stale) {
+            const docId = await sha256DocId('fcm_', fcmToken);
+            await deleteDeviceDoc(env, docId);
+          }
+          return jsonResponse({ success: false, error: res.error || 'Échec test FCM v1.' }, 400);
+        }
+        return jsonResponse({ success: true, provider: 'fcm_v1' });
+      }
+
       const subscription = parseSubscription(body?.subscription || body?.token);
       if (!subscription) {
-        return jsonResponse({ success: false, error: 'Abonnement Web Push manquant pour le test.' }, 400);
+        return jsonResponse({ success: false, error: 'Abonnement Push manquant pour le test.' }, 400);
       }
 
       const vapid = getVapidConfig(env);
-      const testTs = Date.now();
+      if (!vapid) {
+        return jsonResponse({ success: false, error: 'Clés VAPID non configurées.' }, 503);
+      }
+
       const sendRes = await sendWebPushNotification(
         subscription,
         {
@@ -386,13 +619,13 @@ export async function handlePushRequest(request: Request, env: any): Promise<Res
 
       if (!sendRes.ok) {
         if (sendRes.stale) {
-          const docId = await sha256DocId(subscription.endpoint);
+          const docId = await sha256DocId('wp_', subscription.endpoint);
           await deleteDeviceDoc(env, docId);
         }
         return jsonResponse({ success: false, error: sendRes.error || 'Échec envoi test Web Push.' }, 400);
       }
 
-      return jsonResponse({ success: true });
+      return jsonResponse({ success: true, provider: 'cloudflare_webpush' });
     }
 
     // 4. Admin Stats & Templates (Cloudflare SQLite + Edge cache 120s)
@@ -421,14 +654,16 @@ export async function handlePushRequest(request: Request, env: any): Promise<Res
 
       const iosCount = devices.filter((d) => d.platform === 'ios').length;
       const androidCount = devices.filter((d) => d.platform === 'android').length;
+      const fcmAndroidCount = devices.filter((d) => d.provider === 'fcm_v1').length;
       const desktopCount = devices.filter((d) => d.platform === 'desktop').length;
 
       const payload = {
         success: true,
-        provider: 'cloudflare_webpush',
+        provider: 'fcm_v1_and_webpush',
         activeDevices: devices.length,
         iosCount,
         androidCount,
+        fcmAndroidCount,
         desktopCount,
         ...config,
         templates: BADING_TEMPLATES,
@@ -478,10 +713,11 @@ export async function handlePushRequest(request: Request, env: any): Promise<Res
       try {
         await (caches as any).default?.delete(PUSH_STATS_CACHE_KEY);
       } catch {}
+
       return jsonResponse({ success: true, autoDailyEnabled });
     }
 
-    // 6. Admin Broadcast Push Campaign (100% Cloudflare Web Push VAPID)
+    // 6. Admin Broadcast Push Campaign (FCM HTTP V1 + Cloudflare Web Push VAPID + Inbox Feed)
     if (url.pathname === '/api/push/broadcast' && request.method === 'POST') {
       const blocked = await rateLimit(env, request, 'pushBroadcast');
       if (blocked) return blocked;
@@ -508,6 +744,7 @@ export async function handlePushRequest(request: Request, env: any): Promise<Res
         sentBy: adminCheck.email,
         source: 'manual',
       });
+
       try {
         await (caches as any).default?.delete(PUSH_STATS_CACHE_KEY);
       } catch {}
@@ -525,7 +762,6 @@ export async function handlePushRequest(request: Request, env: any): Promise<Res
   }
 }
 
-// Daily 10h30 GMT (Korhogo time) motivational push cron handler (100% Cloudflare Web Push)
 export async function handleScheduledPush(env: any): Promise<void> {
   try {
     const config = await getPushConfig(env);

@@ -1,14 +1,17 @@
+import 'dart:async';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../services/auth_service.dart';
 import '../services/canteen_service.dart';
+import '../services/push_service.dart';
 import '../services/ticket_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/crouk_gallery_about.dart';
 import '../widgets/dish_widgets.dart';
 import '../widgets/live_weather_sky.dart';
 import '../widgets/mystery_dish_game_card.dart';
+import '../widgets/notifications_sheet.dart';
 import '../widgets/programas_bottom_nav.dart';
 import '../widgets/programas_navbar.dart';
 import '../widgets/radar_widgets.dart';
@@ -24,6 +27,7 @@ class HomeScreen extends StatefulWidget {
   final AuthService authService;
   final TicketService ticketService;
   final CanteenService canteenService;
+  final PushService pushService;
   final ThemeController themeController;
   final VoidCallback onLockNow;
 
@@ -32,6 +36,7 @@ class HomeScreen extends StatefulWidget {
     required this.authService,
     required this.ticketService,
     required this.canteenService,
+    required this.pushService,
     required this.themeController,
     required this.onLockNow,
   });
@@ -62,12 +67,16 @@ class _HomeScreenState extends State<HomeScreen> {
     _nameCtrl = TextEditingController(text: user?.displayName ?? '');
     _phoneCtrl = TextEditingController(text: user?.phone ?? '');
     _campusCtrl = TextEditingController(text: user?.campus ?? 'Campus UPGC Korhogo');
+    widget.pushService.onNavigateUrl = _handleNotificationUrl;
   }
 
   @override
   void dispose() {
     _nameCtrl.dispose();
     _phoneCtrl.dispose();
+    if (widget.pushService.onNavigateUrl == _handleNotificationUrl) {
+      widget.pushService.onNavigateUrl = null;
+    }
     _campusCtrl.dispose();
     super.dispose();
   }
@@ -146,94 +155,24 @@ class _HomeScreenState extends State<HomeScreen> {
 
   static const MethodChannel _hceChannel = MethodChannel('ci.crouk.programas/nfc_hce');
 
+  void _handleNotificationUrl(String url) {
+    if (!mounted) return;
+    final clean = url.trim().toLowerCase();
+    if (clean.contains('radar')) {
+      setState(() => _tabIndex = 2);
+    } else if (clean.contains('ticket')) {
+      setState(() => _tabIndex = 3);
+    } else {
+      setState(() => _tabIndex = 0);
+    }
+  }
+
   void _openNotifications() {
-    final c = context.pColors;
-    final tickets = widget.ticketService.validTickets;
-    final radar = widget.canteenService.radarSnapshot;
-    HapticFeedback.lightImpact();
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: c.surface,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
-      ),
-      builder: (ctx) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(20, 14, 20, 24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Center(
-                child: Container(
-                  width: 38,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: c.fgSecondary.withValues(alpha: 0.3),
-                    borderRadius: BorderRadius.circular(2),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 14),
-              Row(
-                children: [
-                  const Icon(Icons.notifications_rounded, color: AppTheme.primary, size: 21),
-                  const SizedBox(width: 8),
-                  Text(
-                    'Notifications CROU-K',
-                    style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: c.fg),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 14),
-              Container(
-                padding: const EdgeInsets.all(14),
-                decoration: BoxDecoration(
-                  color: c.bg,
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: c.border),
-                ),
-                child: Row(
-                  children: [
-                    const Icon(Icons.confirmation_number_outlined, color: AppTheme.primary, size: 20),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        tickets.isNotEmpty
-                            ? 'Vous avez ${tickets.length} ticket${tickets.length > 1 ? "s" : ""} prêt${tickets.length > 1 ? "s" : ""} pour le passage au tourniquet.'
-                            : 'Aucun ticket actif. Rechargez depuis l’onglet Accueil ou Tickets.',
-                        style: TextStyle(fontSize: 13, color: c.fg, fontWeight: FontWeight.w600),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 10),
-              Container(
-                padding: const EdgeInsets.all(14),
-                decoration: BoxDecoration(
-                  color: c.bg,
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: c.border),
-                ),
-                child: Row(
-                  children: [
-                    const Icon(Icons.radar_rounded, color: AppTheme.success, size: 20),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        radar != null && radar.activeCount > 0
-                            ? 'Resto U : ${radar.activeCount} personne${radar.activeCount > 1 ? "s" : ""} dans la file (~${radar.estimatedWaitMinutes} min).'
-                            : 'Resto U fluide : aucune file détectée dans le cercle de 65 m.',
-                        style: TextStyle(fontSize: 13, color: c.fg, fontWeight: FontWeight.w600),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
+    unawaited(
+      showNotificationsSheet(
+        context: context,
+        pushService: widget.pushService,
+        onNavigateUrl: _handleNotificationUrl,
       ),
     );
   }
@@ -321,6 +260,7 @@ class _HomeScreenState extends State<HomeScreen> {
         widget.canteenService,
         widget.ticketService,
         widget.authService,
+        widget.pushService,
         widget.themeController,
       ]),
       builder: (context, _) {
@@ -338,6 +278,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 selectedCanteen: widget.canteenService.selectedCanteen,
                 onSelectCanteen: widget.canteenService.selectCanteen,
                 cartCount: widget.canteenService.cartCount,
+                unreadNotificationsCount: widget.pushService.unreadCount,
                 onOpenNotifications: _openNotifications,
                 onOpenCart: _openCart,
                 onOpenSupport: _openSupport,

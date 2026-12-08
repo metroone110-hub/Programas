@@ -917,3 +917,212 @@ class TurnstileP2pSessionInfo {
     );
   }
 }
+
+class AppNotificationItem {
+  final String id;
+  final String title;
+  final String body;
+  final String url;
+  final String timestampLabel;
+  final int timestampMs;
+  final bool read;
+  final String source;
+
+  const AppNotificationItem({
+    required this.id,
+    required this.title,
+    required this.body,
+    this.url = '/',
+    required this.timestampLabel,
+    required this.timestampMs,
+    this.read = false,
+    this.source = 'server',
+  });
+
+  AppNotificationItem copyWith({
+    bool? read,
+  }) {
+    return AppNotificationItem(
+      id: id,
+      title: title,
+      body: body,
+      url: url,
+      timestampLabel: timestampLabel,
+      timestampMs: timestampMs,
+      read: read ?? this.read,
+      source: source,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'title': title,
+        'body': body,
+        'url': url,
+        'timestampLabel': timestampLabel,
+        'timestampMs': timestampMs,
+        'read': read,
+        'source': source,
+      };
+
+  static String formatTimestampLabel(int tsMs) {
+    if (tsMs <= 0) return 'À l’instant';
+    final dt = DateTime.fromMillisecondsSinceEpoch(tsMs).toLocal();
+    final now = DateTime.now();
+    final hh = dt.hour.toString().padLeft(2, '0');
+    final mm = dt.minute.toString().padLeft(2, '0');
+    final sameDay = dt.year == now.year && dt.month == now.month && dt.day == now.day;
+    if (sameDay) return '$hh:$mm';
+    final dd = dt.day.toString().padLeft(2, '0');
+    final mo = dt.month.toString().padLeft(2, '0');
+    return '$dd/$mo $hh:$mm';
+  }
+
+  factory AppNotificationItem.fromJson(Map<String, dynamic> json) {
+    final tsMs = (json['timestampMs'] as num?)?.toInt() ??
+        DateTime.tryParse((json['createdAt'] ?? '').toString())
+            ?.millisecondsSinceEpoch ??
+        DateTime.now().millisecondsSinceEpoch;
+    final label = (json['timestampLabel'] ?? '').toString().trim();
+    return AppNotificationItem(
+      id: (json['id'] ?? json['notifId'] ?? json['campaignId'] ?? 'n_$tsMs').toString(),
+      title: (json['title'] ?? 'Programas CROU-K').toString(),
+      body: (json['body'] ?? json['message'] ?? '').toString(),
+      url: (json['url'] ?? '/').toString(),
+      timestampLabel: label.isNotEmpty ? label : formatTimestampLabel(tsMs),
+      timestampMs: tsMs,
+      read: json['read'] == true,
+      source: (json['source'] ?? 'server').toString(),
+    );
+  }
+}
+
+class BadingTemplate {
+  final String id;
+  final String label;
+  final String title;
+  final String body;
+  final String url;
+
+  const BadingTemplate({
+    required this.id,
+    required this.label,
+    required this.title,
+    required this.body,
+    required this.url,
+  });
+
+  factory BadingTemplate.fromJson(Map<String, dynamic> json) {
+    return BadingTemplate(
+      id: (json['id'] ?? '').toString(),
+      label: (json['label'] ?? 'Modèle').toString(),
+      title: (json['title'] ?? '').toString(),
+      body: (json['body'] ?? '').toString(),
+      url: (json['url'] ?? '/').toString(),
+    );
+  }
+
+  static const List<BadingTemplate> defaults = [
+    BadingTemplate(
+      id: 'bading-midi-boss',
+      label: 'Coup de chaud Midi',
+      title: 'Yako le rang, viens prendre ton ticket ! 🔥',
+      body:
+          'La marmite du CROU chauffe déjà ! Commande ton ticket à 200 F sur Programas en 2 clics et passe au tourniquet comme un boss 😎🍛',
+      url: '/',
+    ),
+    BadingTemplate(
+      id: 'bading-ventre',
+      label: 'Rappel gourmand',
+      title: "Ton ventre t'appelle déjà non ? 😋",
+      body:
+          'Ne viens pas négocier devant le guichet hein ! Prends ton ticket sur Programas maintenant et sors ton QR code tranquille 🚀',
+      url: '/',
+    ),
+    BadingTemplate(
+      id: 'bading-zero-monnaie',
+      label: 'Zéro galère monnaie',
+      title: 'Laisse la monnaie derrière nous ! 💳',
+      body:
+          '200 F net, zéro souci de jeton ! Wave ou Mobile Money sur Programas et tu manges calé au Resto U 🍽️✨',
+      url: '/',
+    ),
+    BadingTemplate(
+      id: 'bading-radar-calme',
+      label: 'Radar + Ticket',
+      title: 'Check le Radar et gère ton ticket ! 📍',
+      body:
+          'Regarde la file d’attente au Resto U sur Programas, commande ton ticket depuis la classe et fonce manger sans stress 🏃‍♂️💨',
+      url: '/#radar',
+    ),
+  ];
+}
+
+class PushAdminStats {
+  final int activeDevices;
+  final int iosCount;
+  final int androidCount;
+  final int fcmAndroidCount;
+  final int desktopCount;
+  final bool autoDailyEnabled;
+  final String? warning;
+  final List<BadingTemplate> templates;
+
+  const PushAdminStats({
+    required this.activeDevices,
+    required this.iosCount,
+    required this.androidCount,
+    required this.fcmAndroidCount,
+    required this.desktopCount,
+    required this.autoDailyEnabled,
+    this.warning,
+    required this.templates,
+  });
+
+  factory PushAdminStats.fromJson(Map<String, dynamic> json) {
+    final rawTemplates = json['templates'];
+    final templates = (rawTemplates is List && rawTemplates.isNotEmpty)
+        ? rawTemplates
+            .whereType<Map>()
+            .map((e) => BadingTemplate.fromJson(Map<String, dynamic>.from(e)))
+            .toList()
+        : BadingTemplate.defaults;
+    return PushAdminStats(
+      activeDevices: (json['activeDevices'] as num?)?.toInt() ?? 0,
+      iosCount: (json['iosCount'] as num?)?.toInt() ?? 0,
+      androidCount: (json['androidCount'] as num?)?.toInt() ?? 0,
+      fcmAndroidCount: (json['fcmAndroidCount'] as num?)?.toInt() ?? 0,
+      desktopCount: (json['desktopCount'] as num?)?.toInt() ?? 0,
+      autoDailyEnabled: json['autoDailyEnabled'] != false,
+      warning: json['warning']?.toString(),
+      templates: templates,
+    );
+  }
+}
+
+class PushBroadcastResult {
+  final int totalDevices;
+  final int sentCount;
+  final int failedCount;
+  final int cleanedCount;
+  final int fcmSentCount;
+
+  const PushBroadcastResult({
+    required this.totalDevices,
+    required this.sentCount,
+    required this.failedCount,
+    required this.cleanedCount,
+    required this.fcmSentCount,
+  });
+
+  factory PushBroadcastResult.fromJson(Map<String, dynamic> json) {
+    return PushBroadcastResult(
+      totalDevices: (json['totalDevices'] as num?)?.toInt() ?? 0,
+      sentCount: (json['sentCount'] as num?)?.toInt() ?? 0,
+      failedCount: (json['failedCount'] as num?)?.toInt() ?? 0,
+      cleanedCount: (json['cleanedCount'] as num?)?.toInt() ?? 0,
+      fcmSentCount: (json['fcmSentCount'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+

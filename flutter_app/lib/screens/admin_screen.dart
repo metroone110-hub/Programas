@@ -10,6 +10,7 @@ import '../models/models.dart';
 import '../services/admin_live_sync.dart';
 import '../services/auth_service.dart';
 import '../services/canteen_service.dart';
+import '../services/push_service.dart';
 import '../services/ticket_service.dart';
 import '../theme/app_theme.dart';
 
@@ -17,12 +18,14 @@ class AdminScreen extends StatefulWidget {
   final AuthService authService;
   final TicketService ticketService;
   final CanteenService canteenService;
+  final PushService pushService;
 
   const AdminScreen({
     super.key,
     required this.authService,
     required this.ticketService,
     required this.canteenService,
+    required this.pushService,
   });
 
   @override
@@ -30,7 +33,7 @@ class AdminScreen extends StatefulWidget {
 }
 
 class _AdminScreenState extends State<AdminScreen> with WidgetsBindingObserver {
-  int _tabIndex = 0; // 0: Tourniquet, 1: Bilan & Plats, 2: Étudiants, 3: Fraude
+  int _tabIndex = 0; // 0: Tourniquet, 1: Bilan & Plats, 2: Étudiants, 3: Fraude, 4: Push FCM
 
   // Tourniquet (QR + Vague 10 P2P + NFC)
   int _turnstileMode = 0; // 0: Scanner QR, 1: Vague 10 P2P, 2: NFC HCE
@@ -69,6 +72,22 @@ class _AdminScreenState extends State<AdminScreen> with WidgetsBindingObserver {
   // Alertes fraude
   List<FraudLog> _fraudLogs = [];
   bool _loadingFrauds = false;
+
+  // Studio Notifications Push · FCM V1
+  PushAdminStats? _pushStats;
+  bool _loadingPushStats = false;
+  bool _sendingPushBroadcast = false;
+  bool _updatingAutoDaily = false;
+  String? _pushError;
+  PushBroadcastResult? _pushBroadcastResult;
+  final TextEditingController _pushTitleCtrl = TextEditingController(
+    text: 'Yako le rang, viens prendre ton ticket ! 🔥',
+  );
+  final TextEditingController _pushBodyCtrl = TextEditingController(
+    text:
+        'La marmite du CROU chauffe déjà ! Commande ton ticket à 200 F sur Programas en 2 clics et passe au tourniquet comme un boss 😎🍛',
+  );
+  String _pushTargetUrl = '/';
 
   // Synchronisation temps réel (WebSocket + rattrapage versions)
   AdminLiveSync? _liveSync;
@@ -242,6 +261,8 @@ class _AdminScreenState extends State<AdminScreen> with WidgetsBindingObserver {
     _searchDebounce?.cancel();
     _manualSerialCtrl.dispose();
     _studentSearchCtrl.dispose();
+    _pushTitleCtrl.dispose();
+    _pushBodyCtrl.dispose();
     _scannerController.dispose();
     if (_nfcListening) {
       NfcManager.instance.stopSession().catchError((_) {});
@@ -1019,6 +1040,7 @@ class _AdminScreenState extends State<AdminScreen> with WidgetsBindingObserver {
               _loadLedger();
               _loadStudents();
               _loadFrauds();
+              unawaited(_loadPushStats(force: true));
               widget.canteenService.refreshAll();
             },
             icon: Icon(Icons.refresh_rounded, color: c.fg),
@@ -1037,6 +1059,7 @@ class _AdminScreenState extends State<AdminScreen> with WidgetsBindingObserver {
           _buildLedgerAndMenuTab(),
           _buildStudentsTab(),
           _buildFraudLogsTab(),
+          _buildPushStudioTab(),
         ],
       ),
       bottomNavigationBar: NavigationBar(
@@ -1048,6 +1071,8 @@ class _AdminScreenState extends State<AdminScreen> with WidgetsBindingObserver {
             unawaited(_loadLedger(silent: true));
           } else if (idx == 3) {
             unawaited(_loadFrauds(silent: true));
+          } else if (idx == 4) {
+            unawaited(_loadPushStats());
           }
           if (idx == 0 && _turnstileMode == 1) {
             _startWaveMode();
@@ -1080,6 +1105,11 @@ class _AdminScreenState extends State<AdminScreen> with WidgetsBindingObserver {
             ),
             selectedIcon: const Icon(Icons.shield, color: AppTheme.danger),
             label: 'Fraudes',
+          ),
+          const NavigationDestination(
+            icon: Icon(Icons.notifications_outlined),
+            selectedIcon: Icon(Icons.notifications_active_rounded, color: AppTheme.primary),
+            label: 'Push',
           ),
         ],
       ),
@@ -2099,6 +2129,642 @@ class _AdminScreenState extends State<AdminScreen> with WidgetsBindingObserver {
                 ),
     );
   }
+
+  Future<void> _loadPushStats({bool force = false}) async {
+    if (!mounted) return;
+    setState(() {
+      _loadingPushStats = true;
+      _pushError = null;
+    });
+    try {
+      final stats = await widget.pushService.fetchPushAdminStats(force: force);
+      if (!mounted) return;
+      setState(() {
+        _pushStats = stats;
+        _loadingPushStats = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loadingPushStats = false;
+        _pushError = e.toString().replaceFirst('Exception: ', '');
+      });
+    }
+  }
+
+  Future<void> _toggleAutoDailyPush() async {
+    final stats = _pushStats;
+    if (stats == null || _updatingAutoDaily) return;
+    final nextVal = !stats.autoDailyEnabled;
+    setState(() {
+      _updatingAutoDaily = true;
+      _pushError = null;
+    });
+    try {
+      await widget.pushService.updateAutoDailyConfig(nextVal);
+      if (!mounted) return;
+      setState(() {
+        _updatingAutoDaily = false;
+        _pushStats = PushAdminStats(
+          activeDevices: stats.activeDevices,
+          iosCount: stats.iosCount,
+          androidCount: stats.androidCount,
+          fcmAndroidCount: stats.fcmAndroidCount,
+          desktopCount: stats.desktopCount,
+          autoDailyEnabled: nextVal,
+          warning: stats.warning,
+          templates: stats.templates,
+        );
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            nextVal
+                ? 'Rappel automatique 10h30 activé.'
+                : 'Rappel automatique mis en pause.',
+          ),
+          backgroundColor: AppTheme.success,
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _updatingAutoDaily = false;
+        _pushError = e.toString().replaceFirst('Exception: ', '');
+      });
+    }
+  }
+
+  Future<void> _sendPushBroadcast() async {
+    final title = _pushTitleCtrl.text.trim();
+    final body = _pushBodyCtrl.text.trim();
+    if (title.isEmpty || body.isEmpty) {
+      setState(() => _pushError = 'Renseignez un titre et un message.');
+      return;
+    }
+    FocusScope.of(context).unfocus();
+    HapticFeedback.mediumImpact();
+    setState(() {
+      _sendingPushBroadcast = true;
+      _pushError = null;
+      _pushBroadcastResult = null;
+    });
+    try {
+      final result = await widget.pushService.broadcastPush(
+        title: title,
+        body: body,
+        url: _pushTargetUrl,
+      );
+      if (!mounted) return;
+      setState(() {
+        _sendingPushBroadcast = false;
+        _pushBroadcastResult = result;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Notification envoyée à ${result.sentCount} appareil(s) !',
+          ),
+          backgroundColor: AppTheme.success,
+        ),
+      );
+      unawaited(_loadPushStats(force: true));
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _sendingPushBroadcast = false;
+        _pushError = e.toString().replaceFirst('Exception: ', '');
+      });
+    }
+  }
+
+  Widget _buildPushStudioTab() {
+    final c = context.pColors;
+    final stats = _pushStats;
+    final templates = stats?.templates ?? BadingTemplate.defaults;
+
+    return RefreshIndicator(
+      onRefresh: () => _loadPushStats(force: true),
+      child: ListView(
+        physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 36),
+        children: [
+          Container(
+            padding: const EdgeInsets.all(18),
+            decoration: BoxDecoration(
+              color: c.surface,
+              borderRadius: BorderRadius.circular(24),
+              border: Border.all(color: c.border),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Container(
+                      width: 44,
+                      height: 44,
+                      decoration: BoxDecoration(
+                        color: AppTheme.primary.withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      child: const Icon(
+                        Icons.notifications_active_rounded,
+                        color: AppTheme.primary,
+                        size: 22,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Studio Notifications Push · FCM V1',
+                            style: TextStyle(
+                              fontSize: 16.5,
+                              fontWeight: FontWeight.w900,
+                              color: c.fg,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            'Envoyer des alertes motivantes à tous les étudiants abonnés',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              color: c.fgSecondary,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    SizedBox(
+                      height: 44,
+                      child: OutlinedButton.icon(
+                        onPressed: _loadingPushStats
+                            ? null
+                            : () => unawaited(_loadPushStats(force: true)),
+                        style: OutlinedButton.styleFrom(
+                          side: BorderSide(color: c.border),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                        ),
+                        icon: _loadingPushStats
+                            ? const SizedBox(
+                                width: 15,
+                                height: 15,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: AppTheme.primary,
+                                ),
+                              )
+                            : Icon(Icons.refresh_rounded, size: 17, color: c.fg),
+                        label: Text(
+                          'Actualiser',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w700,
+                            color: c.fg,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 16),
+
+                // 4 KPI Cards (2x2 grid)
+                GridView.count(
+                  crossAxisCount: 2,
+                  shrinkWrap: true,
+                  physics: const NeverScrollableScrollPhysics(),
+                  mainAxisSpacing: 10,
+                  crossAxisSpacing: 10,
+                  childAspectRatio: 1.55,
+                  children: [
+                    _KpiCard(
+                      label: 'APPAREILS ABONNÉS',
+                      value: stats != null ? '${stats.activeDevices}' : '—',
+                      subLabel: 'FCM V1 + Web Push',
+                      color: AppTheme.primary,
+                    ),
+                    _KpiCard(
+                      label: 'IPHONE PWA',
+                      value: stats != null ? '${stats.iosCount}' : '—',
+                      subLabel: 'Web Push iOS',
+                      color: c.fg,
+                    ),
+                    _KpiCard(
+                      label: 'ANDROID',
+                      value: stats != null ? '${stats.androidCount}' : '—',
+                      subLabel: stats != null && stats.fcmAndroidCount > 0
+                          ? '${stats.fcmAndroidCount} natif FCM V1'
+                          : 'App + Chrome Android',
+                      color: AppTheme.success,
+                    ),
+                    Container(
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: c.bg,
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(color: c.border),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text(
+                            'RAPPEL AUTO 10H30',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              color: c.fgSecondary,
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: 0.4,
+                            ),
+                          ),
+                          SizedBox(
+                            height: 36,
+                            child: FilledButton(
+                              onPressed: stats == null || _updatingAutoDaily
+                                  ? null
+                                  : _toggleAutoDailyPush,
+                              style: FilledButton.styleFrom(
+                                backgroundColor: (stats?.autoDailyEnabled ?? false)
+                                    ? AppTheme.success.withValues(alpha: 0.16)
+                                    : c.grouped,
+                                foregroundColor: (stats?.autoDailyEnabled ?? false)
+                                    ? AppTheme.success
+                                    : c.fgSecondary,
+                                elevation: 0,
+                                padding: const EdgeInsets.symmetric(horizontal: 12),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(20),
+                                ),
+                              ),
+                              child: Text(
+                                _updatingAutoDaily
+                                    ? 'Mise à jour...'
+                                    : (stats?.autoDailyEnabled ?? false)
+                                        ? 'Actif (Lun–Sam)'
+                                        : 'En pause',
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w900,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+
+                if (stats?.warning != null && stats!.warning!.isNotEmpty) ...[
+                  const SizedBox(height: 12),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: AppTheme.warning.withValues(alpha: 0.1),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                        color: AppTheme.warning.withValues(alpha: 0.35),
+                      ),
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Icon(
+                          Icons.warning_amber_rounded,
+                          color: AppTheme.warning,
+                          size: 18,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            stats.warning!,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                              color: c.fg,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+
+                if (_pushError != null) ...[
+                  const SizedBox(height: 12),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: AppTheme.danger.withValues(alpha: 0.08),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                        color: AppTheme.danger.withValues(alpha: 0.3),
+                      ),
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Icon(
+                          Icons.error_outline_rounded,
+                          color: AppTheme.danger,
+                          size: 18,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            _pushError!,
+                            style: const TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w700,
+                              color: AppTheme.danger,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+
+                if (_pushBroadcastResult != null) ...[
+                  const SizedBox(height: 12),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: AppTheme.success.withValues(alpha: 0.1),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                        color: AppTheme.success.withValues(alpha: 0.35),
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(
+                          Icons.check_circle_rounded,
+                          color: AppTheme.success,
+                          size: 18,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Campagne envoyée : ${_pushBroadcastResult!.sentCount} reçue(s) sur ${_pushBroadcastResult!.totalDevices} appareil(s) (${_pushBroadcastResult!.fcmSentCount} FCM V1).',
+                            style: const TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w800,
+                              color: AppTheme.success,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+
+                const SizedBox(height: 18),
+                Row(
+                  children: [
+                    const Icon(Icons.notifications_rounded, color: AppTheme.primary, size: 17),
+                    const SizedBox(width: 6),
+                    Text(
+                      'MODÈLES « TON BADING » PRÊTS À ENVOYER',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w900,
+                        letterSpacing: 0.4,
+                        color: c.fgSecondary,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                ...templates.map(
+                  (tpl) => Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: Material(
+                      color: c.bg,
+                      borderRadius: BorderRadius.circular(16),
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(16),
+                        onTap: () {
+                          HapticFeedback.selectionClick();
+                          setState(() {
+                            _pushTitleCtrl.text = tpl.title;
+                            _pushBodyCtrl.text = tpl.body;
+                            _pushTargetUrl = tpl.url;
+                          });
+                        },
+                        child: Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(13),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(16),
+                            border: Border.all(color: c.border),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                tpl.label.toUpperCase(),
+                                style: const TextStyle(
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w900,
+                                  color: AppTheme.primary,
+                                  letterSpacing: 0.4,
+                                ),
+                              ),
+                              const SizedBox(height: 3),
+                              Text(
+                                tpl.title,
+                                style: TextStyle(
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w800,
+                                  color: c.fg,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                tpl.body,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: c.fgSecondary,
+                                  height: 1.35,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+
+                const SizedBox(height: 14),
+                Text(
+                  'Titre de la notification',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w800,
+                    color: c.fg,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                TextField(
+                  controller: _pushTitleCtrl,
+                  maxLength: 120,
+                  style: TextStyle(
+                    fontSize: 14.5,
+                    fontWeight: FontWeight.w700,
+                    color: c.fg,
+                  ),
+                  decoration: InputDecoration(
+                    hintText: 'Ex: Yako le rang, viens prendre ton ticket ! 🔥',
+                    filled: true,
+                    fillColor: c.bg,
+                    counterText: '',
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(14),
+                      borderSide: BorderSide(color: c.border),
+                    ),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(14),
+                      borderSide: BorderSide(color: c.border),
+                    ),
+                    focusedBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(14),
+                      borderSide: const BorderSide(color: AppTheme.primary, width: 1.6),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  'Message motivant (ton bading)',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w800,
+                    color: c.fg,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                TextField(
+                  controller: _pushBodyCtrl,
+                  maxLines: 3,
+                  maxLength: 320,
+                  style: TextStyle(
+                    fontSize: 14,
+                    color: c.fg,
+                    height: 1.4,
+                  ),
+                  decoration: InputDecoration(
+                    hintText: 'Écris ton message pour motiver les étudiants...',
+                    filled: true,
+                    fillColor: c.bg,
+                    counterText: '',
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(14),
+                      borderSide: BorderSide(color: c.border),
+                    ),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(14),
+                      borderSide: BorderSide(color: c.border),
+                    ),
+                    focusedBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(14),
+                      borderSide: const BorderSide(color: AppTheme.primary, width: 1.6),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  'Ouverture au clic',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w800,
+                    color: c.fg,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                DropdownButtonFormField<String>(
+                  value: _pushTargetUrl,
+                  dropdownColor: c.surface,
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w700,
+                    color: c.fg,
+                  ),
+                  decoration: InputDecoration(
+                    filled: true,
+                    fillColor: c.bg,
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(14),
+                      borderSide: BorderSide(color: c.border),
+                    ),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(14),
+                      borderSide: BorderSide(color: c.border),
+                    ),
+                  ),
+                  items: const [
+                    DropdownMenuItem(value: '/', child: Text('Accueil / Achat ticket')),
+                    DropdownMenuItem(value: '/#radar', child: Text('Radar File 65 m')),
+                    DropdownMenuItem(value: '/#tickets', child: Text('Mes Tickets')),
+                  ],
+                  onChanged: (val) {
+                    if (val != null) setState(() => _pushTargetUrl = val);
+                  },
+                ),
+                const SizedBox(height: 16),
+                SizedBox(
+                  height: 50,
+                  child: FilledButton.icon(
+                    onPressed: _sendingPushBroadcast ? null : _sendPushBroadcast,
+                    style: FilledButton.styleFrom(
+                      backgroundColor: AppTheme.primary,
+                      foregroundColor: Colors.white,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(16),
+                      ),
+                    ),
+                    icon: _sendingPushBroadcast
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2.2,
+                              color: Colors.white,
+                            ),
+                          )
+                        : const Icon(Icons.send_rounded, size: 19),
+                    label: Text(
+                      _sendingPushBroadcast
+                          ? 'Envoi FCM V1 en cours...'
+                          : 'Envoyer la notification à tous',
+                      style: const TextStyle(
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.w900,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
 }
 
 class _TurnstileModePill extends StatelessWidget {

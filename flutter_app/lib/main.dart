@@ -7,11 +7,13 @@ import 'screens/pin_screen.dart';
 import 'services/api_client.dart';
 import 'services/auth_service.dart';
 import 'services/canteen_service.dart';
+import 'services/push_service.dart';
 import 'services/ticket_service.dart';
 import 'theme/app_theme.dart';
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await PushService.initializeFirebaseSafe();
   SystemChrome.setSystemUIOverlayStyle(
     const SystemUiOverlayStyle(
       statusBarColor: Colors.transparent,
@@ -33,6 +35,7 @@ class _ProgramasAppState extends State<ProgramasApp> {
   late final AuthService _authService;
   late final TicketService _ticketService;
   late final CanteenService _canteenService;
+  late final PushService _pushService;
   late final ThemeController _themeController;
   bool _isPinUnlocked = false;
 
@@ -43,11 +46,13 @@ class _ProgramasAppState extends State<ProgramasApp> {
     _authService = AuthService(_apiClient);
     _ticketService = TicketService(_apiClient, _authService);
     _canteenService = CanteenService(_apiClient, _authService);
+    _pushService = PushService(_apiClient, _authService);
     _themeController = ThemeController();
   }
 
   @override
   void dispose() {
+    _pushService.dispose();
     _themeController.dispose();
     super.dispose();
   }
@@ -151,6 +156,7 @@ class _ProgramasAppState extends State<ProgramasApp> {
         authService: _authService,
         ticketService: _ticketService,
         canteenService: _canteenService,
+        pushService: _pushService,
       );
     }
 
@@ -165,6 +171,7 @@ class _ProgramasAppState extends State<ProgramasApp> {
       authService: _authService,
       ticketService: _ticketService,
       canteenService: _canteenService,
+      pushService: _pushService,
       themeController: _themeController,
       onLockNow: () => setState(() => _isPinUnlocked = false),
     );
