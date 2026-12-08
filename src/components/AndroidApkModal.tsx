@@ -27,7 +27,7 @@ export const AndroidApkModal: React.FC<Props> = ({ isOpen, onClose }) => {
     setIsDownloading(true);
 
     const link = document.createElement('a');
-    link.href = '/downloads/Programas-CROU-Korhogo.apk?v=2.4.0';
+    link.href = '/downloads/Programas-CROU-Korhogo.apk?v=2.4.8';
     link.download = 'Programas-CROU-Korhogo.apk';
     document.body.appendChild(link);
     link.click();
@@ -122,7 +122,7 @@ export const AndroidApkModal: React.FC<Props> = ({ isOpen, onClose }) => {
                 className="ios-btn-spring w-full min-h-[56px] px-4 rounded-[20px] bg-[#ea580c] hover:bg-[#d94d07] text-white font-bold text-[16px] flex items-center justify-center gap-2 shadow-md"
               >
                 <Download className={`w-5 h-5 ${isDownloading ? 'animate-bounce' : ''}`} />
-                <span>{isDownloading ? 'Téléchargement...' : 'Télécharger l\'APK natif Android (20,3 Mo)'}</span>
+                <span>{isDownloading ? 'Téléchargement...' : 'Télécharger l\'APK natif Android (21,6 Mo)'}</span>
               </button>
 
               <div className="p-4 rounded-[20px] bg-[var(--ios-bg)] border border-[var(--ios-border)] space-y-3">
