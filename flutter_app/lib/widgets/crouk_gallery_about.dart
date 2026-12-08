@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../theme/app_theme.dart';
+import 'ios_motion_kit.dart';
 
 class _CroukPhoto {
   final String url;
@@ -124,9 +125,11 @@ class HomeAboutProgramasSection extends StatelessWidget {
                       ),
                       const SizedBox(height: 16),
 
-                      SizedBox(
-                        height: 46,
-                        child: OutlinedButton.icon(
+                      IosBounceTap(
+                        pressedScale: 0.95,
+                        child: SizedBox(
+                          height: 46,
+                          child: OutlinedButton.icon(
                           onPressed: onOpenMenu,
                           icon: const Icon(Icons.restaurant_rounded, size: 17, color: AppTheme.primary),
                           label: Text(
@@ -138,6 +141,7 @@ class HomeAboutProgramasSection extends StatelessWidget {
                             backgroundColor: c.bg,
                             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
                           ),
+                        ),
                         ),
                       ),
                       const SizedBox(height: 10),
@@ -244,7 +248,7 @@ class CroukOfficialGalleryAndAbout extends StatelessWidget {
             children: [
               Stack(
                 children: [
-                  Image.network(photo.url, fit: BoxFit.contain, errorBuilder: (_, __, ___) => Image.asset(photo.fallbackAsset, fit: BoxFit.contain)),
+                  IosNetworkImageWithShimmer(url: photo.url, fit: BoxFit.contain, errorBuilder: (_, __, ___) => Image.asset(photo.fallbackAsset, fit: BoxFit.contain)),
                   Positioned(
                     top: 12,
                     right: 12,
@@ -308,8 +312,10 @@ class CroukOfficialGalleryAndAbout extends StatelessWidget {
         for (final photo in _croukPhotos)
           Padding(
             padding: const EdgeInsets.only(bottom: 12),
-            child: GestureDetector(
-              onTap: () => _openLightbox(context, photo),
+            child: IosBounceTap(
+              pressedScale: 0.965,
+              child: GestureDetector(
+                onTap: () => _openLightbox(context, photo),
               child: Container(
                 height: 190,
                 decoration: BoxDecoration(
@@ -321,7 +327,7 @@ class CroukOfficialGalleryAndAbout extends StatelessWidget {
                 child: Stack(
                   fit: StackFit.expand,
                   children: [
-                    Image.network(photo.url, fit: BoxFit.cover, errorBuilder: (_, __, ___) => Image.asset(photo.fallbackAsset, fit: BoxFit.cover)),
+                    IosNetworkImageWithShimmer(url: photo.url, fit: BoxFit.cover, errorBuilder: (_, __, ___) => Image.asset(photo.fallbackAsset, fit: BoxFit.cover)),
                     Container(
                       decoration: const BoxDecoration(
                         gradient: LinearGradient(
@@ -368,6 +374,7 @@ class CroukOfficialGalleryAndAbout extends StatelessWidget {
                     ),
                   ],
                 ),
+              ),
               ),
             ),
           ),

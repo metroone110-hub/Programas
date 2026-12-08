@@ -5,6 +5,7 @@ import '../models/models.dart';
 import '../services/canteen_service.dart';
 import '../services/ticket_service.dart';
 import '../theme/app_theme.dart';
+import 'ios_motion_kit.dart';
 import 'ticket_counter_box.dart';
 import 'turnstile_widget.dart';
 
@@ -37,11 +38,13 @@ class _DishCardState extends State<DishCard> {
     final dish = widget.dish;
     final rating = widget.ratingSummary;
 
-    return GestureDetector(
-      onTap: () {
-        HapticFeedback.lightImpact();
-        widget.onSelectDetail();
-      },
+    return IosBounceTap(
+      pressedScale: 0.955,
+      child: GestureDetector(
+        onTap: () {
+          HapticFeedback.lightImpact();
+          widget.onSelectDetail();
+        },
       child: Opacity(
         opacity: dish.isAvailable ? 1.0 : 0.65,
         child: IosCard(
@@ -72,18 +75,26 @@ class _DishCardState extends State<DishCard> {
                       style: const TextStyle(fontSize: 12.5),
                     ),
                   ),
-                  GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: () {
-                      HapticFeedback.lightImpact();
-                      setState(() => _isFavorite = !_isFavorite);
-                    },
-                    child: Padding(
-                      padding: const EdgeInsets.all(4),
-                      child: Icon(
-                        _isFavorite ? Icons.favorite_rounded : Icons.favorite_border_rounded,
-                        size: 17,
-                        color: _isFavorite ? const Color(0xFFEF4444) : c.fgSecondary,
+                  IosBounceTap(
+                    pressedScale: 0.80,
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () {
+                        HapticFeedback.lightImpact();
+                        setState(() => _isFavorite = !_isFavorite);
+                      },
+                      child: Padding(
+                        padding: const EdgeInsets.all(4),
+                        child: AnimatedScale(
+                          scale: _isFavorite ? 1.12 : 1.0,
+                          duration: const Duration(milliseconds: 220),
+                          curve: Curves.easeOutBack,
+                          child: Icon(
+                            _isFavorite ? Icons.favorite_rounded : Icons.favorite_border_rounded,
+                            size: 17,
+                            color: _isFavorite ? const Color(0xFFEF4444) : c.fgSecondary,
+                          ),
+                        ),
                       ),
                     ),
                   ),
@@ -98,8 +109,8 @@ class _DishCardState extends State<DishCard> {
                 child: ClipRRect(
                   borderRadius: BorderRadius.circular(18),
                   child: dish.hasAdminPhoto
-                      ? Image.network(
-                          dish.imageUrl,
+                      ? IosNetworkImageWithShimmer(
+                          url: dish.imageUrl,
                           fit: BoxFit.cover,
                           errorBuilder: (_, __, ___) => _DarkDishPoster(dish: dish),
                         )
@@ -180,8 +191,10 @@ class _DishCardState extends State<DishCard> {
                     ),
                   ),
                   if (dish.isAvailable && widget.onQuickAdd != null)
-                    GestureDetector(
-                      onTap: () {
+                    IosBounceTap(
+                      pressedScale: 0.84,
+                      child: GestureDetector(
+                        onTap: () {
                         HapticFeedback.mediumImpact();
                         widget.onQuickAdd?.call();
                         setState(() => _justAdded = true);
@@ -204,11 +217,13 @@ class _DishCardState extends State<DishCard> {
                         ),
                       ),
                     ),
+                    ),
                 ],
               ),
             ],
           ),
         ),
+      ),
       ),
     );
   }
@@ -408,8 +423,8 @@ class _DishDetailSheetState extends State<_DishDetailSheet> {
                   fit: StackFit.expand,
                   children: [
                     if (dish.hasAdminPhoto)
-                      Image.network(
-                        dish.imageUrl,
+                      IosNetworkImageWithShimmer(
+                        url: dish.imageUrl,
                         fit: BoxFit.cover,
                         errorBuilder: (_, __, ___) => _DarkDishPoster(dish: dish),
                       )
@@ -729,9 +744,11 @@ class _CircleOverlayBtn extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
+    return IosBounceTap(
+      pressedScale: 0.85,
+      child: GestureDetector(
+        onTap: onTap,
+        child: Container(
         width: 40,
         height: 40,
         decoration: BoxDecoration(
@@ -740,6 +757,7 @@ class _CircleOverlayBtn extends StatelessWidget {
           border: Border.all(color: const Color(0x33FFFFFF)),
         ),
         child: Icon(icon, color: Colors.white, size: 19),
+      ),
       ),
     );
   }
@@ -996,7 +1014,14 @@ class _CartDrawerSheetState extends State<_CartDrawerSheet> {
                                   width: 52,
                                   height: 52,
                                   child: item.dish.hasAdminPhoto
-                                      ? Image.network(item.dish.imageUrl, fit: BoxFit.cover)
+                                      ? IosNetworkImageWithShimmer(
+                                          url: item.dish.imageUrl,
+                                          fit: BoxFit.cover,
+                                          errorBuilder: (_, __, ___) => Container(
+                                            color: const Color(0xFF161619),
+                                            child: const Icon(Icons.restaurant_rounded, color: Colors.white, size: 22),
+                                          ),
+                                        )
                                       : Container(
                                           color: const Color(0xFF161619),
                                           child: const Icon(Icons.restaurant_rounded, color: Colors.white, size: 22),
@@ -1159,17 +1184,20 @@ class _MiniCartBtn extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        width: 32,
-        height: 32,
-        decoration: BoxDecoration(
-          color: bg,
-          borderRadius: BorderRadius.circular(10),
-          border: border != null ? Border.all(color: border!) : null,
+    return IosBounceTap(
+      pressedScale: 0.85,
+      child: GestureDetector(
+        onTap: onTap,
+        child: Container(
+          width: 32,
+          height: 32,
+          decoration: BoxDecoration(
+            color: bg,
+            borderRadius: BorderRadius.circular(10),
+            border: border != null ? Border.all(color: border!) : null,
+          ),
+          child: Icon(icon, size: 15, color: fg),
         ),
-        child: Icon(icon, size: 15, color: fg),
       ),
     );
   }

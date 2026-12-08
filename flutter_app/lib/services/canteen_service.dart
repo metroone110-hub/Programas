@@ -48,7 +48,9 @@ class CanteenService extends ChangeNotifier {
   int? _myMysteryVoteSlot;
   final List<CartItem> _cart = [];
   bool _isLoading = false;
+  bool _isOffline = false;
   String? _lastError;
+  Timer? _offlineRetryTimer;
   String? _radarSessionId;
   WebSocket? _radarWs;
   StreamSubscription<dynamic>? _radarWsSub;
@@ -73,7 +75,25 @@ class CanteenService extends ChangeNotifier {
   List<CartItem> get cartItems => List.unmodifiable(_cart);
   int get cartCount => _cart.fold<int>(0, (s, i) => s + i.quantity);
   bool get isLoading => _isLoading;
+  bool get isOffline => _isOffline;
   String? get lastError => _lastError;
+
+  void _setOffline(bool offline) {
+    if (_isOffline == offline) return;
+    _isOffline = offline;
+    if (offline) {
+      _offlineRetryTimer?.cancel();
+      _offlineRetryTimer = Timer.periodic(const Duration(seconds: 15), (_) {
+        if (!_isLoading && _isOffline) {
+          unawaited(refreshAll());
+        }
+      });
+    } else {
+      _offlineRetryTimer?.cancel();
+      _offlineRetryTimer = null;
+    }
+    notifyListeners();
+  }
 
   Future<void> _restoreCachedDishes() async {
     try {
@@ -160,6 +180,7 @@ class CanteenService extends ChangeNotifier {
   Future<void> fetchCanteens() async {
     try {
       final res = await api.getJson('/api/canteens');
+      _setOffline(false);
       if (res['success'] == true && res['canteens'] is List) {
         final list = (res['canteens'] as List<dynamic>)
             .whereType<Map>()
@@ -171,12 +192,15 @@ class CanteenService extends ChangeNotifier {
           _selectedCanteen = matched.isNotEmpty ? matched.first : list.first;
         }
       }
-    } catch (_) {}
+    } catch (_) {
+      _setOffline(true);
+    }
   }
 
   Future<void> fetchDishes() async {
     try {
       final res = await api.getJson('/api/dishes');
+      _setOffline(false);
       if (res['success'] == true && res['dishes'] is List) {
         final rawList = res['dishes'] as List<dynamic>;
         _dishes = rawList
@@ -190,6 +214,7 @@ class CanteenService extends ChangeNotifier {
       }
     } catch (_) {
       _lastError = 'Impossible de charger le menu en ligne.';
+      _setOffline(true);
     }
   }
 
@@ -212,6 +237,7 @@ class CanteenService extends ChangeNotifier {
     final cid = canteenId ?? _selectedCanteen.id;
     try {
       final res = await api.getJson('/api/queue/live?canteenId=${Uri.encodeComponent(cid)}');
+      _setOffline(false);
       if (res['success'] == true && res['snapshot'] is Map) {
         _radarSnapshot = QueueRadarSnapshot.fromJson(
           Map<String, dynamic>.from(res['snapshot']),
@@ -219,7 +245,9 @@ class CanteenService extends ChangeNotifier {
       } else if (res['canteenId'] != null) {
         _radarSnapshot = QueueRadarSnapshot.fromJson(res);
       }
-    } catch (_) {}
+    } catch (_) {
+      _setOffline(true);
+    }
   }
 
   Future<void> fetchAllCanteensRadarSummary() async {
@@ -676,6 +704,7 @@ class CanteenService extends ChangeNotifier {
 
   @override
   void dispose() {
+    _offlineRetryTimer?.cancel();
     stopRadarLive();
     super.dispose();
   }

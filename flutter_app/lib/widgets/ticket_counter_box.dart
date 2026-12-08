@@ -5,6 +5,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../models/models.dart';
 import '../services/ticket_service.dart';
 import '../theme/app_theme.dart';
+import 'ios_motion_kit.dart';
 
 class _LiveServiceWindow {
   final bool isOpen;
@@ -254,15 +255,28 @@ class _TicketCounterBoxState extends State<TicketCounterBox> {
                           ),
                         ),
                         const SizedBox(width: 8),
-                        Text(
-                          _serviceWindow.isOpen ? 'Ouvert' : 'Fermé',
-                          style: TextStyle(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w700,
-                            color: _serviceWindow.isOpen
-                                ? const Color(0xFF047857)
-                                : const Color(0xFF71717A),
-                          ),
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            IosLiveSignalDot(
+                              color: _serviceWindow.isOpen
+                                  ? const Color(0xFF10B981)
+                                  : const Color(0xFF71717A),
+                              size: 7,
+                              active: _serviceWindow.isOpen,
+                            ),
+                            const SizedBox(width: 4),
+                            Text(
+                              _serviceWindow.isOpen ? 'Ouvert' : 'Fermé',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w700,
+                                color: _serviceWindow.isOpen
+                                    ? const Color(0xFF047857)
+                                    : const Color(0xFF71717A),
+                              ),
+                            ),
+                          ],
                         ),
                       ],
                     ),
@@ -333,9 +347,11 @@ class _TicketCounterBoxState extends State<TicketCounterBox> {
                     Row(
                       children: [
                         Expanded(
-                          child: SizedBox(
-                            height: 48,
-                            child: ElevatedButton.icon(
+                          child: IosBounceTap(
+                            pressedScale: 0.94,
+                            child: SizedBox(
+                              height: 48,
+                              child: ElevatedButton.icon(
                               onPressed: () {
                                 HapticFeedback.lightImpact();
                                 widget.onOpenMyTickets();
@@ -349,12 +365,15 @@ class _TicketCounterBoxState extends State<TicketCounterBox> {
                                 padding: const EdgeInsets.symmetric(horizontal: 14),
                               ),
                             ),
+                            ),
                           ),
                         ),
                         const SizedBox(width: 10),
-                        SizedBox(
-                          height: 48,
-                          child: Material(
+                        IosBounceTap(
+                          pressedScale: 0.94,
+                          child: SizedBox(
+                            height: 48,
+                            child: Material(
                             color: const Color(0xFFF2F2F7),
                             shape: RoundedRectangleBorder(
                               borderRadius: BorderRadius.circular(16),
@@ -385,6 +404,7 @@ class _TicketCounterBoxState extends State<TicketCounterBox> {
                                 ),
                               ),
                             ),
+                          ),
                           ),
                         ),
                       ],
@@ -487,11 +507,13 @@ class _TicketCounterBoxState extends State<TicketCounterBox> {
                   return Expanded(
                     child: Padding(
                       padding: EdgeInsets.only(right: qty == 20 ? 0 : 6),
-                      child: GestureDetector(
-                        onTap: () {
-                          HapticFeedback.selectionClick();
-                          setState(() => _quantity = qty);
-                        },
+                      child: IosBounceTap(
+                        pressedScale: 0.91,
+                        child: GestureDetector(
+                          onTap: () {
+                            HapticFeedback.selectionClick();
+                            setState(() => _quantity = qty);
+                          },
                         child: Container(
                           height: 76,
                           decoration: BoxDecoration(
@@ -538,6 +560,7 @@ class _TicketCounterBoxState extends State<TicketCounterBox> {
                               ),
                             ],
                           ),
+                        ),
                         ),
                       ),
                     ),
@@ -634,11 +657,13 @@ class _TicketCounterBoxState extends State<TicketCounterBox> {
                   return Expanded(
                     child: Padding(
                       padding: EdgeInsets.only(right: m.id == 'djamo' ? 0 : 6),
-                      child: GestureDetector(
-                        onTap: () {
-                          HapticFeedback.selectionClick();
-                          setState(() => _selectedMethod = m.id);
-                        },
+                      child: IosBounceTap(
+                        pressedScale: 0.91,
+                        child: GestureDetector(
+                          onTap: () {
+                            HapticFeedback.selectionClick();
+                            setState(() => _selectedMethod = m.id);
+                          },
                         child: Container(
                           height: 74,
                           decoration: BoxDecoration(
@@ -667,6 +692,7 @@ class _TicketCounterBoxState extends State<TicketCounterBox> {
                             ],
                           ),
                         ),
+                        ),
                       ),
                     ),
                   );
@@ -676,9 +702,11 @@ class _TicketCounterBoxState extends State<TicketCounterBox> {
               const SizedBox(height: 16),
 
               // CTA Principal 56px
-              SizedBox(
-                height: 56,
-                child: ElevatedButton(
+              IosBounceTap(
+                pressedScale: 0.96,
+                child: SizedBox(
+                  height: 56,
+                  child: ElevatedButton(
                   onPressed: _isOrdering ? null : _handleQuickOrder,
                   style: ElevatedButton.styleFrom(
                     backgroundColor: AppTheme.primary,
@@ -709,6 +737,7 @@ class _TicketCounterBoxState extends State<TicketCounterBox> {
                             const Icon(Icons.chevron_right_rounded, size: 20),
                           ],
                         ),
+                  ),
                 ),
               ),
             ],
@@ -736,7 +765,9 @@ class _StepperBtn extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Material(
+    return IosBounceTap(
+      pressedScale: 0.86,
+      child: Material(
       color: bgColor,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(12),
@@ -750,6 +781,7 @@ class _StepperBtn extends StatelessWidget {
           height: 44,
           child: Icon(icon, size: 18, color: fgColor),
         ),
+      ),
       ),
     );
   }

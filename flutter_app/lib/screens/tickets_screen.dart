@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import '../services/auth_service.dart';
 import '../services/ticket_service.dart';
 import '../theme/app_theme.dart';
+import '../widgets/ios_motion_kit.dart';
 import '../widgets/passage_tourniquet_card.dart';
 import '../widgets/ticket_widgets.dart';
 
@@ -94,9 +95,11 @@ class _TicketsScreenState extends State<TicketsScreen> {
                 Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Material(
-                      color: c.surface,
-                      shape: RoundedRectangleBorder(
+                    IosBounceTap(
+                      pressedScale: 0.92,
+                      child: Material(
+                        color: c.surface,
+                        shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(22),
                         side: BorderSide(color: c.border),
                       ),
@@ -141,11 +144,14 @@ class _TicketsScreenState extends State<TicketsScreen> {
                           ),
                         ),
                       ),
+                      ),
                     ),
                     const SizedBox(width: 6),
-                    Material(
-                      color: c.surface,
-                      shape: CircleBorder(side: BorderSide(color: c.border)),
+                    IosBounceTap(
+                      pressedScale: 0.88,
+                      child: Material(
+                        color: c.surface,
+                        shape: CircleBorder(side: BorderSide(color: c.border)),
                       child: InkWell(
                         customBorder: const CircleBorder(),
                         onTap: _syncing ? null : _sync,
@@ -163,11 +169,14 @@ class _TicketsScreenState extends State<TicketsScreen> {
                               : Icon(Icons.sync_rounded, size: 19, color: c.fg),
                         ),
                       ),
+                      ),
                     ),
                     if (validTickets.isNotEmpty) ...[
                       const SizedBox(width: 6),
-                      Material(
-                        color: AppTheme.primary,
+                      IosBounceTap(
+                        pressedScale: 0.92,
+                        child: Material(
+                          color: AppTheme.primary,
                         borderRadius: BorderRadius.circular(22),
                         child: InkWell(
                           borderRadius: BorderRadius.circular(22),
@@ -210,6 +219,7 @@ class _TicketsScreenState extends State<TicketsScreen> {
                             ),
                           ),
                         ),
+                        ),
                       ),
                     ],
                   ],
@@ -219,33 +229,17 @@ class _TicketsScreenState extends State<TicketsScreen> {
 
             const SizedBox(height: 16),
 
-            // 3-Segment Orange Pill Filter: Valides (n) | Historique (n) | Tous (n)
-            Container(
-              padding: const EdgeInsets.all(5),
-              decoration: BoxDecoration(
-                color: c.surface,
-                borderRadius: BorderRadius.circular(18),
-                border: Border.all(color: c.border),
-              ),
-              child: Row(
-                children: [
-                  _FilterTabBtn(
-                    label: 'Valides (${validTickets.length})',
-                    active: _filterIndex == 0,
-                    onTap: () => setState(() => _filterIndex = 0),
-                  ),
-                  _FilterTabBtn(
-                    label: 'Historique (${usedTickets.length})',
-                    active: _filterIndex == 1,
-                    onTap: () => setState(() => _filterIndex = 1),
-                  ),
-                  _FilterTabBtn(
-                    label: 'Tous (${allTickets.length})',
-                    active: _filterIndex == 2,
-                    onTap: () => setState(() => _filterIndex = 2),
-                  ),
-                ],
-              ),
+            // True gliding 3-Segment Orange Pill Filter: Valides (n) | Historique (n) | Tous (n)
+            SlidingSegmentPill(
+              items: [
+                SlidingSegmentItem(label: 'Valides (${validTickets.length})'),
+                SlidingSegmentItem(label: 'Historique (${usedTickets.length})'),
+                SlidingSegmentItem(label: 'Tous (${allTickets.length})'),
+              ],
+              selectedIndex: _filterIndex,
+              onChanged: (idx) => setState(() => _filterIndex = idx),
+              height: 44,
+              fontSize: 13.5,
             ),
 
             const SizedBox(height: 14),
@@ -258,8 +252,18 @@ class _TicketsScreenState extends State<TicketsScreen> {
 
             const SizedBox(height: 16),
 
-            if (displayed.isEmpty)
-              IosCard(
+            IosSwapPresence(
+              contentKey: '$_filterIndex-${displayed.length}-$_syncing',
+              child: (_syncing && allTickets.isEmpty)
+                  ? const Column(
+                      children: [
+                        IosCardSkeleton(height: 112, borderRadius: 24),
+                        SizedBox(height: 12),
+                        IosCardSkeleton(height: 112, borderRadius: 24),
+                      ],
+                    )
+                  : displayed.isEmpty
+                      ? IosCard(
                 padding: const EdgeInsets.symmetric(
                   horizontal: 24,
                   vertical: 34,
@@ -307,26 +311,29 @@ class _TicketsScreenState extends State<TicketsScreen> {
                     ),
                     if (_filterIndex == 0 && widget.onGoToHomeBuy != null) ...[
                       const SizedBox(height: 20),
-                      SizedBox(
-                        width: double.infinity,
-                        height: 54,
-                        child: ElevatedButton(
-                          onPressed: () {
-                            HapticFeedback.lightImpact();
-                            widget.onGoToHomeBuy!();
-                          },
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: AppTheme.primary,
-                            foregroundColor: Colors.white,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(20),
+                      IosBounceTap(
+                        pressedScale: 0.96,
+                        child: SizedBox(
+                          width: double.infinity,
+                          height: 54,
+                          child: ElevatedButton(
+                            onPressed: () {
+                              HapticFeedback.lightImpact();
+                              widget.onGoToHomeBuy!();
+                            },
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: AppTheme.primary,
+                              foregroundColor: Colors.white,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(20),
+                              ),
                             ),
-                          ),
-                          child: const Text(
-                            'Acheter des tickets',
-                            style: TextStyle(
-                              fontSize: 16.5,
-                              fontWeight: FontWeight.w700,
+                            child: const Text(
+                              'Acheter des tickets',
+                              style: TextStyle(
+                                fontSize: 16.5,
+                                fontWeight: FontWeight.w700,
+                              ),
                             ),
                           ),
                         ),
@@ -335,82 +342,43 @@ class _TicketsScreenState extends State<TicketsScreen> {
                   ],
                 ),
               )
-            else
-              for (final ticket in displayed)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 14),
-                  child: IosBounceTap(
-                    child: IvoryVoucherCard(
-                      ticket: ticket,
-                      canvasBg: c.bg,
-                      onOpen: () => showTicketVisualModal(
-                        context: context,
-                        ticket: ticket,
-                        ticketService: widget.ticketService,
-                        authService: widget.authService,
-                        onOpenTransfer: ticket.isValid
-                            ? () => showTransferTicketDialog(
-                                  context: context,
-                                  ticketService: widget.ticketService,
-                                  initialTicket: ticket,
-                                )
-                            : null,
-                      ),
-                      onTransfer: ticket.isValid
-                          ? () => showTransferTicketDialog(
-                                context: context,
-                                ticketService: widget.ticketService,
-                                initialTicket: ticket,
-                              )
-                          : null,
-                    ),
-                  ),
-                ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _FilterTabBtn extends StatelessWidget {
-  final String label;
-  final bool active;
-  final VoidCallback onTap;
-  const _FilterTabBtn({
-    required this.label,
-    required this.active,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final c = context.pColors;
-    return Expanded(
-      child: GestureDetector(
-        onTap: () {
-          HapticFeedback.selectionClick();
-          onTap();
-        },
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 200),
-          curve: Curves.easeOutCubic,
-          height: 44,
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            color: active ? AppTheme.primary : Colors.transparent,
-            borderRadius: BorderRadius.circular(13),
-          ),
-          child: Text(
-            label,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              fontSize: 14,
-              fontWeight: FontWeight.w700,
-              color: active ? Colors.white : c.fgSecondary,
+                      : Column(
+                          children: [
+                            for (final ticket in displayed)
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 14),
+                                child: IosBounceTap(
+                                  pressedScale: 0.96,
+                                  child: IvoryVoucherCard(
+                                    ticket: ticket,
+                                    canvasBg: c.bg,
+                                    onOpen: () => showTicketVisualModal(
+                                      context: context,
+                                      ticket: ticket,
+                                      ticketService: widget.ticketService,
+                                      authService: widget.authService,
+                                      onOpenTransfer: ticket.isValid
+                                          ? () => showTransferTicketDialog(
+                                                context: context,
+                                                ticketService: widget.ticketService,
+                                                initialTicket: ticket,
+                                              )
+                                          : null,
+                                    ),
+                                    onTransfer: ticket.isValid
+                                        ? () => showTransferTicketDialog(
+                                              context: context,
+                                              ticketService: widget.ticketService,
+                                              initialTicket: ticket,
+                                            )
+                                        : null,
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
             ),
-          ),
+          ],
         ),
       ),
     );

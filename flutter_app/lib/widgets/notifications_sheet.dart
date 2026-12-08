@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import '../models/models.dart';
 import '../services/push_service.dart';
 import '../theme/app_theme.dart';
+import 'ios_motion_kit.dart';
 
 Future<void> showNotificationsSheet({
   required BuildContext context,
@@ -266,7 +267,13 @@ class _NotificationsSheetBodyState extends State<_NotificationsSheetBody> {
                           ),
                         ),
                       ],
-                      if (items.isEmpty)
+                      if (isSyncing && items.isEmpty) ...[
+                        const IosCardSkeleton(height: 82, borderRadius: 20),
+                        const SizedBox(height: 10),
+                        const IosCardSkeleton(height: 82, borderRadius: 20),
+                        const SizedBox(height: 10),
+                        const IosCardSkeleton(height: 82, borderRadius: 20),
+                      ] else if (items.isEmpty)
                         Padding(
                           padding: const EdgeInsets.symmetric(vertical: 34, horizontal: 16),
                           child: Column(

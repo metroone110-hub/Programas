@@ -78,7 +78,9 @@ class ProgramasNavbar extends StatelessWidget {
               for (final canteen in canteens)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 6),
-                  child: Material(
+                  child: IosBounceTap(
+                    pressedScale: 0.96,
+                    child: Material(
                     color: canteen.id == selectedCanteen.id
                         ? AppTheme.primary.withValues(alpha: 0.12)
                         : c.bg,
@@ -122,6 +124,7 @@ class ProgramasNavbar extends StatelessWidget {
                         ),
                       ),
                     ),
+                  ),
                   ),
                 ),
             ],
@@ -186,9 +189,11 @@ class ProgramasNavbar extends StatelessWidget {
                             ),
                           ),
                           const SizedBox(height: 1),
-                          GestureDetector(
-                            onTap: () => _openCanteenPicker(context),
-                            child: Row(
+                          IosBounceTap(
+                            pressedScale: 0.95,
+                            child: GestureDetector(
+                              onTap: () => _openCanteenPicker(context),
+                              child: Row(
                               mainAxisSize: MainAxisSize.min,
                               children: [
                                 Flexible(
@@ -210,6 +215,7 @@ class ProgramasNavbar extends StatelessWidget {
                                   color: c.fgSecondary,
                                 ),
                               ],
+                            ),
                             ),
                           ),
                         ],
@@ -285,10 +291,12 @@ class ProgramasNavbar extends StatelessWidget {
                   ],
                   if (cartCount > 0) ...[
                     const SizedBox(width: 7),
-                    Stack(
-                      clipBehavior: Clip.none,
-                      children: [
-                        Material(
+                    IosBounceTap(
+                      pressedScale: 0.88,
+                      child: Stack(
+                        clipBehavior: Clip.none,
+                        children: [
+                          Material(
                           color: AppTheme.primary,
                           shape: const CircleBorder(),
                           child: InkWell(
@@ -327,6 +335,7 @@ class ProgramasNavbar extends StatelessWidget {
                           ),
                         ),
                       ],
+                    ),
                     ),
                   ],
                   const SizedBox(width: 7),
@@ -379,7 +388,9 @@ class _NavCircleBtn extends StatelessWidget {
     final c = context.pColors;
     return Tooltip(
       message: tooltip,
-      child: Material(
+      child: IosBounceTap(
+        pressedScale: 0.88,
+        child: Material(
         color: c.surface,
         shape: CircleBorder(side: BorderSide(color: c.border, width: 1)),
         child: InkWell(
@@ -390,6 +401,7 @@ class _NavCircleBtn extends StatelessWidget {
             height: 38,
             child: Icon(icon, color: iconColor, size: 18),
           ),
+        ),
         ),
       ),
     );

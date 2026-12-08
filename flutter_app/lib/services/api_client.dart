@@ -8,7 +8,7 @@ class ApiClient {
     defaultValue: 'https://programas-upgc.metroone110.workers.dev',
   );
 
-  static const String nativeUserAgent = 'ProgramasAndroid/2.4.9 (Android; CROU-Korhogo)';
+  static const String nativeUserAgent = 'ProgramasAndroid/2.4.10 (Android; CROU-Korhogo)';
   static const Duration defaultTimeout = Duration(seconds: 22);
 
   final http.Client _client = http.Client();

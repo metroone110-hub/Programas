@@ -523,31 +523,88 @@ class IosBouncingScrollBehavior extends MaterialScrollBehavior {
   }
 }
 
-/// Apple spring tap scale (0.96, 150ms easeOutCubic) inspired by iOS icons/cards.
+/// Apple spring tap scale (fast inward press -> elastic overshoot rebound) inspired by iOS controls.
 /// Uses Listener so it never competes with child GestureDetectors or InkWells.
 class IosBounceTap extends StatefulWidget {
   final Widget child;
+  final double pressedScale;
+  final bool enabled;
 
-  const IosBounceTap({super.key, required this.child});
+  const IosBounceTap({
+    super.key,
+    required this.child,
+    this.pressedScale = 0.945,
+    this.enabled = true,
+  });
 
   @override
   State<IosBounceTap> createState() => _IosBounceTapState();
 }
 
-class _IosBounceTapState extends State<IosBounceTap> {
-  double _scale = 1.0;
+class _IosBounceTapState extends State<IosBounceTap>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _ctrl;
+  late Animation<double> _scaleAnim;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 260),
+      reverseDuration: const Duration(milliseconds: 85),
+      value: 1.0,
+    );
+    _scaleAnim = const AlwaysStoppedAnimation<double>(1.0);
+  }
+
+  void _pressIn() {
+    if (!widget.enabled) return;
+    _scaleAnim = Tween<double>(
+      begin: _scaleAnim.value,
+      end: widget.pressedScale,
+    ).animate(
+      CurvedAnimation(parent: _ctrl, curve: Curves.easeOutCubic),
+    );
+    _ctrl
+      ..duration = const Duration(milliseconds: 85)
+      ..forward(from: 0);
+  }
+
+  void _releaseOut() {
+    if (!widget.enabled) return;
+    _scaleAnim = Tween<double>(
+      begin: _scaleAnim.value,
+      end: 1.0,
+    ).animate(
+      CurvedAnimation(parent: _ctrl, curve: Curves.easeOutBack),
+    );
+    _ctrl
+      ..duration = const Duration(milliseconds: 260)
+      ..forward(from: 0);
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
+    if (!widget.enabled) return widget.child;
     return Listener(
       behavior: HitTestBehavior.translucent,
-      onPointerDown: (_) => setState(() => _scale = 0.96),
-      onPointerUp: (_) => setState(() => _scale = 1.0),
-      onPointerCancel: (_) => setState(() => _scale = 1.0),
-      child: AnimatedScale(
-        scale: _scale,
-        duration: const Duration(milliseconds: 150),
-        curve: Curves.easeOutCubic,
+      onPointerDown: (_) => _pressIn(),
+      onPointerUp: (_) => _releaseOut(),
+      onPointerCancel: (_) => _releaseOut(),
+      child: AnimatedBuilder(
+        animation: _ctrl,
+        builder: (_, child) => Transform.scale(
+          scale: _scaleAnim.value,
+          alignment: Alignment.center,
+          child: child,
+        ),
         child: widget.child,
       ),
     );

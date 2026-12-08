@@ -11,6 +11,7 @@ import '../services/ticket_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/crouk_gallery_about.dart';
 import '../widgets/dish_widgets.dart';
+import '../widgets/ios_motion_kit.dart';
 import '../widgets/live_weather_sky.dart';
 import '../widgets/mystery_dish_game_card.dart';
 import '../widgets/notifications_sheet.dart';
@@ -51,6 +52,10 @@ class HomeScreen extends StatefulWidget {
 class _HomeScreenState extends State<HomeScreen> {
   int _tabIndex = 0; // 0 = Accueil, 1 = Menu, 2 = Radar, 3 = Tickets, 4 = Profil
   String _selectedMealType = 'dejeuner';
+  String _selectedCategory = 'all';
+  String _menuSearchQuery = '';
+  final TextEditingController _menuSearchCtrl = TextEditingController();
+  final ValueNotifier<double> _scrollProgress = ValueNotifier<double>(0.0);
 
   // Profile editor state
   bool _editingProfile = false;
@@ -82,6 +87,8 @@ class _HomeScreenState extends State<HomeScreen> {
       widget.pushService.onNavigateUrl = null;
     }
     _campusCtrl.dispose();
+    _menuSearchCtrl.dispose();
+    _scrollProgress.dispose();
     super.dispose();
   }
 
@@ -469,27 +476,56 @@ class _HomeScreenState extends State<HomeScreen> {
                 isDark: widget.themeController.isDark,
                 onToggleTheme: widget.themeController.toggle,
               ),
+              ValueListenableBuilder<double>(
+                valueListenable: _scrollProgress,
+                builder: (_, progress, __) => IosScrollProgressBar(progress: progress),
+              ),
+              OfflineModeBanner(
+                isOffline: widget.canteenService.isOffline,
+                isRetrying: widget.canteenService.isLoading,
+                onRetry: () => widget.canteenService.refreshAll(),
+              ),
               Expanded(
-                child: IndexedStack(
-                  index: _tabIndex,
-                  children: [
-                    _buildAccueilTab(),
-                    _buildMenuTab(),
-                    RadarTabView(canteenService: widget.canteenService),
-                    TicketsScreen(
-                      authService: widget.authService,
-                      ticketService: widget.ticketService,
-                      onGoToHomeBuy: () => setState(() => _tabIndex = 0),
-                    ),
-                    _buildProfilTab(),
-                  ],
+                child: NotificationListener<ScrollNotification>(
+                  onNotification: (notif) {
+                    if (notif is ScrollUpdateNotification &&
+                        notif.metrics.axis == Axis.vertical &&
+                        notif.depth == 0) {
+                      final max = notif.metrics.maxScrollExtent;
+                      final next = max > 20 ? (notif.metrics.pixels / max).clamp(0.0, 1.0) : 0.0;
+                      if ((next - _scrollProgress.value).abs() > 0.01) {
+                        _scrollProgress.value = next;
+                      }
+                    }
+                    return false;
+                  },
+                  child: IndexedStack(
+                    index: _tabIndex,
+                    children: [
+                      _buildAccueilTab(),
+                      _buildMenuTab(),
+                      RadarTabView(canteenService: widget.canteenService),
+                      TicketsScreen(
+                        authService: widget.authService,
+                        ticketService: widget.ticketService,
+                        onGoToHomeBuy: () => setState(() {
+                          _tabIndex = 0;
+                          _scrollProgress.value = 0.0;
+                        }),
+                      ),
+                      _buildProfilTab(),
+                    ],
+                  ),
                 ),
               ),
             ],
           ),
           bottomNavigationBar: ProgramasBottomNav(
             activeIndex: _tabIndex,
-            onSelect: (i) => setState(() => _tabIndex = i),
+            onSelect: (i) => setState(() {
+              _tabIndex = i;
+              _scrollProgress.value = 0.0;
+            }),
             validTicketsCount: validCount,
             radarActiveCount: radarCount,
           ),
@@ -559,69 +595,75 @@ class _HomeScreenState extends State<HomeScreen> {
                 const SizedBox(height: 16),
 
                 // Compact Live Radar 65m Banner Card (App.tsx lines 1735-1775)
-                IosCard(
-                  padding: const EdgeInsets.all(16),
-                  child: Row(
-                    children: [
-                      Container(
-                        width: 44,
-                        height: 44,
-                        decoration: BoxDecoration(
-                          color: statusDotColor.withValues(alpha: 0.14),
-                          borderRadius: BorderRadius.circular(15),
-                        ),
-                        child: Icon(Icons.radar_rounded, color: statusDotColor, size: 22),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(
+                if (widget.canteenService.isLoading && radar == null)
+                  const IosCardSkeleton(height: 86, borderRadius: 26)
+                else
+                  IosBounceTap(
+                    pressedScale: 0.97,
+                    child: IosCard(
+                      padding: const EdgeInsets.all(16),
+                      child: Row(
+                        children: [
+                          Container(
+                            width: 44,
+                            height: 44,
+                            decoration: BoxDecoration(
+                              color: statusDotColor.withValues(alpha: 0.14),
+                              borderRadius: BorderRadius.circular(15),
+                            ),
+                            child: Icon(Icons.radar_rounded, color: statusDotColor, size: 22),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Container(
-                                  width: 7,
-                                  height: 7,
-                                  decoration: BoxDecoration(
-                                    color: statusDotColor,
-                                    shape: BoxShape.circle,
-                                  ),
+                                Row(
+                                  children: [
+                                    IosLiveSignalDot(color: statusDotColor, size: 7.5),
+                                    const SizedBox(width: 4),
+                                    Flexible(
+                                      child: Text(
+                                        'Radar 65 m · Temps réel',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w800, letterSpacing: -0.2, color: c.fg),
+                                      ),
+                                    ),
+                                  ],
                                 ),
-                                const SizedBox(width: 6),
+                                const SizedBox(height: 3),
                                 Text(
-                                  'Radar 65 m · Temps réel',
-                                  style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w800, letterSpacing: -0.2, color: c.fg),
+                                  activeCount > 0
+                                      ? '$activeCount étudiant(s) · ~$waitMin min · Midi ${canteen.openingHoursDejeuner}'
+                                      : 'File fluide (~$waitMin min) · Midi ${canteen.openingHoursDejeuner}',
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w500, color: c.fgSecondary),
                                 ),
                               ],
                             ),
-                            const SizedBox(height: 3),
-                            Text(
-                              activeCount > 0
-                                  ? '$activeCount étudiant(s) · ~$waitMin min · Midi ${canteen.openingHoursDejeuner}'
-                                  : 'File fluide (~$waitMin min) · Midi ${canteen.openingHoursDejeuner}',
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w500, color: c.fgSecondary),
+                          ),
+                          const SizedBox(width: 8),
+                          IosBounceTap(
+                            pressedScale: 0.90,
+                            child: ElevatedButton(
+                              onPressed: () {
+                                HapticFeedback.lightImpact();
+                                setState(() => _tabIndex = 2);
+                              },
+                              style: ElevatedButton.styleFrom(
+                                minimumSize: const Size(44, 44),
+                                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                              ),
+                              child: const Text('Carte', style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700)),
                             ),
-                          ],
-                        ),
+                          ),
+                        ],
                       ),
-                      const SizedBox(width: 8),
-                      ElevatedButton(
-                        onPressed: () {
-                          HapticFeedback.lightImpact();
-                          setState(() => _tabIndex = 2);
-                        },
-                        style: ElevatedButton.styleFrom(
-                          minimumSize: const Size(44, 44),
-                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                        ),
-                        child: const Text('Carte', style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700)),
-                      ),
-                    ],
+                    ),
                   ),
-                ),
 
                 const SizedBox(height: 16),
 
@@ -641,9 +683,27 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget _buildMenuTab() {
     final c = context.pColors;
     final canteen = widget.canteenService.selectedCanteen;
-    final filteredDishes = widget.canteenService.dishes
-        .where((d) => d.mealType == _selectedMealType)
-        .toList();
+    final q = _menuSearchQuery.trim().toLowerCase();
+    final filteredDishes = widget.canteenService.dishes.where((d) {
+      if (d.mealType != _selectedMealType) return false;
+      if (_selectedCategory != 'all' && d.category != _selectedCategory) return false;
+      if (q.isNotEmpty) {
+        final hay = '${d.name} ${d.description}'.toLowerCase();
+        if (!hay.contains(q)) return false;
+      }
+      return true;
+    }).toList();
+
+    const categories = [
+      (id: 'all', label: 'Tous'),
+      (id: 'plat_principal', label: 'Plats chauds'),
+      (id: 'entree', label: 'Entrées'),
+      (id: 'dessert', label: 'Desserts'),
+      (id: 'boisson', label: 'Boissons'),
+    ];
+
+    final isInitialLoading = widget.canteenService.isLoading && widget.canteenService.dishes.isEmpty;
+    final swapKey = '$_selectedMealType|$_selectedCategory|$q|${isInitialLoading ? "loading" : filteredDishes.length}';
 
     return RefreshIndicator(
       color: AppTheme.primary,
@@ -655,144 +715,253 @@ class _HomeScreenState extends State<HomeScreen> {
           physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
           padding: const EdgeInsets.fromLTRB(16, 16, 16, 110),
           children: [
-          // Large Menu Title Header
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Menu du jour',
-                      style: TextStyle(
-                        fontSize: 34,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: -0.6,
-                        height: 1.05,
-                        color: c.fg,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      '200 FCFA avec votre ticket CROU · ${canteen.name}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, letterSpacing: -0.2, color: c.fgSecondary),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 8),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                decoration: BoxDecoration(
-                  color: c.surface,
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(color: c.border),
-                ),
-                child: Text(
-                  '${filteredDishes.length} plat${filteredDishes.length > 1 ? 's' : ''}',
-                  style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800, color: c.fg),
-                ),
-              ),
-            ],
-          ),
-
-          const SizedBox(height: 14),
-
-          // Orange-pill Midi / Soir segmented switcher
-          Container(
-            padding: const EdgeInsets.all(5),
-            decoration: BoxDecoration(
-              color: c.surface,
-              borderRadius: BorderRadius.circular(18),
-              border: Border.all(color: c.border),
-            ),
-            child: Row(
+            // Large Menu Title Header
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
               children: [
-                _MealSwitchPill(
-                  label: 'Midi · 11h30',
-                  active: _selectedMealType == 'dejeuner',
-                  onTap: () => setState(() => _selectedMealType = 'dejeuner'),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Menu du jour',
+                        style: TextStyle(
+                          fontSize: 34,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: -0.6,
+                          height: 1.05,
+                          color: c.fg,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        '200 FCFA avec votre ticket CROU · ${canteen.name}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, letterSpacing: -0.2, color: c.fgSecondary),
+                      ),
+                    ],
+                  ),
                 ),
-                _MealSwitchPill(
-                  label: 'Soir · 18h30',
-                  active: _selectedMealType == 'diner',
-                  onTap: () => setState(() => _selectedMealType = 'diner'),
+                const SizedBox(width: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: c.surface,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: c.border),
+                  ),
+                  child: Text(
+                    '${filteredDishes.length} plat${filteredDishes.length > 1 ? 's' : ''}',
+                    style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800, color: c.fg),
+                  ),
                 ),
               ],
             ),
-          ),
 
-          const SizedBox(height: 16),
+            const SizedBox(height: 14),
 
-          if (widget.canteenService.isLoading && filteredDishes.isEmpty)
-            const Padding(
-              padding: EdgeInsets.symmetric(vertical: 48),
-              child: Center(child: CircularProgressIndicator(color: AppTheme.primary)),
-            )
-          else if (filteredDishes.isEmpty)
-            IosCard(
-              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 34),
-              child: Column(
-                children: [
-                  Container(
-                    width: 60,
-                    height: 60,
-                    decoration: BoxDecoration(
-                      color: AppTheme.primary.withValues(alpha: 0.12),
-                      shape: BoxShape.circle,
-                    ),
-                    child: const Icon(Icons.restaurant_outlined, size: 28, color: AppTheme.primary),
-                  ),
-                  const SizedBox(height: 12),
-                  Text(
-                    'Aucun plat publié pour le ${_selectedMealType == 'dejeuner' ? 'service du Midi' : 'service du Soir'}.',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: c.fgSecondary),
-                  ),
-                ],
-              ),
-            )
-          else
-            GridView.builder(
-              shrinkWrap: true,
-              physics: const NeverScrollableScrollPhysics(),
-              itemCount: filteredDishes.length,
-              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: 2,
-                mainAxisSpacing: 12,
-                crossAxisSpacing: 12,
-                childAspectRatio: 0.53,
-              ),
-              itemBuilder: (_, idx) {
-                final dish = filteredDishes[idx];
-                return DishCard(
-                  dish: dish,
-                  ratingSummary: widget.canteenService.ratingForDish(dish),
-                  onSelectDetail: () => showDishDetailModal(
-                    context: context,
-                    dish: dish,
-                    canteenService: widget.canteenService,
-                    ticketService: widget.ticketService,
-                    onTicketPurchased: () => setState(() => _tabIndex = 3),
-                  ),
-                  onQuickAdd: dish.isAvailable
-                      ? () {
-                          widget.canteenService.addToCart(dish);
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(
-                              content: Text('${dish.name} ajouté au panier.'),
-                              duration: const Duration(seconds: 2),
-                            ),
-                          );
-                        }
-                      : null,
-                );
-              },
+            // True gliding orange-pill Midi / Soir segmented switcher
+            SlidingSegmentPill(
+              items: const [
+                SlidingSegmentItem(label: 'Midi · 11h30'),
+                SlidingSegmentItem(label: 'Soir · 18h30'),
+              ],
+              selectedIndex: _selectedMealType == 'dejeuner' ? 0 : 1,
+              onChanged: (idx) => setState(() {
+                _selectedMealType = idx == 0 ? 'dejeuner' : 'diner';
+              }),
+              height: 44,
+              fontSize: 14.5,
             ),
-        ],
+
+            const SizedBox(height: 12),
+
+            // Search Input matching PWA
+            Container(
+              decoration: BoxDecoration(
+                color: c.surface,
+                borderRadius: BorderRadius.circular(18),
+                border: Border.all(color: c.border),
+              ),
+              child: TextField(
+                controller: _menuSearchCtrl,
+                onChanged: (v) => setState(() => _menuSearchQuery = v),
+                style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: c.fg),
+                decoration: InputDecoration(
+                  hintText: 'Rechercher un plat...',
+                  hintStyle: TextStyle(fontSize: 15, color: c.fgTertiary, fontWeight: FontWeight.w500),
+                  prefixIcon: Icon(Icons.search_rounded, color: c.fgSecondary, size: 20),
+                  suffixIcon: _menuSearchQuery.isNotEmpty
+                      ? IconButton(
+                          onPressed: () {
+                            _menuSearchCtrl.clear();
+                            setState(() => _menuSearchQuery = '');
+                          },
+                          icon: Icon(Icons.close_rounded, size: 18, color: c.fgSecondary),
+                        )
+                      : null,
+                  filled: false,
+                  border: InputBorder.none,
+                  enabledBorder: InputBorder.none,
+                  focusedBorder: InputBorder.none,
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+                ),
+              ),
+            ),
+
+            const SizedBox(height: 10),
+
+            // Horizontal category filter pills with spring tap
+            SizedBox(
+              height: 40,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                physics: const BouncingScrollPhysics(),
+                itemCount: categories.length,
+                separatorBuilder: (_, __) => const SizedBox(width: 8),
+                itemBuilder: (_, idx) {
+                  final cat = categories[idx];
+                  final active = _selectedCategory == cat.id;
+                  return IosBounceTap(
+                    pressedScale: 0.92,
+                    child: GestureDetector(
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        setState(() => _selectedCategory = cat.id);
+                      },
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 220),
+                        curve: const Cubic(0.22, 1.20, 0.36, 1.0),
+                        padding: const EdgeInsets.symmetric(horizontal: 16),
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color: active ? AppTheme.primary : c.surface,
+                          borderRadius: BorderRadius.circular(20),
+                          border: Border.all(color: active ? AppTheme.primary : c.border),
+                          boxShadow: active
+                              ? [
+                                  BoxShadow(
+                                    color: AppTheme.primary.withValues(alpha: 0.25),
+                                    blurRadius: 10,
+                                    offset: const Offset(0, 3),
+                                  ),
+                                ]
+                              : null,
+                        ),
+                        child: Text(
+                          cat.label,
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w700,
+                            color: active ? Colors.white : c.fg,
+                          ),
+                        ),
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+
+            const SizedBox(height: 16),
+
+            // Shimmer skeletons / Empty / Grid wrapped in SwapPresence
+            IosSwapPresence(
+              contentKey: swapKey,
+              child: isInitialLoading
+                  ? const IosDishSkeletonGrid(count: 4)
+                  : filteredDishes.isEmpty
+                      ? IosCard(
+                          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 34),
+                          child: Column(
+                            children: [
+                              Container(
+                                width: 60,
+                                height: 60,
+                                decoration: BoxDecoration(
+                                  color: AppTheme.primary.withValues(alpha: 0.12),
+                                  shape: BoxShape.circle,
+                                ),
+                                child: const Icon(Icons.restaurant_outlined, size: 28, color: AppTheme.primary),
+                              ),
+                              const SizedBox(height: 12),
+                              Text(
+                                q.isNotEmpty
+                                    ? 'Aucun plat trouvé pour « $_menuSearchQuery ».'
+                                    : 'Aucun plat publié pour le ${_selectedMealType == 'dejeuner' ? 'service du Midi' : 'service du Soir'}.',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: c.fgSecondary),
+                              ),
+                              if (q.isEmpty &&
+                                  ((_selectedMealType == 'dejeuner' &&
+                                          widget.canteenService.dishes.any((d) => d.mealType == 'diner')) ||
+                                      (_selectedMealType == 'diner' &&
+                                          widget.canteenService.dishes.any((d) => d.mealType == 'dejeuner')))) ...[
+                                const SizedBox(height: 14),
+                                IosBounceTap(
+                                  child: OutlinedButton(
+                                    onPressed: () {
+                                      HapticFeedback.lightImpact();
+                                      setState(() {
+                                        _selectedMealType = _selectedMealType == 'dejeuner' ? 'diner' : 'dejeuner';
+                                      });
+                                    },
+                                    style: OutlinedButton.styleFrom(
+                                      minimumSize: const Size(44, 44),
+                                      side: BorderSide(color: c.border),
+                                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                                    ),
+                                    child: Text(
+                                      _selectedMealType == 'dejeuner'
+                                          ? 'Voir les plats du Soir'
+                                          : 'Voir les plats du Midi',
+                                      style: TextStyle(fontWeight: FontWeight.w700, color: c.fg),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        )
+                      : GridView.builder(
+                          shrinkWrap: true,
+                          physics: const NeverScrollableScrollPhysics(),
+                          itemCount: filteredDishes.length,
+                          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                            crossAxisCount: 2,
+                            mainAxisSpacing: 12,
+                            crossAxisSpacing: 12,
+                            childAspectRatio: 0.53,
+                          ),
+                          itemBuilder: (_, idx) {
+                            final dish = filteredDishes[idx];
+                            return DishCard(
+                              dish: dish,
+                              ratingSummary: widget.canteenService.ratingForDish(dish),
+                              onSelectDetail: () => showDishDetailModal(
+                                context: context,
+                                dish: dish,
+                                canteenService: widget.canteenService,
+                                ticketService: widget.ticketService,
+                                onTicketPurchased: () => setState(() => _tabIndex = 3),
+                              ),
+                              onQuickAdd: dish.isAvailable
+                                  ? () {
+                                      widget.canteenService.addToCart(dish);
+                                      ScaffoldMessenger.of(context).showSnackBar(
+                                        SnackBar(
+                                          content: Text('${dish.name} ajouté au panier.'),
+                                          duration: const Duration(seconds: 2),
+                                        ),
+                                      );
+                                    }
+                                  : null,
+                            );
+                          },
+                        ),
+            ),
+          ],
         ),
       ),
     );
@@ -956,7 +1125,9 @@ class _HomeScreenState extends State<HomeScreen> {
                   spacing: 8,
                   runSpacing: 8,
                   children: [
-                    OutlinedButton.icon(
+                    IosBounceTap(
+                      pressedScale: 0.94,
+                      child: OutlinedButton.icon(
                       style: OutlinedButton.styleFrom(
                         minimumSize: const Size(44, 44),
                         side: BorderSide(color: c.border),
@@ -980,6 +1151,7 @@ class _HomeScreenState extends State<HomeScreen> {
                                 : 'Ajouter une photo de profil',
                         style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: c.fg),
                       ),
+                    ),
                     ),
                     if ((user?.photoURL ?? '').trim().isNotEmpty)
                       TextButton.icon(
@@ -1116,27 +1288,23 @@ class _HomeScreenState extends State<HomeScreen> {
                             style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, letterSpacing: -0.2, color: c.fg),
                           ),
                         ),
-                        Container(
-                          padding: const EdgeInsets.all(3),
-                          decoration: BoxDecoration(
-                            color: c.bg,
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(color: c.border),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              _ThemeChoicePill(
-                                label: 'Blanc',
-                                active: !widget.themeController.isDark,
-                                onTap: () => widget.themeController.setTheme(ThemeMode.light),
-                              ),
-                              _ThemeChoicePill(
-                                label: 'Noir',
-                                active: widget.themeController.isDark,
-                                onTap: () => widget.themeController.setTheme(ThemeMode.dark),
-                              ),
+                        SizedBox(
+                          width: 132,
+                          child: SlidingSegmentPill(
+                            items: const [
+                              SlidingSegmentItem(label: 'Blanc'),
+                              SlidingSegmentItem(label: 'Noir'),
                             ],
+                            selectedIndex: widget.themeController.isDark ? 1 : 0,
+                            onChanged: (idx) => widget.themeController.setTheme(
+                              idx == 1 ? ThemeMode.dark : ThemeMode.light,
+                            ),
+                            height: 30,
+                            outerRadius: 12,
+                            pillRadius: 9,
+                            padding: 3,
+                            fontSize: 12.5,
+                            trackColor: c.bg,
                           ),
                         ),
                       ],
@@ -1336,44 +1504,6 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 }
 
-class _MealSwitchPill extends StatelessWidget {
-  final String label;
-  final bool active;
-  final VoidCallback onTap;
-
-  const _MealSwitchPill({required this.label, required this.active, required this.onTap});
-
-  @override
-  Widget build(BuildContext context) {
-    final c = context.pColors;
-    return Expanded(
-      child: GestureDetector(
-        onTap: () {
-          HapticFeedback.selectionClick();
-          onTap();
-        },
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 200),
-          height: 44,
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            color: active ? AppTheme.primary : Colors.transparent,
-            borderRadius: BorderRadius.circular(13),
-          ),
-          child: Text(
-            label,
-            style: TextStyle(
-              fontSize: 14.5,
-              fontWeight: FontWeight.w700,
-              color: active ? Colors.white : c.fgSecondary,
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
 class _MiniIdentityMeta extends StatelessWidget {
   final IconData icon;
   final String text;
@@ -1389,39 +1519,6 @@ class _MiniIdentityMeta extends StatelessWidget {
         const SizedBox(width: 5),
         Text(text, style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: c.fgSecondary)),
       ],
-    );
-  }
-}
-
-class _ThemeChoicePill extends StatelessWidget {
-  final String label;
-  final bool active;
-  final VoidCallback onTap;
-  const _ThemeChoicePill({required this.label, required this.active, required this.onTap});
-
-  @override
-  Widget build(BuildContext context) {
-    final c = context.pColors;
-    return GestureDetector(
-      onTap: () {
-        HapticFeedback.selectionClick();
-        onTap();
-      },
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
-        decoration: BoxDecoration(
-          color: active ? AppTheme.primary : Colors.transparent,
-          borderRadius: BorderRadius.circular(9),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            fontSize: 12,
-            fontWeight: FontWeight.w700,
-            color: active ? Colors.white : c.fgSecondary,
-          ),
-        ),
-      ),
     );
   }
 }
@@ -1447,7 +1544,9 @@ class _ProfileActionTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.pColors;
     final ic = iconColor ?? AppTheme.primary;
-    return InkWell(
+    return IosBounceTap(
+      pressedScale: 0.97,
+      child: InkWell(
       onTap: () {
         HapticFeedback.lightImpact();
         onTap();
@@ -1492,6 +1591,7 @@ class _ProfileActionTile extends StatelessWidget {
             Icon(Icons.chevron_right_rounded, size: 20, color: c.fgTertiary),
           ],
         ),
+      ),
       ),
     );
   }
