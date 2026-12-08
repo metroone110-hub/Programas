@@ -10,6 +10,7 @@ import '../services/api_client.dart';
 import '../services/auth_service.dart';
 import '../services/ticket_service.dart';
 import '../theme/app_theme.dart';
+import 'student_avatar.dart';
 
 /// Ivory security-paper ticket row matching `TicketsView.tsx`
 class IvoryVoucherCard extends StatelessWidget {
@@ -1136,127 +1137,496 @@ Future<void> showTransferTicketDialog({
     return;
   }
 
-  final ticket = initialTicket ?? valid.first;
-  final matCtrl = TextEditingController();
-  String? recipientPreview;
-  String? lookupError;
-  bool lookingUp = false;
-  bool sending = false;
-
-  await showDialog(
+  await showDialog<void>(
     context: context,
-    builder: (ctx) {
-      final c = ctx.pColors;
-      return StatefulBuilder(
-        builder: (ctx, setDlgState) => AlertDialog(
-          backgroundColor: c.surface,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
-          title: Text(
-            'Offrir un ticket à un camarade',
-            style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: c.fg),
-          ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text(
-                'Souche ${ticket.ticketNumber} (${ticket.dishName})',
-                style: TextStyle(fontSize: 12.5, color: c.fgSecondary),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: matCtrl,
-                textCapitalization: TextCapitalization.characters,
-                decoration: const InputDecoration(
-                  labelText: 'Matricule du bénéficiaire *',
-                  hintText: 'Ex : C10525200814',
+    builder: (ctx) => _TransferTicketDialog(
+      ticketService: ticketService,
+      validTickets: valid,
+      initialTicket: initialTicket,
+    ),
+  );
+}
+
+class _TransferTicketDialog extends StatefulWidget {
+  final TicketService ticketService;
+  final List<MealTicket> validTickets;
+  final MealTicket? initialTicket;
+
+  const _TransferTicketDialog({
+    required this.ticketService,
+    required this.validTickets,
+    this.initialTicket,
+  });
+
+  @override
+  State<_TransferTicketDialog> createState() => _TransferTicketDialogState();
+}
+
+class _TransferTicketDialogState extends State<_TransferTicketDialog> {
+  final TextEditingController _matCtrl = TextEditingController();
+  late String _selectedTicketNumber;
+  Timer? _debounce;
+
+  bool _lookingUp = false;
+  bool _hasSearched = false;
+  String? _foundMatricule;
+  String? _foundName;
+  String? _foundCampus;
+  String? _foundPhotoUrl;
+
+  bool _sending = false;
+  String? _errorMessage;
+
+  // Success screen state
+  String? _successRecipientName;
+  String? _successRecipientMat;
+  String? _successRecipientPhotoUrl;
+  String? _successTicketNumber;
+
+  @override
+  void initState() {
+    super.initState();
+    _selectedTicketNumber =
+        (widget.initialTicket != null && widget.initialTicket!.isValid)
+            ? widget.initialTicket!.ticketNumber
+            : widget.validTickets.first.ticketNumber;
+  }
+
+  @override
+  void dispose() {
+    _debounce?.cancel();
+    _matCtrl.dispose();
+    super.dispose();
+  }
+
+  void _onMatriculeChanged(String value) {
+    _debounce?.cancel();
+    final clean = value.trim().toUpperCase();
+    setState(() {
+      _errorMessage = null;
+      if (clean.length < 3) {
+        _lookingUp = false;
+        _hasSearched = false;
+        _foundMatricule = null;
+        _foundName = null;
+        _foundCampus = null;
+        _foundPhotoUrl = null;
+      }
+    });
+    if (clean.length < 3) return;
+
+    _debounce = Timer(const Duration(milliseconds: 400), () {
+      unawaited(_runLookup(clean));
+    });
+  }
+
+  Future<void> _runLookup(String cleanMat) async {
+    if (!mounted) return;
+    setState(() {
+      _lookingUp = true;
+      _hasSearched = false;
+    });
+    try {
+      final res = await widget.ticketService.lookupRecipient(cleanMat);
+      if (!mounted) return;
+      if (_matCtrl.text.trim().toUpperCase() != cleanMat) return;
+      setState(() {
+        _lookingUp = false;
+        _hasSearched = true;
+        if (res['found'] == true) {
+          _foundMatricule = (res['matricule'] ?? cleanMat).toString().toUpperCase();
+          _foundName = (res['displayName'] ?? 'Étudiant ($cleanMat)').toString();
+          _foundCampus = (res['campus'] ?? 'Campus UPGC Korhogo').toString();
+          final p = (res['photoURL'] ?? '').toString().trim();
+          _foundPhotoUrl = p.isNotEmpty ? p : null;
+        } else {
+          _foundMatricule = null;
+          _foundName = null;
+          _foundCampus = null;
+          _foundPhotoUrl = null;
+        }
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _lookingUp = false;
+        _hasSearched = true;
+        _foundMatricule = null;
+        _foundName = null;
+        _foundCampus = null;
+        _foundPhotoUrl = null;
+      });
+    }
+  }
+
+  Future<void> _submitTransfer() async {
+    final cleanMat = _matCtrl.text.trim().toUpperCase();
+    if (cleanMat.length < 4) {
+      setState(() => _errorMessage = 'Saisissez un matricule valide (au moins 4 caractères).');
+      return;
+    }
+    setState(() {
+      _sending = true;
+      _errorMessage = null;
+    });
+    final res = await widget.ticketService.transferTicket(
+      ticketNumber: _selectedTicketNumber,
+      recipientMatricule: cleanMat,
+    );
+    if (!mounted) return;
+    if (res['success'] == true) {
+      HapticFeedback.mediumImpact();
+      setState(() {
+        _sending = false;
+        _successTicketNumber = _selectedTicketNumber;
+        _successRecipientMat = (res['recipientMatricule'] ?? cleanMat).toString();
+        _successRecipientName = (res['recipientName'] ?? _foundName ?? 'Étudiant ($cleanMat)').toString();
+        final respPhoto = (res['recipientPhotoURL'] ?? '').toString().trim();
+        _successRecipientPhotoUrl = respPhoto.isNotEmpty ? respPhoto : _foundPhotoUrl;
+      });
+    } else {
+      HapticFeedback.heavyImpact();
+      setState(() {
+        _sending = false;
+        _errorMessage = (res['message'] ?? 'Transfert impossible.').toString();
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.pColors;
+
+    if (_successRecipientMat != null) {
+      return AlertDialog(
+        backgroundColor: c.surface,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(26)),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const SizedBox(height: 6),
+            Stack(
+              clipBehavior: Clip.none,
+              children: [
+                StudentAvatar(
+                  photoURL: _successRecipientPhotoUrl,
+                  displayName: _successRecipientName ?? 'Étudiant',
+                  size: 76,
+                  isCircle: true,
+                  borderColor: AppTheme.success.withValues(alpha: 0.3),
+                  borderWidth: 3,
                 ),
-                onChanged: (_) => setDlgState(() {
-                  recipientPreview = null;
-                  lookupError = null;
-                }),
-              ),
-              const SizedBox(height: 8),
-              TextButton(
-                onPressed: lookingUp
-                    ? null
-                    : () async {
-                        setDlgState(() {
-                          lookingUp = true;
-                          lookupError = null;
-                        });
-                        final res = await ticketService.lookupRecipient(matCtrl.text);
-                        setDlgState(() {
-                          lookingUp = false;
-                          if (res['found'] == true) {
-                            recipientPreview =
-                                '${res['displayName']} (${res['campus'] ?? 'UPGC'})';
-                          } else {
-                            lookupError = 'Matricule non encore enregistré dans l’annuaire.';
-                          }
-                        });
-                      },
-                child: Text(lookingUp ? 'Vérification...' : 'Vérifier l’identité du bénéficiaire'),
-              ),
-              if (recipientPreview != null)
-                Container(
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFECFDF5),
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Text(
-                    recipientPreview!,
-                    style: const TextStyle(
-                      color: Color(0xFF065F46),
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w700,
+                Positioned(
+                  bottom: -2,
+                  right: -2,
+                  child: Container(
+                    width: 28,
+                    height: 28,
+                    decoration: BoxDecoration(
+                      color: AppTheme.success,
+                      shape: BoxShape.circle,
+                      border: Border.all(color: c.surface, width: 2),
                     ),
+                    child: const Icon(Icons.check_rounded, color: Colors.white, size: 17),
                   ),
                 ),
-              if (lookupError != null)
-                Text(lookupError!, style: const TextStyle(color: AppTheme.danger, fontSize: 12)),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('Annuler'),
+              ],
             ),
-            ElevatedButton(
-              onPressed: sending
-                  ? null
-                  : () async {
-                      setDlgState(() => sending = true);
-                      final res = await ticketService.transferTicket(
-                        ticketNumber: ticket.ticketNumber,
-                        recipientMatricule: matCtrl.text,
-                      );
-                      if (!ctx.mounted) return;
-                      Navigator.pop(ctx);
-                      if (context.mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            content: Text((res['message'] ?? 'Opération terminée').toString()),
-                            backgroundColor:
-                                res['success'] == true ? AppTheme.success : AppTheme.danger,
-                          ),
-                        );
-                      }
-                    },
-              child: sending
-                  ? const SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2),
-                    )
-                  : const Text('Confirmer le don'),
+            const SizedBox(height: 16),
+            Text(
+              'Ticket transféré',
+              style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800, color: c.fg),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'Crédité immédiatement sur le compte de $_successRecipientName.',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 14, color: c.fgSecondary, height: 1.35),
+            ),
+            const SizedBox(height: 14),
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: c.bg,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: c.border),
+              ),
+              child: Column(
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text('Bénéficiaire :', style: TextStyle(fontSize: 13, color: c.fgSecondary)),
+                      Text(
+                        _successRecipientMat!,
+                        style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: c.fg),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text('N° série :', style: TextStyle(fontSize: 13, color: c.fgSecondary)),
+                      Text(
+                        _successTicketNumber ?? _selectedTicketNumber,
+                        style: const TextStyle(
+                          fontSize: 13,
+                          fontFamily: 'monospace',
+                          fontWeight: FontWeight.w800,
+                          color: AppTheme.primary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 18),
+            SizedBox(
+              width: double.infinity,
+              height: 48,
+              child: FilledButton(
+                style: FilledButton.styleFrom(backgroundColor: AppTheme.primary),
+                onPressed: () => Navigator.pop(context),
+                child: const Text('Terminer', style: TextStyle(fontWeight: FontWeight.w800)),
+              ),
             ),
           ],
         ),
       );
-    },
-  );
+    }
+
+    final cleanInput = _matCtrl.text.trim().toUpperCase();
+
+    return AlertDialog(
+      backgroundColor: c.surface,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(26)),
+      title: Row(
+        children: [
+          Container(
+            width: 38,
+            height: 38,
+            decoration: BoxDecoration(
+              color: AppTheme.primary,
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: const Icon(Icons.send_rounded, color: Colors.white, size: 19),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              'Offrir un ticket',
+              style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: c.fg),
+            ),
+          ),
+        ],
+      ),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (widget.validTickets.length == 1)
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: c.bg,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: c.border),
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            widget.validTickets.first.dishName,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: c.fg),
+                          ),
+                          Text(
+                            'N° ${widget.validTickets.first.ticketNumber}',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontFamily: 'monospace',
+                              color: c.fgSecondary,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const Text(
+                      '200 F',
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w800,
+                        color: AppTheme.primary,
+                      ),
+                    ),
+                  ],
+                ),
+              )
+            else
+              DropdownButtonFormField<String>(
+                value: _selectedTicketNumber,
+                isExpanded: true,
+                dropdownColor: c.surface,
+                decoration: InputDecoration(
+                  labelText: 'Ticket à offrir (${widget.validTickets.length})',
+                  filled: true,
+                  fillColor: c.bg,
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
+                ),
+                items: widget.validTickets
+                    .map(
+                      (t) => DropdownMenuItem(
+                        value: t.ticketNumber,
+                        child: Text(
+                          '${t.dishName} · N° ${t.ticketNumber}',
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    )
+                    .toList(),
+                onChanged: (val) {
+                  if (val != null) setState(() => _selectedTicketNumber = val);
+                },
+              ),
+            const SizedBox(height: 14),
+            TextField(
+              controller: _matCtrl,
+              textCapitalization: TextCapitalization.characters,
+              decoration: InputDecoration(
+                labelText: 'Matricule du bénéficiaire *',
+                hintText: 'Ex : C10525200814',
+                prefixIcon: const Icon(Icons.person_outline_rounded),
+                suffixIcon: _lookingUp
+                    ? const Padding(
+                        padding: EdgeInsets.all(12),
+                        child: SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: AppTheme.primary,
+                          ),
+                        ),
+                      )
+                    : null,
+              ),
+              onChanged: _onMatriculeChanged,
+            ),
+            if (_foundName != null) ...[
+              const SizedBox(height: 12),
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: AppTheme.success.withValues(alpha: 0.1),
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(color: AppTheme.success.withValues(alpha: 0.3)),
+                ),
+                child: Row(
+                  children: [
+                    StudentAvatar(
+                      photoURL: _foundPhotoUrl,
+                      displayName: _foundName!,
+                      size: 46,
+                      isCircle: true,
+                      borderColor: AppTheme.success.withValues(alpha: 0.35),
+                      borderWidth: 2,
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              const Icon(Icons.check_circle_rounded, size: 16, color: AppTheme.success),
+                              const SizedBox(width: 5),
+                              Expanded(
+                                child: Text(
+                                  _foundName!,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w800,
+                                    color: c.fg,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            '${_foundMatricule ?? cleanInput}${(_foundCampus ?? '').isNotEmpty ? ' · $_foundCampus' : ''}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 12, color: c.fgSecondary),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ] else if (cleanInput.length >= 4 && _hasSearched && !_lookingUp) ...[
+              const SizedBox(height: 10),
+              Container(
+                padding: const EdgeInsets.all(11),
+                decoration: BoxDecoration(
+                  color: AppTheme.warning.withValues(alpha: 0.1),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: AppTheme.warning.withValues(alpha: 0.25)),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(Icons.check_circle_outline_rounded, size: 17, color: AppTheme.warning),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Sera attribué au matricule $cleanInput.',
+                        style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: c.fg),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+            if (_errorMessage != null) ...[
+              const SizedBox(height: 10),
+              Text(
+                _errorMessage!,
+                style: const TextStyle(color: AppTheme.danger, fontSize: 12.5, fontWeight: FontWeight.w600),
+              ),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _sending ? null : () => Navigator.pop(context),
+          child: const Text('Annuler'),
+        ),
+        ElevatedButton(
+          style: ElevatedButton.styleFrom(minimumSize: const Size(44, 44)),
+          onPressed: _sending ? null : _submitTransfer,
+          child: _sending
+              ? const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2),
+                )
+              : const Text('Confirmer le don'),
+        ),
+      ],
+    );
+  }
 }
 
 /// Reusable Receipts & Monthly Summary Bottom Sheet

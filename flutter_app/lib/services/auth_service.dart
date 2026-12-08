@@ -682,19 +682,24 @@ class AuthService extends ChangeNotifier {
     required String displayName,
     String phone = '',
     String campus = 'Campus UPGC Korhogo',
+    String? photoURL,
   }) async {
-    if (_currentUser == null || _syncToken == null) {
+    final hasSync = _syncToken != null && _syncToken!.isNotEmpty;
+    final hasFb = _fbIdToken != null && _fbIdToken!.isNotEmpty;
+    if (_currentUser == null || (!hasSync && !hasFb)) {
       return {'success': false, 'message': 'Session requise.'};
     }
     try {
       final res = await api.postJson(
         '/api/student/update-profile',
+        extraHeaders: hasFb ? {'Authorization': 'Bearer $_fbIdToken'} : null,
         body: {
           'matricule': _currentUser!.matricule ?? '',
           'displayName': displayName.trim(),
           'phone': phone.trim(),
           'campus': campus.trim(),
-          'syncToken': _syncToken,
+          if (photoURL != null) 'photoURL': photoURL,
+          if (hasSync) 'syncToken': _syncToken,
         },
       );
       if (res['success'] == true && res['user'] is Map) {

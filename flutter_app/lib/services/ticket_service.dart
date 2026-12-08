@@ -209,11 +209,13 @@ class TicketService extends ChangeNotifier {
       );
 
   Future<Map<String, dynamic>> lookupRecipient(String matricule) async {
+    final fbTok = authService.fbIdToken ?? '';
     return api.postJson(
       '/api/student/lookup',
+      extraHeaders: fbTok.isNotEmpty ? {'Authorization': 'Bearer $fbTok'} : null,
       body: {
         'matricule': matricule.trim().toUpperCase(),
-        'syncToken': authService.syncToken ?? '',
+        if ((authService.syncToken ?? '').isNotEmpty) 'syncToken': authService.syncToken!,
       },
     );
   }
@@ -246,6 +248,9 @@ class TicketService extends ChangeNotifier {
       notifyListeners();
       return {
         'success': true,
+        'recipientName': (res['recipientName'] ?? recipientMatricule).toString(),
+        'recipientPhotoURL': res['recipientPhotoURL']?.toString(),
+        'recipientMatricule': recipientMatricule.trim().toUpperCase(),
         'message':
             'Ticket $ticketNumber transféré à ${res['recipientName'] ?? recipientMatricule} !',
       };

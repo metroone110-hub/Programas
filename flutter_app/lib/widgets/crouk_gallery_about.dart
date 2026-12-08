@@ -19,22 +19,22 @@ class _CroukPhoto {
 
 const _croukPhotos = [
   _CroukPhoto(
-    url: 'https://www.croukorhogo.edu.ci/assets/images/restau/imagerestau3.jpg',
-    fallbackAsset: 'assets/images/crouk_2.jpg',
+    url: 'https://croukorhogo.edu.ci/assets/images/visite-restau/imgvisitrestau.jpg',
+    fallbackAsset: 'assets/images/crouk_1.jpg',
     title: 'Salle de Restauration Universitaire',
     description: "Espace repas aménagé pour les étudiants de l'UPGC",
   ),
   _CroukPhoto(
-    url: 'https://www.croukorhogo.edu.ci/assets/images/restau/img_3938-1-1024x683.jpg',
-    fallbackAsset: 'assets/images/crouk_1.jpg',
-    title: 'Guichet de Distribution & Service',
-    description: 'Comptoirs de service chaud et contrôle des tickets',
+    url: 'https://croukorhogo.edu.ci/assets/images/rencontre/rencontre4.jpg',
+    fallbackAsset: 'assets/images/crouk_2.jpg',
+    title: 'Rencontre & Vie Universitaire CROU-K',
+    description: 'Échanges et activités officielles au Campus UPGC Korhogo',
   ),
   _CroukPhoto(
-    url: 'https://www.croukorhogo.edu.ci/assets/images/restau/img_3955-1024x683.jpg',
+    url: 'https://croukorhogo.edu.ci/assets/images/visite-restau/imgvisitresttau3.jpg',
     fallbackAsset: 'assets/images/crouk_3.jpg',
-    title: "Vue d'Ensemble du Réfectoire",
-    description: 'Réfectoire principal du Campus 1 · UPGC Korhogo',
+    title: 'Visite du Restaurant Universitaire',
+    description: 'Réfectoire et installations du Campus 1 · UPGC Korhogo',
   ),
 ];
 
@@ -244,7 +244,7 @@ class CroukOfficialGalleryAndAbout extends StatelessWidget {
             children: [
               Stack(
                 children: [
-                  Image.asset(photo.fallbackAsset, fit: BoxFit.contain),
+                  Image.network(photo.url, fit: BoxFit.contain, errorBuilder: (_, __, ___) => Image.asset(photo.fallbackAsset, fit: BoxFit.contain)),
                   Positioned(
                     top: 12,
                     right: 12,
@@ -321,7 +321,7 @@ class CroukOfficialGalleryAndAbout extends StatelessWidget {
                 child: Stack(
                   fit: StackFit.expand,
                   children: [
-                    Image.asset(photo.fallbackAsset, fit: BoxFit.cover),
+                    Image.network(photo.url, fit: BoxFit.cover, errorBuilder: (_, __, ___) => Image.asset(photo.fallbackAsset, fit: BoxFit.cover)),
                     Container(
                       decoration: const BoxDecoration(
                         gradient: LinearGradient(

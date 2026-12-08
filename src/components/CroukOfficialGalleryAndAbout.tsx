@@ -21,19 +21,19 @@ export interface OfficialPhoto {
 
 export const CROUK_OFFICIAL_PHOTOS: OfficialPhoto[] = [
   {
-    url: 'https://www.croukorhogo.edu.ci/assets/images/restau/imagerestau3.jpg',
+    url: 'https://croukorhogo.edu.ci/assets/images/visite-restau/imgvisitrestau.jpg',
     title: 'Salle de Restauration Universitaire',
     description: "Espace repas aménagé pour les étudiants de l'UPGC"
   },
   {
-    url: 'https://www.croukorhogo.edu.ci/assets/images/restau/img_3938-1-1024x683.jpg',
-    title: 'Guichet de Distribution & Service',
-    description: 'Comptoirs de service chaud et contrôle des tickets'
+    url: 'https://croukorhogo.edu.ci/assets/images/rencontre/rencontre4.jpg',
+    title: 'Rencontre & Vie Universitaire CROU-K',
+    description: 'Échanges et activités officielles au Campus UPGC Korhogo'
   },
   {
-    url: 'https://www.croukorhogo.edu.ci/assets/images/restau/img_3955-1024x683.jpg',
-    title: "Vue d'Ensemble du Réfectoire",
-    description: 'Réfectoire principal du Campus 1 · UPGC Korhogo'
+    url: 'https://croukorhogo.edu.ci/assets/images/visite-restau/imgvisitresttau3.jpg',
+    title: "Visite du Restaurant Universitaire",
+    description: 'Réfectoire et installations du Campus 1 · UPGC Korhogo'
   }
 ];
 

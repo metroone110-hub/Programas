@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:convert';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:image_picker/image_picker.dart';
 import '../services/auth_service.dart';
 import '../services/canteen_service.dart';
 import '../services/push_service.dart';
@@ -15,6 +17,7 @@ import '../widgets/notifications_sheet.dart';
 import '../widgets/programas_bottom_nav.dart';
 import '../widgets/programas_navbar.dart';
 import '../widgets/radar_widgets.dart';
+import '../widgets/student_avatar.dart';
 import '../widgets/ticket_counter_box.dart';
 import '../widgets/ticket_widgets.dart';
 import 'pin_screen.dart';
@@ -52,6 +55,7 @@ class _HomeScreenState extends State<HomeScreen> {
   // Profile editor state
   bool _editingProfile = false;
   bool _savingProfile = false;
+  bool _uploadingPhoto = false;
   late TextEditingController _nameCtrl;
   late TextEditingController _phoneCtrl;
   late TextEditingController _campusCtrl;
@@ -122,6 +126,185 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
             );
           },
+        ),
+      ),
+    );
+  }
+
+
+  Future<void> _pickAndUploadProfilePhoto(ImageSource source) async {
+    final user = widget.authService.currentUser;
+    if (user == null || _uploadingPhoto) return;
+    try {
+      final picker = ImagePicker();
+      final picked = await picker.pickImage(
+        source: source,
+        maxWidth: 320,
+        maxHeight: 320,
+        imageQuality: 72,
+      );
+      if (picked == null) return;
+
+      setState(() => _uploadingPhoto = true);
+      final bytes = await picked.readAsBytes();
+      String mime = 'image/jpeg';
+      if (bytes.length >= 4 &&
+          bytes[0] == 0x89 &&
+          bytes[1] == 0x50 &&
+          bytes[2] == 0x4E &&
+          bytes[3] == 0x47) {
+        mime = 'image/png';
+      } else if (bytes.length >= 12 &&
+          bytes[0] == 0x52 &&
+          bytes[1] == 0x49 &&
+          bytes[2] == 0x46 &&
+          bytes[3] == 0x46 &&
+          bytes[8] == 0x57 &&
+          bytes[9] == 0x45 &&
+          bytes[10] == 0x42 &&
+          bytes[11] == 0x50) {
+        mime = 'image/webp';
+      }
+      final dataUri = 'data:$mime;base64,${base64Encode(bytes)}';
+      if (dataUri.length > 118000) {
+        if (!mounted) return;
+        setState(() => _uploadingPhoto = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Photo trop volumineuse (max 120 Ko). Essayez une image JPEG ou appareil photo.'),
+            backgroundColor: AppTheme.danger,
+          ),
+        );
+        return;
+      }
+
+      final res = await widget.authService.updateProfile(
+        displayName: user.displayName,
+        phone: user.phone ?? '',
+        campus: user.campus ?? 'Campus UPGC Korhogo',
+        photoURL: dataUri,
+      );
+      if (!mounted) return;
+      setState(() => _uploadingPhoto = false);
+      HapticFeedback.lightImpact();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            res['success'] == true
+                ? 'Photo de profil mise à jour !'
+                : (res['message'] ?? "Impossible d'enregistrer la photo.").toString(),
+          ),
+          backgroundColor: res['success'] == true ? AppTheme.success : AppTheme.danger,
+        ),
+      );
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _uploadingPhoto = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text("Impossible d'ouvrir la photo."),
+          backgroundColor: AppTheme.danger,
+        ),
+      );
+    }
+  }
+
+  Future<void> _removeProfilePhoto() async {
+    final user = widget.authService.currentUser;
+    if (user == null || _uploadingPhoto || (user.photoURL ?? '').isEmpty) return;
+    setState(() => _uploadingPhoto = true);
+    final res = await widget.authService.updateProfile(
+      displayName: user.displayName,
+      phone: user.phone ?? '',
+      campus: user.campus ?? 'Campus UPGC Korhogo',
+      photoURL: '',
+    );
+    if (!mounted) return;
+    setState(() => _uploadingPhoto = false);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          res['success'] == true
+              ? 'Photo de profil supprimée.'
+              : (res['message'] ?? 'Suppression impossible.').toString(),
+        ),
+        backgroundColor: res['success'] == true ? AppTheme.success : AppTheme.danger,
+      ),
+    );
+  }
+
+  void _showPhotoOptionsSheet() {
+    if (_uploadingPhoto) return;
+    HapticFeedback.lightImpact();
+    final c = context.pColors;
+    final hasPhoto = (widget.authService.currentUser?.photoURL ?? '').trim().isNotEmpty;
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: c.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                'Photo de profil étudiant',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: c.fg),
+              ),
+              const SizedBox(height: 16),
+              SizedBox(
+                height: 48,
+                child: FilledButton.icon(
+                  style: FilledButton.styleFrom(backgroundColor: AppTheme.primary),
+                  onPressed: () {
+                    Navigator.pop(ctx);
+                    unawaited(_pickAndUploadProfilePhoto(ImageSource.gallery));
+                  },
+                  icon: const Icon(Icons.photo_library_outlined),
+                  label: const Text('Choisir depuis la galerie'),
+                ),
+              ),
+              const SizedBox(height: 10),
+              SizedBox(
+                height: 48,
+                child: OutlinedButton.icon(
+                  onPressed: () {
+                    Navigator.pop(ctx);
+                    unawaited(_pickAndUploadProfilePhoto(ImageSource.camera));
+                  },
+                  icon: Icon(Icons.camera_alt_outlined, color: c.fg),
+                  label: Text('Prendre une photo', style: TextStyle(color: c.fg)),
+                ),
+              ),
+              if (hasPhoto) ...[
+                const SizedBox(height: 10),
+                SizedBox(
+                  height: 48,
+                  child: TextButton.icon(
+                    onPressed: () {
+                      Navigator.pop(ctx);
+                      unawaited(_removeProfilePhoto());
+                    },
+                    icon: const Icon(Icons.delete_outline_rounded, color: AppTheme.danger),
+                    label: const Text('Retirer ma photo', style: TextStyle(color: AppTheme.danger)),
+                  ),
+                ),
+              ],
+              const SizedBox(height: 6),
+              SizedBox(
+                height: 44,
+                child: TextButton(
+                  onPressed: () => Navigator.pop(ctx),
+                  child: const Text('Annuler'),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -657,28 +840,47 @@ class _HomeScreenState extends State<HomeScreen> {
               children: [
                 Row(
                   children: [
-                    Container(
-                      width: 60,
-                      height: 60,
-                      decoration: BoxDecoration(
-                        color: AppTheme.primary,
-                        borderRadius: BorderRadius.circular(20),
-                      ),
-                      clipBehavior: Clip.antiAlias,
-                      alignment: Alignment.center,
-                      child: (user?.photoURL != null && user!.photoURL!.startsWith('http'))
-                          ? Image.network(
-                              user.photoURL!,
-                              fit: BoxFit.cover,
-                              errorBuilder: (_, __, ___) => Text(
-                                (user.displayName.isNotEmpty ? user.displayName[0] : 'E').toUpperCase(),
-                                style: const TextStyle(color: Colors.white, fontSize: 24, fontWeight: FontWeight.w800),
+                    GestureDetector(
+                      onTap: _showPhotoOptionsSheet,
+                      child: Stack(
+                        clipBehavior: Clip.none,
+                        children: [
+                          StudentAvatar(
+                            photoURL: user?.photoURL,
+                            displayName: user?.displayName ?? 'Étudiant UPGC',
+                            size: 64,
+                            borderRadius: 20,
+                          ),
+                          Positioned(
+                            bottom: -3,
+                            right: -3,
+                            child: Container(
+                              width: 26,
+                              height: 26,
+                              decoration: BoxDecoration(
+                                color: AppTheme.primary,
+                                shape: BoxShape.circle,
+                                border: Border.all(color: c.surface, width: 2),
                               ),
-                            )
-                          : Text(
-                              (user?.displayName.isNotEmpty == true ? user!.displayName[0] : 'E').toUpperCase(),
-                              style: const TextStyle(color: Colors.white, fontSize: 24, fontWeight: FontWeight.w800),
+                              alignment: Alignment.center,
+                              child: _uploadingPhoto
+                                  ? const SizedBox(
+                                      width: 12,
+                                      height: 12,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                        color: Colors.white,
+                                      ),
+                                    )
+                                  : const Icon(
+                                      Icons.camera_alt_rounded,
+                                      size: 13,
+                                      color: Colors.white,
+                                    ),
                             ),
+                          ),
+                        ],
+                      ),
                     ),
                     const SizedBox(width: 14),
                     Expanded(
@@ -746,6 +948,54 @@ class _HomeScreenState extends State<HomeScreen> {
                       icon: Icons.confirmation_number_outlined,
                       text: '$validCount ticket${validCount > 1 ? 's' : ''} valide${validCount > 1 ? 's' : ''}',
                     ),
+                  ],
+                ),
+
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size(44, 44),
+                        side: BorderSide(color: c.border),
+                        backgroundColor: c.bg,
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                        padding: const EdgeInsets.symmetric(horizontal: 14),
+                      ),
+                      onPressed: _uploadingPhoto ? null : _showPhotoOptionsSheet,
+                      icon: _uploadingPhoto
+                          ? const SizedBox(
+                              width: 15,
+                              height: 15,
+                              child: CircularProgressIndicator(strokeWidth: 2, color: AppTheme.primary),
+                            )
+                          : const Icon(Icons.camera_alt_outlined, size: 17, color: AppTheme.primary),
+                      label: Text(
+                        _uploadingPhoto
+                            ? 'Enregistrement...'
+                            : (user?.photoURL ?? '').trim().isNotEmpty
+                                ? 'Changer la photo'
+                                : 'Ajouter une photo de profil',
+                        style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: c.fg),
+                      ),
+                    ),
+                    if ((user?.photoURL ?? '').trim().isNotEmpty)
+                      TextButton.icon(
+                        style: TextButton.styleFrom(
+                          minimumSize: const Size(44, 44),
+                          backgroundColor: AppTheme.danger.withValues(alpha: 0.08),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                        ),
+                        onPressed: _uploadingPhoto ? null : _removeProfilePhoto,
+                        icon: const Icon(Icons.delete_outline_rounded, size: 17, color: AppTheme.danger),
+                        label: const Text(
+                          'Retirer',
+                          style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: AppTheme.danger),
+                        ),
+                      ),
                   ],
                 ),
 
