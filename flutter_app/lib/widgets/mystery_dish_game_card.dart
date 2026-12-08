@@ -73,7 +73,7 @@ class _MysteryDishGameCardState extends State<MysteryDishGameCard> {
                     children: [
                       Text(
                         'Édition saisonnière · ${season.seasonLabel} · ${season.mealType == 'dejeuner' ? 'Midi' : 'Soir'}',
-                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: c.fgSecondary),
+                        style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: c.fgSecondary),
                       ),
                       const SizedBox(height: 3),
                       Text(
@@ -81,8 +81,9 @@ class _MysteryDishGameCardState extends State<MysteryDishGameCard> {
                             ? 'Les 3 plats mystères dévoilés'
                             : 'Choisissez 1 carte mystère pour décider du plat',
                         style: TextStyle(
-                          fontSize: 18,
+                          fontSize: 19.5,
                           fontWeight: FontWeight.w800,
+                          letterSpacing: -0.3,
                           color: c.fg,
                           height: 1.18,
                         ),

@@ -1,3 +1,4 @@
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../services/auth_service.dart';
@@ -354,6 +355,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     TicketsScreen(
                       authService: widget.authService,
                       ticketService: widget.ticketService,
+                      onGoToHomeBuy: () => setState(() => _tabIndex = 0),
                     ),
                     _buildProfilTab(),
                   ],
@@ -394,9 +396,13 @@ class _HomeScreenState extends State<HomeScreen> {
           widget.authService.syncProfile(),
         ]);
       },
-      child: ListView(
-        padding: const EdgeInsets.only(bottom: 110),
-        children: [
+      child: CupertinoScrollbar(
+        thickness: 3,
+        radius: const Radius.circular(8),
+        child: ListView(
+          physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
+          padding: const EdgeInsets.only(bottom: 110),
+          children: [
           // Live Animated Weather Sky extending under the navbar
           LiveWeatherSky(
             canteen: canteen,
@@ -460,18 +466,18 @@ class _HomeScreenState extends State<HomeScreen> {
                                 const SizedBox(width: 6),
                                 Text(
                                   'Radar 65 m · Temps réel',
-                                  style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800, color: c.fg),
+                                  style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w800, letterSpacing: -0.2, color: c.fg),
                                 ),
                               ],
                             ),
-                            const SizedBox(height: 2),
+                            const SizedBox(height: 3),
                             Text(
                               activeCount > 0
                                   ? '$activeCount étudiant(s) · ~$waitMin min · Midi ${canteen.openingHoursDejeuner}'
                                   : 'File fluide (~$waitMin min) · Midi ${canteen.openingHoursDejeuner}',
                               maxLines: 2,
                               overflow: TextOverflow.ellipsis,
-                              style: TextStyle(fontSize: 12, color: c.fgSecondary),
+                              style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w500, color: c.fgSecondary),
                             ),
                           ],
                         ),
@@ -483,11 +489,11 @@ class _HomeScreenState extends State<HomeScreen> {
                           setState(() => _tabIndex = 2);
                         },
                         style: ElevatedButton.styleFrom(
-                          minimumSize: const Size(0, 40),
-                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                          minimumSize: const Size(44, 44),
+                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
                           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
                         ),
-                        child: const Text('Carte', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
+                        child: const Text('Carte', style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700)),
                       ),
                     ],
                   ),
@@ -503,6 +509,7 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ),
         ],
+        ),
       ),
     );
   }
@@ -517,9 +524,13 @@ class _HomeScreenState extends State<HomeScreen> {
     return RefreshIndicator(
       color: AppTheme.primary,
       onRefresh: () => widget.canteenService.refreshAll(),
-      child: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 16, 16, 110),
-        children: [
+      child: CupertinoScrollbar(
+        thickness: 3,
+        radius: const Radius.circular(8),
+        child: ListView(
+          physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 110),
+          children: [
           // Large Menu Title Header
           Row(
             crossAxisAlignment: CrossAxisAlignment.end,
@@ -531,26 +542,26 @@ class _HomeScreenState extends State<HomeScreen> {
                     Text(
                       'Menu du jour',
                       style: TextStyle(
-                        fontSize: 32,
+                        fontSize: 34,
                         fontWeight: FontWeight.w800,
-                        letterSpacing: -0.9,
-                        height: 1.06,
+                        letterSpacing: -0.6,
+                        height: 1.05,
                         color: c.fg,
                       ),
                     ),
-                    const SizedBox(height: 3),
+                    const SizedBox(height: 4),
                     Text(
                       '200 FCFA avec votre ticket CROU · ${canteen.name}',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: c.fgSecondary),
+                      style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, letterSpacing: -0.2, color: c.fgSecondary),
                     ),
                   ],
                 ),
               ),
               const SizedBox(width: 8),
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                 decoration: BoxDecoration(
                   color: c.surface,
                   borderRadius: BorderRadius.circular(14),
@@ -558,7 +569,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
                 child: Text(
                   '${filteredDishes.length} plat${filteredDishes.length > 1 ? 's' : ''}',
-                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: c.fg),
+                  style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800, color: c.fg),
                 ),
               ),
             ],
@@ -629,7 +640,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 crossAxisCount: 2,
                 mainAxisSpacing: 12,
                 crossAxisSpacing: 12,
-                childAspectRatio: 0.56,
+                childAspectRatio: 0.53,
               ),
               itemBuilder: (_, idx) {
                 final dish = filteredDishes[idx];
@@ -658,6 +669,7 @@ class _HomeScreenState extends State<HomeScreen> {
               },
             ),
         ],
+        ),
       ),
     );
   }
@@ -672,23 +684,27 @@ class _HomeScreenState extends State<HomeScreen> {
     return RefreshIndicator(
       color: AppTheme.primary,
       onRefresh: () => widget.authService.syncProfile(),
-      child: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 16, 16, 110),
-        children: [
+      child: CupertinoScrollbar(
+        thickness: 3,
+        radius: const Radius.circular(8),
+        child: ListView(
+          physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 110),
+          children: [
           Text(
             'Profil',
             style: TextStyle(
-              fontSize: 32,
+              fontSize: 34,
               fontWeight: FontWeight.w800,
-              letterSpacing: -0.9,
-              height: 1.06,
+              letterSpacing: -0.6,
+              height: 1.05,
               color: c.fg,
             ),
           ),
-          const SizedBox(height: 3),
+          const SizedBox(height: 4),
           Text(
             'Identité & paramètres CROU Korhogo',
-            style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: c.fgSecondary),
+            style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, letterSpacing: -0.2, color: c.fgSecondary),
           ),
           const SizedBox(height: 16),
 
@@ -732,13 +748,13 @@ class _HomeScreenState extends State<HomeScreen> {
                             user?.displayName ?? 'Étudiant UPGC',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: c.fg),
+                            style: TextStyle(fontSize: 19.5, fontWeight: FontWeight.w800, letterSpacing: -0.3, color: c.fg),
                           ),
                           const SizedBox(height: 2),
                           Text(
                             user?.matricule ?? '',
                             style: const TextStyle(
-                              fontSize: 13,
+                              fontSize: 14.5,
                               fontFamily: 'monospace',
                               fontWeight: FontWeight.w700,
                               color: AppTheme.primary,
@@ -749,12 +765,13 @@ class _HomeScreenState extends State<HomeScreen> {
                               user.email!,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: TextStyle(fontSize: 12, color: c.fgSecondary),
+                              style: TextStyle(fontSize: 13.5, color: c.fgSecondary),
                             ),
                         ],
                       ),
                     ),
                     TextButton(
+                      style: TextButton.styleFrom(minimumSize: const Size(44, 44)),
                       onPressed: () {
                         setState(() {
                           _editingProfile = !_editingProfile;
@@ -797,7 +814,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   const SizedBox(height: 14),
                   Text(
                     'Mes coordonnées UPGC',
-                    style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w800, color: c.fg),
+                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, letterSpacing: -0.2, color: c.fg),
                   ),
                   const SizedBox(height: 10),
                   TextField(
@@ -844,7 +861,7 @@ class _HomeScreenState extends State<HomeScreen> {
               children: [
                 Text(
                   'Restaurant universitaire favori',
-                  style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w800, color: c.fg),
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, letterSpacing: -0.2, color: c.fg),
                 ),
                 const SizedBox(height: 8),
                 Container(
@@ -905,7 +922,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         Expanded(
                           child: Text(
                             'Apparence',
-                            style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700, color: c.fg),
+                            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, letterSpacing: -0.2, color: c.fg),
                           ),
                         ),
                         Container(
@@ -1024,7 +1041,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     iconColor: AppTheme.danger,
                     titleColor: AppTheme.danger,
                     title: 'Se déconnecter',
-                    onTap: () => widget.authService.logout(),
+                    onTap: () => _confirmLogout(context),
                   ),
                 ],
               ),
@@ -1036,6 +1053,93 @@ class _HomeScreenState extends State<HomeScreen> {
           // Official CROU-K 3-Photo Gallery + About UPGC Stats
           const CroukOfficialGalleryAndAbout(),
         ],
+        ),
+      ),
+    );
+  }
+
+  void _confirmLogout(BuildContext context) {
+    final c = context.pColors;
+    HapticFeedback.mediumImpact();
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: c.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 38,
+                height: 4,
+                margin: const EdgeInsets.only(bottom: 16),
+                decoration: BoxDecoration(
+                  color: c.fgTertiary.withValues(alpha: 0.35),
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+              Text(
+                'Se déconnecter ?',
+                style: TextStyle(
+                  fontSize: 19,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: -0.3,
+                  color: c.fg,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                'Vous devrez vous reconnecter pour accéder à vos tickets.',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 14.5,
+                  color: c.fgSecondary,
+                ),
+              ),
+              const SizedBox(height: 18),
+              SizedBox(
+                width: double.infinity,
+                height: 50,
+                child: FilledButton(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: AppTheme.danger,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                  ),
+                  onPressed: () {
+                    Navigator.pop(ctx);
+                    widget.authService.logout();
+                  },
+                  child: const Text(
+                    'Se déconnecter',
+                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+              SizedBox(
+                width: double.infinity,
+                height: 48,
+                child: TextButton(
+                  onPressed: () => Navigator.pop(ctx),
+                  child: Text(
+                    'Annuler',
+                    style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w700,
+                      color: c.fg,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -1059,7 +1163,7 @@ class _MealSwitchPill extends StatelessWidget {
         },
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 200),
-          height: 42,
+          height: 44,
           alignment: Alignment.center,
           decoration: BoxDecoration(
             color: active ? AppTheme.primary : Colors.transparent,
@@ -1068,7 +1172,7 @@ class _MealSwitchPill extends StatelessWidget {
           child: Text(
             label,
             style: TextStyle(
-              fontSize: 13.5,
+              fontSize: 14.5,
               fontWeight: FontWeight.w700,
               color: active ? Colors.white : c.fgSecondary,
             ),
@@ -1092,7 +1196,7 @@ class _MiniIdentityMeta extends StatelessWidget {
       children: [
         Icon(icon, size: 14, color: AppTheme.primary),
         const SizedBox(width: 5),
-        Text(text, style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: c.fgSecondary)),
+        Text(text, style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: c.fgSecondary)),
       ],
     );
   }
@@ -1178,8 +1282,9 @@ class _ProfileActionTile extends StatelessWidget {
                   Text(
                     title,
                     style: TextStyle(
-                      fontSize: 14.5,
+                      fontSize: 16,
                       fontWeight: FontWeight.w700,
+                      letterSpacing: -0.2,
                       color: titleColor ?? c.fg,
                     ),
                   ),
@@ -1188,7 +1293,7 @@ class _ProfileActionTile extends StatelessWidget {
                       subtitle!,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 11.5, color: c.fgSecondary),
+                      style: TextStyle(fontSize: 13.5, color: c.fgSecondary),
                     ),
                 ],
               ),

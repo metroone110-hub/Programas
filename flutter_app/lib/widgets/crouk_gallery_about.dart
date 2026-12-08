@@ -103,7 +103,7 @@ class HomeAboutProgramasSection extends StatelessWidget {
                     children: [
                       Text(
                         'Programas Upgc permet aux étudiants de l’Université Peleforo Gon Coulibaly de consulter librement les menus du jour du CROU Korhogo, d’acheter leurs tickets repas subventionnés à 200 FCFA, de présenter un QR code sécurisé au tourniquet et d’offrir des tickets à d’autres étudiants.',
-                        style: TextStyle(fontSize: 14, color: c.fgSecondary, height: 1.48),
+                        style: TextStyle(fontSize: 15, color: c.fgSecondary, height: 1.5),
                       ),
                       const SizedBox(height: 16),
                       Divider(height: 1, color: c.border),
@@ -261,7 +261,7 @@ class CroukOfficialGalleryAndAbout extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(photo.title, style: const TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.w800)),
+                    Text(photo.title, style: const TextStyle(color: Colors.white, fontSize: 19, fontWeight: FontWeight.w800)),
                     const SizedBox(height: 4),
                     Text(photo.description, style: const TextStyle(color: Color(0xFFD4D4D8), fontSize: 13.5)),
                   ],
@@ -396,7 +396,7 @@ class CroukOfficialGalleryAndAbout extends StatelessWidget {
                       children: [
                         Text(
                           'Université Peleforo Gbon Coulibaly',
-                          style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: c.fg, height: 1.15),
+                          style: TextStyle(fontSize: 19, fontWeight: FontWeight.w800, color: c.fg, height: 1.15),
                         ),
                         const SizedBox(height: 2),
                         Row(
@@ -417,7 +417,7 @@ class CroukOfficialGalleryAndAbout extends StatelessWidget {
               ),
               Text(
                 '« La création du CROU-K en 2012, consécutive à l’érection de l’URES en université de plein exercice et la prise officielle de fonction de son premier directeur Général M. Mamadou SORO dit Koulibaly en 2014 va mettre fin à cet état de fait. »',
-                style: TextStyle(fontSize: 14, color: c.fgSecondary, height: 1.48),
+                style: TextStyle(fontSize: 15, color: c.fgSecondary, height: 1.5),
               ),
               const SizedBox(height: 16),
               GridView.count(
@@ -442,12 +442,12 @@ class CroukOfficialGalleryAndAbout extends StatelessWidget {
                         Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
-                            Text(st.label, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: c.fgSecondary)),
+                            Text(st.label, style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: c.fgSecondary)),
                             Icon(st.icon, size: 14, color: AppTheme.primary),
                           ],
                         ),
                         Text(st.val, style: TextStyle(fontSize: 21, fontWeight: FontWeight.w800, color: c.fg)),
-                        Text(st.sub, style: TextStyle(fontSize: 11.5, color: c.fgSecondary)),
+                        Text(st.sub, style: TextStyle(fontSize: 12.5, color: c.fgSecondary)),
                       ],
                     ),
                   );

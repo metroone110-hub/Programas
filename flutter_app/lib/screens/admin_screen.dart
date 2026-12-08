@@ -911,6 +911,53 @@ class _AdminScreenState extends State<AdminScreen> with WidgetsBindingObserver {
     if (res['success'] == true) _loadStudents();
   }
 
+  void _confirmAdminLogout(BuildContext context) {
+    final c = context.pColors;
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: c.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                'Se déconnecter ?',
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: c.fg),
+              ),
+              const SizedBox(height: 18),
+              SizedBox(
+                width: double.infinity,
+                height: 48,
+                child: FilledButton(
+                  style: FilledButton.styleFrom(backgroundColor: AppTheme.danger),
+                  onPressed: () {
+                    Navigator.pop(ctx);
+                    widget.authService.logout();
+                  },
+                  child: const Text('Se déconnecter'),
+                ),
+              ),
+              const SizedBox(height: 10),
+              SizedBox(
+                width: double.infinity,
+                height: 48,
+                child: TextButton(
+                  onPressed: () => Navigator.pop(ctx),
+                  child: const Text('Annuler'),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = context.pColors;
@@ -978,7 +1025,7 @@ class _AdminScreenState extends State<AdminScreen> with WidgetsBindingObserver {
           ),
           IconButton(
             tooltip: 'Déconnexion',
-            onPressed: () => widget.authService.logout(),
+            onPressed: () => _confirmAdminLogout(context),
             icon: const Icon(Icons.logout_rounded, color: AppTheme.danger),
           ),
         ],

@@ -887,3 +887,33 @@ class AdminStudentSummary {
     );
   }
 }
+
+
+class TurnstileP2pSessionInfo {
+  final String sessionCode;
+  final String canteenId;
+  final String canteenName;
+  final int validCount;
+  final int targetCount;
+  final bool strictGeo;
+
+  const TurnstileP2pSessionInfo({
+    required this.sessionCode,
+    required this.canteenId,
+    required this.canteenName,
+    required this.validCount,
+    required this.targetCount,
+    required this.strictGeo,
+  });
+
+  factory TurnstileP2pSessionInfo.fromJson(Map<String, dynamic> json) {
+    return TurnstileP2pSessionInfo(
+      sessionCode: (json['sessionCode'] ?? '').toString().trim().toUpperCase(),
+      canteenId: (json['canteenId'] ?? 'resto-upgc-1').toString(),
+      canteenName: (json['canteenName'] ?? 'Resto U UPGC Korhogo').toString(),
+      validCount: (json['validCount'] as num?)?.toInt() ?? 0,
+      targetCount: (json['targetCount'] as num?)?.toInt() ?? 10,
+      strictGeo: json['strictGeo'] != false,
+    );
+  }
+}

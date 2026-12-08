@@ -1,3 +1,4 @@
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -186,6 +187,12 @@ class AppTheme {
       brightness: brightness,
       primaryColor: c.accent,
       scaffoldBackgroundColor: c.bg,
+      pageTransitionsTheme: const PageTransitionsTheme(
+        builders: {
+          TargetPlatform.android: CupertinoPageTransitionsBuilder(),
+          TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
+        },
+      ),
       extensions: [c],
       colorScheme: ColorScheme(
         brightness: brightness,
@@ -262,31 +269,43 @@ class AppTheme {
       ),
       textTheme: baseText.apply(bodyColor: c.fg, displayColor: c.fg).copyWith(
             displayLarge: GoogleFonts.plusJakartaSans(
-              fontSize: 32,
+              fontSize: 34,
               fontWeight: FontWeight.w800,
               color: c.fg,
-              letterSpacing: -0.9,
-              height: 1.08,
+              letterSpacing: -0.6,
+              height: 1.06,
             ),
             headlineMedium: GoogleFonts.plusJakartaSans(
-              fontSize: 22,
+              fontSize: 24,
               fontWeight: FontWeight.w800,
               color: c.fg,
               letterSpacing: -0.4,
             ),
             titleMedium: GoogleFonts.plusJakartaSans(
-              fontSize: 16,
+              fontSize: 17.5,
               fontWeight: FontWeight.w700,
               color: c.fg,
+              letterSpacing: -0.25,
+            ),
+            bodyLarge: GoogleFonts.plusJakartaSans(
+              fontSize: 16.5,
+              fontWeight: FontWeight.w600,
+              color: c.fg,
+              letterSpacing: -0.15,
+              height: 1.45,
             ),
             bodyMedium: GoogleFonts.plusJakartaSans(
-              fontSize: 14.5,
+              fontSize: 15.5,
+              fontWeight: FontWeight.w500,
               color: c.fg,
+              letterSpacing: -0.1,
               height: 1.45,
             ),
             bodySmall: GoogleFonts.plusJakartaSans(
-              fontSize: 12.5,
+              fontSize: 13.5,
+              fontWeight: FontWeight.w600,
               color: c.fgSecondary,
+              letterSpacing: -0.1,
             ),
           ),
     );
@@ -491,4 +510,46 @@ class _NotchDividerPainter extends CustomPainter {
       old.dashColor != dashColor ||
       old.upperHalfBg != upperHalfBg ||
       old.lowerHalfBg != lowerHalfBg;
+}
+
+
+/// Global iOS-style elastic bounce scroll physics + thin Cupertino scrollbar on all platforms.
+class IosBouncingScrollBehavior extends MaterialScrollBehavior {
+  const IosBouncingScrollBehavior();
+
+  @override
+  ScrollPhysics getScrollPhysics(BuildContext context) {
+    return const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics());
+  }
+}
+
+/// Apple spring tap scale (0.96, 150ms easeOutCubic) inspired by iOS icons/cards.
+/// Uses Listener so it never competes with child GestureDetectors or InkWells.
+class IosBounceTap extends StatefulWidget {
+  final Widget child;
+
+  const IosBounceTap({super.key, required this.child});
+
+  @override
+  State<IosBounceTap> createState() => _IosBounceTapState();
+}
+
+class _IosBounceTapState extends State<IosBounceTap> {
+  double _scale = 1.0;
+
+  @override
+  Widget build(BuildContext context) {
+    return Listener(
+      behavior: HitTestBehavior.translucent,
+      onPointerDown: (_) => setState(() => _scale = 0.96),
+      onPointerUp: (_) => setState(() => _scale = 1.0),
+      onPointerCancel: (_) => setState(() => _scale = 1.0),
+      child: AnimatedScale(
+        scale: _scale,
+        duration: const Duration(milliseconds: 150),
+        curve: Curves.easeOutCubic,
+        child: widget.child,
+      ),
+    );
+  }
 }

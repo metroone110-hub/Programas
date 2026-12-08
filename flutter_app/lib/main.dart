@@ -75,6 +75,7 @@ class _ProgramasAppState extends State<ProgramasApp> {
           theme: AppTheme.lightTheme,
           darkTheme: AppTheme.darkTheme,
           themeMode: _themeController.mode,
+          scrollBehavior: const IosBouncingScrollBehavior(),
           home: _buildHome(context),
         );
       },

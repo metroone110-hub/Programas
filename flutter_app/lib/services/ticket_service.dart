@@ -415,4 +415,79 @@ class TicketService extends ChangeNotifier {
       body: payload,
     );
   }
+
+  Future<({bool success, List<TurnstileP2pSessionInfo> sessions, String? error})>
+      fetchActiveTurnstileP2pSessions() async {
+    try {
+      final headers = <String, String>{};
+      final fbTok = authService.fbIdToken;
+      if (fbTok != null && fbTok.isNotEmpty) {
+        headers['Authorization'] = 'Bearer $fbTok';
+      }
+      final syncTok = authService.syncToken;
+      if (syncTok != null && syncTok.isNotEmpty) {
+        headers['X-Sync-Token'] = syncTok;
+      }
+      final res = await api.getJson(
+        '/api/turnstile/p2p-active',
+        extraHeaders: headers,
+      );
+      if (res['success'] == true) {
+        final list = (res['sessions'] as List<dynamic>? ?? const [])
+            .whereType<Map>()
+            .map((e) => TurnstileP2pSessionInfo.fromJson(Map<String, dynamic>.from(e)))
+            .where((e) => e.sessionCode.isNotEmpty)
+            .toList();
+        return (success: true, sessions: list, error: null);
+      }
+      return (
+        success: false,
+        sessions: <TurnstileP2pSessionInfo>[],
+        error: res['error']?.toString(),
+      );
+    } catch (_) {
+      return (
+        success: false,
+        sessions: <TurnstileP2pSessionInfo>[],
+        error: 'Erreur réseau.',
+      );
+    }
+  }
+
+  Future<Map<String, dynamic>> sendStudentTurnstileP2pTap({
+    required String sessionCode,
+    double? lat,
+    double? lng,
+    double? accuracy,
+  }) async {
+    try {
+      final headers = <String, String>{};
+      final fbTok = authService.fbIdToken;
+      if (fbTok != null && fbTok.isNotEmpty) {
+        headers['Authorization'] = 'Bearer $fbTok';
+      }
+      final syncTok = authService.syncToken;
+      final res = await api.postJson(
+        '/api/turnstile/p2p-send',
+        extraHeaders: headers,
+        body: {
+          'sessionCode': sessionCode.trim().toUpperCase(),
+          if (lat != null && lng != null) ...{
+            'lat': lat,
+            'lng': lng,
+            if (accuracy != null) 'accuracy': accuracy,
+          },
+          if (syncTok != null && syncTok.isNotEmpty) 'syncToken': syncTok,
+        },
+      );
+      if (res['success'] == true) {
+        await authService.syncProfile();
+        notifyListeners();
+      }
+      return res;
+    } catch (_) {
+      return {'success': false, 'error': 'Erreur réseau.'};
+    }
+  }
+
 }

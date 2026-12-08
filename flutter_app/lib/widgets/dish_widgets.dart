@@ -69,7 +69,7 @@ class _DishCardState extends State<DishCard> {
                       ),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 11.5),
+                      style: const TextStyle(fontSize: 12.5),
                     ),
                   ),
                   GestureDetector(
@@ -114,7 +114,7 @@ class _DishCardState extends State<DishCard> {
                 dish.name,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: c.fg),
+                style: TextStyle(fontSize: 16.5, fontWeight: FontWeight.w800, letterSpacing: -0.25, color: c.fg),
               ),
               const SizedBox(height: 3),
               Expanded(
@@ -124,7 +124,7 @@ class _DishCardState extends State<DishCard> {
                       : 'Plat cuisiné et servi au restaurant universitaire du CROU Korhogo.',
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 12, color: c.fgSecondary, height: 1.3),
+                  style: TextStyle(fontSize: 13.5, color: c.fgSecondary, height: 1.35),
                 ),
               ),
 
@@ -144,7 +144,7 @@ class _DishCardState extends State<DishCard> {
                         const Text(
                           '200 FCFA',
                           style: TextStyle(
-                            fontSize: 14.5,
+                            fontSize: 16,
                             fontWeight: FontWeight.w800,
                             color: AppTheme.primary,
                             height: 1.0,
@@ -156,7 +156,7 @@ class _DishCardState extends State<DishCard> {
                             Text(
                               dish.isAvailable ? '1 ticket' : 'Épuisé',
                               style: TextStyle(
-                                fontSize: 10.5,
+                                fontSize: 12,
                                 fontWeight: FontWeight.w600,
                                 color: c.fgSecondary,
                               ),
@@ -191,8 +191,8 @@ class _DishCardState extends State<DishCard> {
                       },
                       child: AnimatedContainer(
                         duration: const Duration(milliseconds: 180),
-                        width: 34,
-                        height: 34,
+                        width: 40,
+                        height: 40,
                         decoration: BoxDecoration(
                           color: _justAdded ? const Color(0xFF10B981) : AppTheme.primary,
                           borderRadius: BorderRadius.circular(11),

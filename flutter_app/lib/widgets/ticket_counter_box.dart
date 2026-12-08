@@ -246,7 +246,7 @@ class _TicketCounterBoxState extends State<TicketCounterBox> {
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
-                              fontSize: 11.5,
+                              fontSize: 12.5,
                               fontWeight: FontWeight.w800,
                               letterSpacing: 0.5,
                               color: AppTheme.primary,
@@ -257,7 +257,7 @@ class _TicketCounterBoxState extends State<TicketCounterBox> {
                         Text(
                           _serviceWindow.isOpen ? 'Ouvert' : 'Fermé',
                           style: TextStyle(
-                            fontSize: 11.5,
+                            fontSize: 12.5,
                             fontWeight: FontWeight.w700,
                             color: _serviceWindow.isOpen
                                 ? const Color(0xFF047857)
@@ -275,7 +275,7 @@ class _TicketCounterBoxState extends State<TicketCounterBox> {
                           Text(
                             '$validCount ticket${validCount > 1 ? 's' : ''}',
                             style: const TextStyle(
-                              fontSize: 38,
+                              fontSize: 40,
                               height: 1.06,
                               fontWeight: FontWeight.w800,
                               letterSpacing: -0.9,
@@ -286,8 +286,8 @@ class _TicketCounterBoxState extends State<TicketCounterBox> {
                           Text(
                             _serviceWindow.label,
                             style: const TextStyle(
-                              fontSize: 14.5,
-                              fontWeight: FontWeight.w500,
+                              fontSize: 15.5,
+                              fontWeight: FontWeight.w600,
                               color: Color(0xFF52525B),
                             ),
                           ),
@@ -313,8 +313,8 @@ class _TicketCounterBoxState extends State<TicketCounterBox> {
                     Text(
                       'Matricule · ${user?.matricule ?? ''}',
                       style: const TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w500,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
                         color: Color(0xFF6E6E73),
                       ),
                     ),
@@ -324,8 +324,8 @@ class _TicketCounterBoxState extends State<TicketCounterBox> {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.w700,
+                        fontSize: 19.5,
+                        fontWeight: FontWeight.w800,
                         color: Color(0xFF1D1D1F),
                       ),
                     ),
@@ -376,7 +376,7 @@ class _TicketCounterBoxState extends State<TicketCounterBox> {
                                     Text(
                                       'Offrir',
                                       style: TextStyle(
-                                        fontSize: 15,
+                                        fontSize: 15.5,
                                         fontWeight: FontWeight.w700,
                                         color: Color(0xFF1D1D1F),
                                       ),
@@ -597,7 +597,7 @@ class _TicketCounterBoxState extends State<TicketCounterBox> {
                           children: [
                             Text(
                               'Total à payer',
-                              style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w700, color: c.fg),
+                              style: TextStyle(fontSize: 16.5, fontWeight: FontWeight.w700, color: c.fg),
                             ),
                             Text(
                               'Soit $unitLabel FCFA / repas',
@@ -702,7 +702,7 @@ class _TicketCounterBoxState extends State<TicketCounterBox> {
                                 'Payer ${formatFrenchInt(grandTotal)} FCFA ($activeMethodLabel)',
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(fontSize: 15.5, fontWeight: FontWeight.w700),
+                                style: const TextStyle(fontSize: 16.5, fontWeight: FontWeight.w700),
                               ),
                             ),
                             const SizedBox(width: 4),
@@ -746,8 +746,8 @@ class _StepperBtn extends StatelessWidget {
         borderRadius: BorderRadius.circular(12),
         onTap: onTap,
         child: SizedBox(
-          width: 38,
-          height: 38,
+          width: 44,
+          height: 44,
           child: Icon(icon, size: 18, color: fgColor),
         ),
       ),
