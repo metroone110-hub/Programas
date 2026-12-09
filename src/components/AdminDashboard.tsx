@@ -40,6 +40,7 @@ import {
   Send,
   Database,
   Fingerprint,
+  Mic,
   Shuffle,
   SmartphoneNfc
 } from 'lucide-react';
@@ -70,6 +71,8 @@ import {
   StudentCoordinates
 } from '../services/studentAuth';
 import { auth } from '../services/firebase';
+import { AdminPassvoiceModal } from './AdminPassvoiceModal';
+import { getAdminPassvoiceConfig } from '../services/passvoiceAuth';
 import {
   isPasskeySupported,
   detectPasskeyDeviceLabel,
@@ -219,6 +222,11 @@ export const AdminDashboard: React.FC<Props> = ({
   const nfcSupported = isWebNfcSupported();
   const [isWritingStudentNfc, setIsWritingStudentNfc] = useState<string | null>(null);
   const [showPasskeyModal, setShowPasskeyModal] = useState(false);
+  const [showPassvoiceModal, setShowPassvoiceModal] = useState(false);
+  const [passvoiceStatus, setPassvoiceStatus] = useState<{ enabled: boolean; enrolled: boolean }>({
+    enabled: false,
+    enrolled: false,
+  });
   const [adminPasskeys, setAdminPasskeys] = useState<AdminPasskeySummary[]>([]);
   const [isLoadingPasskeys, setIsLoadingPasskeys] = useState(false);
   const [isEnrollingPasskey, setIsEnrollingPasskey] = useState(false);
@@ -237,6 +245,14 @@ export const AdminDashboard: React.FC<Props> = ({
 
   useEffect(() => {
     void loadAdminPasskeys();
+    void getAdminPassvoiceConfig().then((res) => {
+      if (res.config) {
+        setPassvoiceStatus({
+          enabled: Boolean(res.config.enabled),
+          enrolled: Boolean(res.config.enrolled),
+        });
+      }
+    });
   }, []);
 
   const handleEnrollPasskey = async (e: React.FormEvent) => {
@@ -1041,6 +1057,23 @@ export const AdminDashboard: React.FC<Props> = ({
                       <span>{adminPasskeys.length > 0 ? `Passkey (${adminPasskeys.length})` : 'Activer Face ID'}</span>
                     </button>
                   )}
+                  <button
+                    type="button"
+                    onClick={() => setShowPassvoiceModal(true)}
+                    className={`px-2.5 py-0.5 rounded-full text-[10px] font-black border transition-all cursor-pointer flex items-center gap-1 ${
+                      passvoiceStatus.enabled && passvoiceStatus.enrolled
+                        ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40 hover:bg-emerald-500/30'
+                        : 'bg-amber-500/20 text-amber-300 border-amber-500/40 hover:bg-amber-500/30'
+                    }`}
+                    title="Configurer la double authentification vocale PassVoice"
+                  >
+                    <Mic className="w-3 h-3" />
+                    <span>
+                      {passvoiceStatus.enabled && passvoiceStatus.enrolled
+                        ? 'PassVoice 2FA Active'
+                        : 'Activer PassVoice 2FA'}
+                    </span>
+                  </button>
                 </div>
                 <p className="text-xs text-slate-400">
                   {canteen.name} • UPGC Korhogo
@@ -3304,6 +3337,16 @@ export const AdminDashboard: React.FC<Props> = ({
           </div>
         </div>
       )}
+
+      <AdminPassvoiceModal
+        isOpen={showPassvoiceModal}
+        onClose={() => setShowPassvoiceModal(false)}
+        onStatusChange={setPassvoiceStatus}
+        onNotify={(msg) => {
+          setActionSuccessNotice(msg);
+          setTimeout(() => setActionSuccessNotice(null), 4000);
+        }}
+      />
 
       {/* Modal Aperçu Photo Étudiant (Admin) */}
       {previewStudentPhoto && (

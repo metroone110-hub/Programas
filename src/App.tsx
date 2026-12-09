@@ -66,6 +66,7 @@ import {
   loginWithGoogleFirebase
 } from './services/studentAuth';
 import { subscribeToFirebaseAuthState, consumeGoogleRedirectResult } from './services/firebaseAuthClient';
+import { savePendingPassvoice2fa } from './services/passvoiceAuth';
 import { patchStudentFieldsRest } from './services/firestoreRestClient';
 import { recordTicketsSaleInLedger } from './services/dailyLedger';
 import { Navbar } from './components/Navbar';
@@ -1060,6 +1061,17 @@ export const App: React.FC = () => {
 
       if (!currentLocal || (localFbUid && localFbUid !== fbUser.uid)) {
         const res = await hydrateOrCreateProfileForFirebaseUser(fbUser);
+        if (res.requiresPassvoice2fa && res.pending2faToken) {
+          savePendingPassvoice2fa({
+            pending2faToken: res.pending2faToken,
+            externalUserId: res.externalUserId || 'crouk_admin',
+            authMethod: 'google',
+            userPreview: res.userPreview,
+          });
+          setShowBlackPortal(true);
+          window.dispatchEvent(new CustomEvent('programas:passvoice-2fa-required'));
+          return;
+        }
         if (res.success && res.user) {
           setUser(res.user);
           setShowBlackPortal(false);

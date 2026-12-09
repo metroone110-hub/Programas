@@ -487,11 +487,20 @@ export async function handleLiveHubRequest(request: Request, env: any): Promise<
       if (!isAdmin && fbToken) {
         const fbUser = await lookupFirebaseUser(fbToken);
         if (fbUser && fbUser.emailVerified) {
-          if (fbUser.email === BOOTSTRAPPED_ADMIN_EMAIL) {
-            isAdmin = true;
-          } else {
-            const adminDoc = await vaultGetDoc(env, '', 'admins', fbUser.uid);
-            if (adminDoc) isAdmin = true;
+          const isAllowedFbAdmin =
+            fbUser.email === BOOTSTRAPPED_ADMIN_EMAIL ||
+            Boolean(await vaultGetDoc(env, '', 'admins', fbUser.uid));
+          if (isAllowedFbAdmin) {
+            let blockedByPassvoice = false;
+            if (String(env?.PASSVOICE_API_KEY || '').trim()) {
+              const pvDoc = await vaultGetDoc(env, '', 'admin_security', 'passvoice_config').catch(() => null);
+              if (pvDoc?.data?.enabled && pvDoc?.data?.enrolled) {
+                blockedByPassvoice = true;
+              }
+            }
+            if (!blockedByPassvoice) {
+              isAdmin = true;
+            }
           }
         }
       }

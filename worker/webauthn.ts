@@ -3,6 +3,7 @@
 
 import { vaultGetDoc, vaultListCollection, vaultPutDoc, vaultDeleteDoc, vaultCommit, ConflictError } from "./crouStore.ts";
 import { getServiceAccountTokenOptional, signAdminToken, verifyAdminAuth } from "./ticketTransfer.ts";
+import { isPassvoice2faEnforced, signPendingPassvoiceToken } from "./passvoice.ts";
 import { rateLimit } from "./rateLimit.ts";
 
 function jsonRes(payload: any, status = 200): Response {
@@ -687,6 +688,30 @@ export async function handlePasskeyLoginVerify(request: Request, env: any): Prom
     });
 
     const adminUsername = String(passkeyDoc.data.adminUsername || "crouk_admin");
+    const adminEmail = String(passkeyDoc.data.adminEmail || "crouk_admin@upgc.ci");
+    const pvState = await isPassvoice2faEnforced(env, oauthToken);
+    if (pvState.enforced) {
+      const pending2faToken = await signPendingPassvoiceToken(env, {
+        username: adminUsername,
+        email: adminEmail,
+        uid: "admin_crouk_korhogo",
+        authMethod: "passkey",
+        externalUserId: pvState.externalUserId,
+      });
+      return jsonRes({
+        success: true,
+        requiresPassvoice2fa: true,
+        pending2faToken,
+        externalUserId: pvState.externalUserId,
+        authMethod: "passkey",
+        deviceLabel: String(passkeyDoc.data.deviceLabel || "Face ID / Empreinte"),
+        userPreview: {
+          displayName: "Direction CROU Korhogo (UPGC)",
+          email: adminEmail,
+        },
+      });
+    }
+
     const adminToken = await signAdminToken(env, adminUsername);
 
     return jsonRes({
@@ -696,7 +721,7 @@ export async function handlePasskeyLoginVerify(request: Request, env: any): Prom
       deviceLabel: String(passkeyDoc.data.deviceLabel || "Face ID / Empreinte"),
       user: {
         uid: "admin_crouk_korhogo",
-        email: String(passkeyDoc.data.adminEmail || "crouk_admin@upgc.ci"),
+        email: adminEmail,
         displayName: "Direction CROU Korhogo (UPGC)",
         role: "admin",
         balance: 100000,

@@ -64,6 +64,10 @@ function formatWebAuthnError(err: any): string {
 export async function loginAdminWithPasskey(): Promise<{
   success: boolean;
   available?: boolean;
+  requiresPassvoice2fa?: boolean;
+  pending2faToken?: string;
+  externalUserId?: string;
+  userPreview?: { displayName?: string; email?: string };
   user?: UserProfile;
   deviceLabel?: string;
   error?: string;
@@ -133,6 +137,17 @@ export async function loginAdminWithPasskey(): Promise<{
       body: JSON.stringify(payload),
     });
     const verData: any = await verRes.json().catch(() => null);
+    if (verRes.ok && verData?.success && verData?.requiresPassvoice2fa && verData?.pending2faToken) {
+      return {
+        success: true,
+        available: true,
+        requiresPassvoice2fa: true,
+        pending2faToken: String(verData.pending2faToken),
+        externalUserId: String(verData.externalUserId || "crouk_admin"),
+        deviceLabel: verData.deviceLabel,
+        userPreview: verData.userPreview,
+      };
+    }
     if (verRes.ok && verData?.success && verData?.adminToken && verData?.user) {
       saveAdminToken(String(verData.adminToken));
       saveLocalUserProfile(verData.user);

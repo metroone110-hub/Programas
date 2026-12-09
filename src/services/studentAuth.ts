@@ -1010,7 +1010,15 @@ export async function loginAdminDirect(
   username: string,
   password: string,
   turnstileToken?: string
-): Promise<{ success: boolean; user?: UserProfile; error?: string }> {
+): Promise<{
+  success: boolean;
+  requiresPassvoice2fa?: boolean;
+  pending2faToken?: string;
+  externalUserId?: string;
+  userPreview?: { displayName?: string; email?: string };
+  user?: UserProfile;
+  error?: string;
+}> {
   const cleanUser = (username || '').trim();
   const cleanPass = (password || '').trim();
 
@@ -1032,6 +1040,15 @@ export async function loginAdminDirect(
     const ct = res.headers.get('content-type') || '';
     if (ct.includes('application/json')) {
       const data: any = await res.json();
+      if (res.ok && data?.success && data?.requiresPassvoice2fa && data?.pending2faToken) {
+        return {
+          success: true,
+          requiresPassvoice2fa: true,
+          pending2faToken: String(data.pending2faToken),
+          externalUserId: String(data.externalUserId || 'crouk_admin'),
+          userPreview: data.userPreview,
+        };
+      }
       if (res.ok && data?.success && data?.adminToken && data?.user) {
         saveAdminToken(String(data.adminToken));
         saveLocalUserProfile(data.user);
@@ -4520,7 +4537,15 @@ export async function hydrateOrCreateProfileForFirebaseUser(
     authProvider?: string;
     vaultPassword?: string;
   }
-): Promise<{ success: boolean; user?: UserProfile; error?: string }> {
+): Promise<{
+  success: boolean;
+  requiresPassvoice2fa?: boolean;
+  pending2faToken?: string;
+  externalUserId?: string;
+  userPreview?: { displayName?: string; email?: string };
+  user?: UserProfile;
+  error?: string;
+}> {
   const inflightKey = fbUser.uid && !overrideMeta?.matricule && !overrideMeta?.vaultPassword ? fbUser.uid : '';
   if (inflightKey) {
     const existingPromise = hydratingFirebaseUsers.get(inflightKey);
@@ -4550,7 +4575,15 @@ async function hydrateOrCreateProfileForFirebaseUserImpl(
     authProvider?: string;
     vaultPassword?: string;
   }
-): Promise<{ success: boolean; user?: UserProfile; error?: string }> {
+): Promise<{
+  success: boolean;
+  requiresPassvoice2fa?: boolean;
+  pending2faToken?: string;
+  externalUserId?: string;
+  userPreview?: { displayName?: string; email?: string };
+  user?: UserProfile;
+  error?: string;
+}> {
   const pendingMeta = peekPendingFirebaseMeta(fbUser.uid) || {};
   const cleanEmail = (fbUser.email || '').trim().toLowerCase();
   const localCurrent = getLocalUserProfile();
@@ -4596,10 +4629,24 @@ async function hydrateOrCreateProfileForFirebaseUserImpl(
       const ct = apiRes.headers.get('content-type') || '';
       if (ct.includes('application/json')) {
         const data: any = await apiRes.json().catch(() => null);
+        if (apiRes.ok && data?.success && data?.requiresPassvoice2fa && data?.pending2faToken) {
+          clearPendingFirebaseMeta(fbUser.uid);
+          return {
+            success: false,
+            requiresPassvoice2fa: true,
+            pending2faToken: String(data.pending2faToken),
+            externalUserId: String(data.externalUserId || 'crouk_admin'),
+            userPreview: data.userPreview,
+            error: 'Double authentification vocale PassVoice requise.',
+          };
+        }
         if (apiRes.ok && data?.success && data?.user) {
           const syncedMat = String(data.user.matricule || rawMetaMat || '').toUpperCase();
           if (data.syncToken && syncedMat) {
             saveSyncToken(syncedMat, String(data.syncToken));
+          }
+          if (data.adminToken) {
+            saveAdminToken(String(data.adminToken));
           }
           const syncedUser: UserProfile = {
             ...data.user,
@@ -4885,6 +4932,10 @@ async function hydrateOrCreateProfileForFirebaseUserImpl(
  */
 export async function loginWithGoogleFirebase(options?: { requireAdmin?: boolean }): Promise<{
   success: boolean;
+  requiresPassvoice2fa?: boolean;
+  pending2faToken?: string;
+  externalUserId?: string;
+  userPreview?: { displayName?: string; email?: string };
   user?: UserProfile;
   redirectStarted?: boolean;
   shouldOfferEmailOtp?: boolean;
@@ -4915,6 +4966,16 @@ export async function loginWithGoogleFirebase(options?: { requireAdmin?: boolean
     authProvider: 'firebase_google'
   });
 
+  if (hydrated.requiresPassvoice2fa && hydrated.pending2faToken) {
+    return {
+      success: false,
+      requiresPassvoice2fa: true,
+      pending2faToken: hydrated.pending2faToken,
+      externalUserId: hydrated.externalUserId,
+      userPreview: hydrated.userPreview,
+      error: hydrated.error,
+    };
+  }
   if (!hydrated.success || !hydrated.user) {
     return {
       success: false,

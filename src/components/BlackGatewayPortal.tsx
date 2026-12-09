@@ -30,6 +30,7 @@ import {
   hydrateOrCreateProfileForFirebaseUser,
   syncStudentTicketsWithFirestore,
   loginAdminDirect,
+  logoutUser,
   lookupStudentForRecovery,
   verifyAndResetStudentPassword,
   RecoveryAccountInfo
@@ -42,6 +43,12 @@ import {
 import { UserProfile } from '../types';
 import { triggerHaptic } from '../utils/haptics';
 import { isPasskeySupported, loginAdminWithPasskey } from '../services/passkeyAuth';
+import {
+  clearPendingPassvoice2fa,
+  consumePendingPassvoice2fa,
+  PendingPassvoice2faState,
+} from '../services/passvoiceAuth';
+import { PassvoiceAdmin2faStep } from './PassvoiceAdmin2faStep';
 import { CloudflareTurnstileWidget } from './CloudflareTurnstileWidget';
 import { scanStudentCardWithGemini, matchOfficialUpgcUfr } from '../utils/studentCardOcr';
 
@@ -78,6 +85,7 @@ export const BlackGatewayPortal: React.FC<Props> = ({
   onGuestAccess
 }) => {
   const [activeTab, setActiveTab] = useState<'login' | 'register' | 'admin'>('login');
+  const [pendingPassvoice2fa, setPendingPassvoice2fa] = useState<PendingPassvoice2faState | null>(null);
   const [authMethod, setAuthMethod] = useState<'email' | 'matricule'>('email');
 
   const [loginMatricule, setLoginMatricule] = useState('');
@@ -135,6 +143,11 @@ export const BlackGatewayPortal: React.FC<Props> = ({
       if (!checkPendingOtpNotice()) {
         setEmailOtpMode(false);
       }
+      const pendingPv = consumePendingPassvoice2fa();
+      if (pendingPv) {
+        setActiveTab('admin');
+        setPendingPassvoice2fa(pendingPv);
+      }
       try {
         localStorage.removeItem('crou_remembered_matricule');
         localStorage.removeItem('crou_remembered_email');
@@ -157,8 +170,21 @@ export const BlackGatewayPortal: React.FC<Props> = ({
       setTurnstileToken(null);
       setTurnstileResetSignal((s) => s + 1);
     };
+    const onPassvoice2faEvent = () => {
+      const pendingPv = consumePendingPassvoice2fa();
+      if (pendingPv) {
+        setActiveTab('admin');
+        setErrorMsg(null);
+        setSuccessNotice(null);
+        setPendingPassvoice2fa(pendingPv);
+      }
+    };
     window.addEventListener('programas:open-email-otp', onOpenOtpEvent);
-    return () => window.removeEventListener('programas:open-email-otp', onOpenOtpEvent);
+    window.addEventListener('programas:passvoice-2fa-required', onPassvoice2faEvent);
+    return () => {
+      window.removeEventListener('programas:open-email-otp', onOpenOtpEvent);
+      window.removeEventListener('programas:passvoice-2fa-required', onPassvoice2faEvent);
+    };
   }, [isOpen]);
 
   const [regMatricule, setRegMatricule] = useState('');
@@ -529,7 +555,16 @@ export const BlackGatewayPortal: React.FC<Props> = ({
         }, 6000);
         return;
       }
-      if (res.success && res.user) {
+      if (res.requiresPassvoice2fa && res.pending2faToken) {
+        triggerHaptic('light');
+        setActiveTab('admin');
+        setPendingPassvoice2fa({
+          pending2faToken: res.pending2faToken,
+          externalUserId: res.externalUserId || 'crouk_admin',
+          authMethod: 'google',
+          userPreview: res.userPreview,
+        });
+      } else if (res.success && res.user) {
         triggerHaptic('success');
         onSuccess(res.user);
       } else {
@@ -747,7 +782,16 @@ export const BlackGatewayPortal: React.FC<Props> = ({
     setIsPasskeyLoading(true);
     try {
       const res = await loginAdminWithPasskey();
-      if (res.success && res.user) {
+      if (res.requiresPassvoice2fa && res.pending2faToken) {
+        triggerHaptic('light');
+        setPendingPassvoice2fa({
+          pending2faToken: res.pending2faToken,
+          externalUserId: res.externalUserId || 'crouk_admin',
+          authMethod: 'passkey',
+          deviceLabel: res.deviceLabel,
+          userPreview: res.userPreview,
+        });
+      } else if (res.success && res.user) {
         triggerHaptic('success');
         onSuccess(res.user);
       } else {
@@ -778,7 +822,16 @@ export const BlackGatewayPortal: React.FC<Props> = ({
 
     try {
       const res = await loginAdminDirect(adminUser, adminPass, resolvedTok);
-      if (res.success && res.user) {
+      if (res.requiresPassvoice2fa && res.pending2faToken) {
+        triggerHaptic('light');
+        resetTurnstile();
+        setPendingPassvoice2fa({
+          pending2faToken: res.pending2faToken,
+          externalUserId: res.externalUserId || 'crouk_admin',
+          authMethod: 'password',
+          userPreview: res.userPreview,
+        });
+      } else if (res.success && res.user) {
         triggerHaptic('success');
         resetTurnstile();
         onSuccess(res.user);
@@ -875,6 +928,10 @@ export const BlackGatewayPortal: React.FC<Props> = ({
                       onClick={() => {
                         triggerHaptic('light');
                         setActiveTab(tab.id as any);
+                        if (tab.id !== 'admin') {
+                          setPendingPassvoice2fa(null);
+                          clearPendingPassvoice2fa();
+                        }
                         setErrorMsg(null);
                         setSuccessNotice(null);
                         setPendingConfirmationEmail(null);
@@ -1747,7 +1804,26 @@ export const BlackGatewayPortal: React.FC<Props> = ({
               )}
 
               {/* TAB 3: ADMIN */}
-              {activeTab === 'admin' && (
+              {activeTab === 'admin' && pendingPassvoice2fa && (
+                <PassvoiceAdmin2faStep
+                  pendingState={pendingPassvoice2fa}
+                  onSuccess={(adminUser) => {
+                    clearPendingPassvoice2fa();
+                    setPendingPassvoice2fa(null);
+                    onSuccess(adminUser);
+                  }}
+                  onCancel={() => {
+                    const wasGoogle = pendingPassvoice2fa.authMethod === 'google';
+                    clearPendingPassvoice2fa();
+                    setPendingPassvoice2fa(null);
+                    if (wasGoogle) {
+                      void logoutUser();
+                    }
+                  }}
+                />
+              )}
+
+              {activeTab === 'admin' && !pendingPassvoice2fa && (
                 <div className="space-y-4">
                   <button
                     type="button"

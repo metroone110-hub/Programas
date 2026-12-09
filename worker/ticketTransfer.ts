@@ -217,11 +217,20 @@ export async function verifyAdminAuth(
     const idToken = authHeader.slice(7).trim();
     const fbUser = await lookupFirebaseUser(idToken);
     if (fbUser && fbUser.emailVerified) {
-      if (fbUser.email === BOOTSTRAPPED_ADMIN_EMAIL) {
-        return { ok: true, email: fbUser.email, uid: fbUser.uid };
-      }
-      const adminDoc = await vaultGetDoc(env, oauthToken, 'admins', fbUser.uid);
-      if (adminDoc) {
+      const isAllowedAdmin =
+        fbUser.email === BOOTSTRAPPED_ADMIN_EMAIL ||
+        Boolean(await vaultGetDoc(env, oauthToken, 'admins', fbUser.uid));
+      if (isAllowedAdmin) {
+        if (String(env?.PASSVOICE_API_KEY || '').trim()) {
+          const pvDoc = await vaultGetDoc(env, oauthToken, 'admin_security', 'passvoice_config').catch(() => null);
+          if (pvDoc?.data?.enabled && pvDoc?.data?.enrolled) {
+            return {
+              ok: false,
+              status: 401,
+              message: 'Double authentification vocale PassVoice requise (X-Admin-Token manquant).',
+            };
+          }
+        }
         return { ok: true, email: fbUser.email, uid: fbUser.uid };
       }
     }

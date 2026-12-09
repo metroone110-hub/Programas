@@ -21,6 +21,18 @@ import {
   handlePasskeyLoginVerify,
 } from './webauthn.ts';
 import {
+  isPassvoice2faEnforced,
+  signPendingPassvoiceToken,
+  handlePassvoiceLoginChallengePost,
+  handlePassvoiceLoginVerifyPost,
+  handlePassvoiceAdminConfigGet,
+  handlePassvoiceAdminEnrollPost,
+  handlePassvoiceAdminTrainPost,
+  handlePassvoiceAdminTestChallengePost,
+  handlePassvoiceAdminTestVerifyPost,
+  handlePassvoiceAdminSettingsPost,
+} from './passvoice.ts';
+import {
   BOOTSTRAPPED_ADMIN_EMAIL,
   jsonResponse,
   signAdminToken,
@@ -1255,6 +1267,29 @@ async function handleAdminLoginPost(request: Request, env: any): Promise<Respons
         { success: false, error: 'Identifiant ou mot de passe administrateur incorrect.' },
         401
       );
+    }
+
+    const oauthToken = await getServiceAccountTokenOptional(env);
+    const pvState = await isPassvoice2faEnforced(env, oauthToken);
+    if (pvState.enforced) {
+      const pending2faToken = await signPendingPassvoiceToken(env, {
+        username: cleanUser,
+        email: 'crouk_admin@upgc.ci',
+        uid: 'admin_crouk_korhogo',
+        authMethod: 'password',
+        externalUserId: pvState.externalUserId,
+      });
+      return jsonResponse({
+        success: true,
+        requiresPassvoice2fa: true,
+        pending2faToken,
+        externalUserId: pvState.externalUserId,
+        authMethod: 'password',
+        userPreview: {
+          displayName: 'Direction CROU Korhogo (UPGC)',
+          email: 'crouk_admin@upgc.ci',
+        },
+      });
     }
 
     const adminToken = await signAdminToken(env, cleanUser);
@@ -2946,16 +2981,40 @@ async function handleStudentFirebaseSyncPost(request: Request, env: any): Promis
     const syncToken = effectivePass
       ? await signSyncToken(env, cleanMatricule, await shortPassTag(effectivePass))
       : undefined;
-    const adminToken =
-      resolvedRole === "admin"
-        ? await signAdminToken(env, fbUser.email || fbUser.uid)
-        : undefined;
-
     const safeUser = {
       ...(existingDoc?.data || {}),
       ...studentWrite,
     };
     delete (safeUser as any).passwordHash;
+
+    if (resolvedRole === "admin") {
+      const pvState = await isPassvoice2faEnforced(env, oauthToken);
+      if (pvState.enforced) {
+        const pending2faToken = await signPendingPassvoiceToken(env, {
+          username: fbUser.email || fbUser.uid,
+          email: fbUser.email || "crouk_admin@upgc.ci",
+          uid: fbUser.uid,
+          authMethod: "google",
+          externalUserId: pvState.externalUserId,
+        });
+        return jsonResponse({
+          success: true,
+          requiresPassvoice2fa: true,
+          pending2faToken,
+          externalUserId: pvState.externalUserId,
+          authMethod: "google",
+          userPreview: {
+            displayName: safeUser.displayName,
+            email: safeUser.email,
+          },
+        });
+      }
+    }
+
+    const adminToken =
+      resolvedRole === "admin"
+        ? await signAdminToken(env, fbUser.email || fbUser.uid)
+        : undefined;
 
     return jsonResponse({
       success: true,
@@ -4688,6 +4747,14 @@ export async function handleBackendApiRequest(request: Request, env: any): Promi
     '/api/admin/passkey/login/verify',
     '/api/admin/passkey/list',
     '/api/admin/passkey',
+    '/api/admin/passvoice/login/challenge',
+    '/api/admin/passvoice/login/verify',
+    '/api/admin/passvoice/config',
+    '/api/admin/passvoice/enroll',
+    '/api/admin/passvoice/train',
+    '/api/admin/passvoice/test/challenge',
+    '/api/admin/passvoice/test/verify',
+    '/api/admin/passvoice/settings',
     '/api/admin/students',
     '/api/admin/fraud-logs',
     '/api/admin/ledger',
@@ -4764,6 +4831,30 @@ export async function handleBackendApiRequest(request: Request, env: any): Promi
   }
   if ((url.pathname === '/api/admin/passkey' || url.pathname.startsWith('/api/admin/passkey/')) && request.method === 'DELETE') {
     return handlePasskeyListOrDelete(request, env);
+  }
+  if (url.pathname === '/api/admin/passvoice/login/challenge' && request.method === 'POST') {
+    return handlePassvoiceLoginChallengePost(request, env);
+  }
+  if (url.pathname === '/api/admin/passvoice/login/verify' && request.method === 'POST') {
+    return handlePassvoiceLoginVerifyPost(request, env);
+  }
+  if (url.pathname === '/api/admin/passvoice/config' && request.method === 'GET') {
+    return handlePassvoiceAdminConfigGet(request, env);
+  }
+  if (url.pathname === '/api/admin/passvoice/enroll' && request.method === 'POST') {
+    return handlePassvoiceAdminEnrollPost(request, env);
+  }
+  if (url.pathname === '/api/admin/passvoice/train' && request.method === 'POST') {
+    return handlePassvoiceAdminTrainPost(request, env);
+  }
+  if (url.pathname === '/api/admin/passvoice/test/challenge' && request.method === 'POST') {
+    return handlePassvoiceAdminTestChallengePost(request, env);
+  }
+  if (url.pathname === '/api/admin/passvoice/test/verify' && request.method === 'POST') {
+    return handlePassvoiceAdminTestVerifyPost(request, env);
+  }
+  if (url.pathname === '/api/admin/passvoice/settings' && request.method === 'POST') {
+    return handlePassvoiceAdminSettingsPost(request, env);
   }
   if (url.pathname === '/api/payments/claim' && request.method === 'POST') {
     return handlePaymentsClaimPost(request, env);
