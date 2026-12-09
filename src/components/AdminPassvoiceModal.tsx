@@ -420,19 +420,19 @@ export const AdminPassvoiceModal: React.FC<Props> = ({
                 <span>Actualiser</span>
               </button>
             </div>
-            <div className="flex gap-2">
+            <div className="flex flex-col sm:flex-row gap-2">
               <input
                 type="text"
                 value={externalIdInput}
                 onChange={(e) => setExternalIdInput(e.target.value)}
                 placeholder="crouk_admin ou owner"
-                className="flex-1 px-3.5 py-2.5 bg-white border border-slate-300 rounded-xl text-sm font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-orange-500"
+                className="w-full min-w-0 sm:flex-1 px-3.5 py-2.5 bg-white border border-slate-300 rounded-xl text-sm font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-orange-500"
               />
               <button
                 type="button"
                 disabled={isUpdatingSettings || !serverConfigured}
                 onClick={() => void handleSyncExternalId()}
-                className="px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold disabled:opacity-50 cursor-pointer flex-shrink-0"
+                className="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold disabled:opacity-50 cursor-pointer flex-shrink-0"
               >
                 Vérifier profil
               </button>

@@ -87,7 +87,7 @@ export function resolvePassvoiceBaseUrl(env: any): string {
 }
 
 export function getPassvoiceApiKey(env: any): string {
-  return String(env?.PASSVOICE_API_KEY || '').trim();
+  return String(env?.PASSVOICE_API_KEY || '').trim().replace(/^["']+|["']+$/g, '').trim();
 }
 
 export async function getPassvoiceConfig(
