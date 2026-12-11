@@ -1,6 +1,5 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
-import { RefreshCw, ShieldCheck, CheckCircle2, Loader2, Check, AlertCircle } from 'lucide-react';
-import { fetchServerSecurityChallenge } from '../services/dexpayPayment';
+import { RefreshCw, ShieldCheck, CheckCircle2, Loader2, AlertCircle } from 'lucide-react';
 
 declare global {
   interface Window {
@@ -15,18 +14,6 @@ declare global {
 
 const TURNSTILE_SITE_KEY = '0x4AAAAAAGAPY5g0Xyku92xS';
 const TURNSTILE_SCRIPT_SRC = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
-
-function isStandalonePwaEnvironment(): boolean {
-  if (typeof window === 'undefined') return false;
-  try {
-    const iosStandalone = Boolean((window.navigator as any)?.standalone);
-    const displayStandalone = Boolean(window.matchMedia?.('(display-mode: standalone)')?.matches);
-    const webviewUa = /wv\)|FBAN|FBAV|Instagram|Line\//i.test(navigator.userAgent || '');
-    return iosStandalone || displayStandalone || webviewUa;
-  } catch {
-    return false;
-  }
-}
 
 function ensureTurnstileScriptLoaded(forceReload = false): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -46,16 +33,20 @@ function ensureTurnstileScriptLoaded(forceReload = false): Promise<void> {
     if (forceReload) {
       existingScripts.forEach((s) => s.parentNode?.removeChild(s));
     } else if (existingScripts.length > 0) {
-      const existing = existingScripts[0];
-      if (window.turnstile?.render) {
-        resolve();
-        return;
-      }
-      existing.addEventListener('load', () => resolve(), { once: true });
-      existing.addEventListener('error', () => reject(new Error('Script error')), { once: true });
-      setTimeout(() => {
-        if (window.turnstile?.render) resolve();
-      }, 250);
+      let elapsed = 0;
+      const checkTimer = window.setInterval(() => {
+        if (window.turnstile?.render) {
+          window.clearInterval(checkTimer);
+          resolve();
+          return;
+        }
+        elapsed += 120;
+        if (elapsed >= 6000) {
+          window.clearInterval(checkTimer);
+          // Script tag present in head but didn't initialize -> re-inject cleanly
+          ensureTurnstileScriptLoaded(true).then(resolve).catch(reject);
+        }
+      }, 120);
       return;
     }
 
@@ -63,8 +54,26 @@ function ensureTurnstileScriptLoaded(forceReload = false): Promise<void> {
     script.src = forceReload ? `${TURNSTILE_SCRIPT_SRC}&t=${Date.now()}` : TURNSTILE_SCRIPT_SRC;
     script.async = true;
     script.defer = true;
-    script.onload = () => resolve();
-    script.onerror = () => reject(new Error('Impossible de charger Turnstile'));
+    script.onload = () => {
+      if (window.turnstile?.render) {
+        resolve();
+        return;
+      }
+      let waitMs = 0;
+      const waitReady = window.setInterval(() => {
+        if (window.turnstile?.render) {
+          window.clearInterval(waitReady);
+          resolve();
+        } else {
+          waitMs += 80;
+          if (waitMs >= 3000) {
+            window.clearInterval(waitReady);
+            reject(new Error('Cloudflare Turnstile non initialisé'));
+          }
+        }
+      }, 80);
+    };
+    script.onerror = () => reject(new Error('Impossible de charger Cloudflare Turnstile'));
     document.head.appendChild(script);
   });
 }
@@ -88,10 +97,8 @@ export const CloudflareTurnstileWidget: React.FC<Props> = ({
   onTokenChangeRef.current = onTokenChange;
 
   const [mountAttempt, setMountAttempt] = useState(0);
-  const [status, setStatus] = useState<
-    'loading' | 'ready' | 'verified' | 'fallback_prompt' | 'fallback_checking' | 'fallback_verified' | 'expired'
-  >('loading');
-  const [fallbackError, setFallbackError] = useState<string | null>(null);
+  const [status, setStatus] = useState<'loading' | 'ready' | 'verified' | 'error'>('loading');
+  const [errorText, setErrorText] = useState<string | null>(null);
 
   const cleanupWidget = useCallback(() => {
     if (widgetIdRef.current && window.turnstile?.remove) {
@@ -107,40 +114,21 @@ export const CloudflareTurnstileWidget: React.FC<Props> = ({
     }
   }, []);
 
-  const switchToInteractiveCheckbox = useCallback(() => {
-    cleanupWidget();
-    onTokenChangeRef.current(null);
-    setFallbackError(null);
-    setStatus('fallback_prompt');
-  }, [cleanupWidget]);
-
   useEffect(() => {
     let cancelled = false;
-    let pollTimer: number | null = null;
-    let fallbackTimer: number | null = null;
-    let delayTimer: number | null = null;
-    let attempts = 0;
-    let resolvedViaTurnstile = false;
+    let rafId: number | null = null;
+    let initTimer: number | null = null;
+    let errorRetries = 0;
 
-    setFallbackError(null);
+    setErrorText(null);
     setStatus('loading');
 
     const isDarkMode =
       typeof document !== 'undefined' && document.documentElement.classList.contains('dark');
-    const inPwa = isStandalonePwaEnvironment();
 
-    const triggerInteractiveFallback = () => {
-      if (cancelled || resolvedViaTurnstile) return;
-      switchToInteractiveCheckbox();
-    };
-
-    // Si Turnstile échoue (code 600010 en PWA iOS) ou reste bloqué > 4.5s / 6.5s,
-    // afficher une vraie case à cocher interactive que l'étudiant doit cocher avant de payer.
-    fallbackTimer = window.setTimeout(triggerInteractiveFallback, inPwa ? 4500 : 6500);
-
-    const mountWidget = () => {
-      if (cancelled || !containerRef.current || !window.turnstile?.render) return false;
-      if (widgetIdRef.current) return true;
+    const renderRealTurnstile = () => {
+      if (cancelled || !containerRef.current || !window.turnstile?.render) return;
+      if (widgetIdRef.current) return;
 
       try {
         containerRef.current.innerHTML = '';
@@ -148,139 +136,150 @@ export const CloudflareTurnstileWidget: React.FC<Props> = ({
           sitekey: TURNSTILE_SITE_KEY,
           action,
           theme: isDarkMode ? 'dark' : 'light',
-          size: 'normal',
+          size: 'flexible',
           appearance: 'always',
           language: 'fr',
+          retry: 'auto',
+          'retry-interval': 4000,
           callback: (token: string) => {
             if (cancelled) return;
-            resolvedViaTurnstile = true;
-            if (fallbackTimer !== null) window.clearTimeout(fallbackTimer);
+            setErrorText(null);
             setStatus('verified');
             onTokenChangeRef.current(token);
           },
           'before-interactive-callback': () => {
             if (cancelled) return;
-            if (fallbackTimer !== null) {
-              window.clearTimeout(fallbackTimer);
-              fallbackTimer = window.setTimeout(triggerInteractiveFallback, 25000);
-            }
             setStatus('ready');
           },
           'expired-callback': () => {
             if (cancelled) return;
-            resolvedViaTurnstile = false;
-            switchToInteractiveCheckbox();
+            onTokenChangeRef.current(null);
+            setStatus('ready');
+            if (widgetIdRef.current && window.turnstile?.reset) {
+              try {
+                window.turnstile.reset(widgetIdRef.current);
+              } catch {
+                // Ignore reset error
+              }
+            }
           },
           'timeout-callback': () => {
             if (cancelled) return;
-            resolvedViaTurnstile = false;
-            switchToInteractiveCheckbox();
+            onTokenChangeRef.current(null);
+            setStatus('ready');
+            if (widgetIdRef.current && window.turnstile?.reset) {
+              try {
+                window.turnstile.reset(widgetIdRef.current);
+              } catch {
+                // Ignore reset error
+              }
+            }
           },
           'unsupported-callback': () => {
             if (cancelled) return;
-            switchToInteractiveCheckbox();
+            onTokenChangeRef.current(null);
+            setStatus('error');
+            setErrorText('Navigateur incompatible avec Cloudflare Turnstile. Ouvrez dans Safari ou Chrome.');
           },
           'error-callback': (code?: string | number) => {
             if (cancelled) return;
-            console.warn('Turnstile error-callback, switching to interactive checkbox:', code);
-            switchToInteractiveCheckbox();
+            onTokenChangeRef.current(null);
+            const codeStr = String(code || '');
+            if (errorRetries < 2 && widgetIdRef.current && window.turnstile?.reset) {
+              errorRetries += 1;
+              window.setTimeout(() => {
+                if (cancelled || !widgetIdRef.current || !window.turnstile?.reset) return;
+                try {
+                  window.turnstile.reset(widgetIdRef.current);
+                } catch {
+                  // Ignore retry reset error
+                }
+              }, 800);
+              return;
+            }
+            setStatus('error');
+            setErrorText(
+              codeStr === '110200'
+                ? 'Domaine non autorisé pour ce widget Turnstile.'
+                : `Vérification Cloudflare Turnstile interrompue${codeStr ? ` (code ${codeStr})` : ''}. Touchez Actualiser.`
+            );
           }
         });
 
         widgetIdRef.current = id;
         setStatus((prev) => (prev === 'loading' ? 'ready' : prev));
-        return true;
       } catch (err) {
-        console.warn('Turnstile render error, switching to interactive checkbox:', err);
-        switchToInteractiveCheckbox();
-        return true;
+        console.warn('Turnstile render error:', err);
+        setStatus('error');
+        setErrorText('Impossible d’afficher le widget Cloudflare Turnstile. Touchez Actualiser.');
       }
     };
 
-    delayTimer = window.setTimeout(() => {
+    initTimer = window.setTimeout(() => {
       if (cancelled) return;
-      ensureTurnstileScriptLoaded(mountAttempt > 0).catch(() => {});
-
-      if (!mountWidget()) {
-        pollTimer = window.setInterval(() => {
-          attempts += 1;
-          if (attempts === 12 && !window.turnstile?.render) {
-            ensureTurnstileScriptLoaded(true).catch(() => {});
-          }
-          if (mountWidget()) {
-            if (pollTimer !== null) {
-              window.clearInterval(pollTimer);
-              pollTimer = null;
-            }
-          } else if (attempts >= 35) {
-            if (pollTimer !== null) {
-              window.clearInterval(pollTimer);
-              pollTimer = null;
-            }
-            triggerInteractiveFallback();
-          }
-        }, 150);
-      }
-    }, mountAttempt === 0 ? 320 : 100);
+      ensureTurnstileScriptLoaded(mountAttempt > 0)
+        .then(() => {
+          if (cancelled) return;
+          rafId = window.requestAnimationFrame(() => {
+            renderRealTurnstile();
+          });
+        })
+        .catch(() => {
+          if (cancelled) return;
+          setStatus('error');
+          setErrorText('Connexion à Cloudflare Turnstile impossible. Vérifiez internet et touchez Actualiser.');
+        });
+    }, mountAttempt === 0 ? 180 : 80);
 
     return () => {
       cancelled = true;
-      if (delayTimer !== null) window.clearTimeout(delayTimer);
-      if (pollTimer !== null) window.clearInterval(pollTimer);
-      if (fallbackTimer !== null) window.clearTimeout(fallbackTimer);
+      if (initTimer !== null) window.clearTimeout(initTimer);
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
       cleanupWidget();
     };
-  }, [action, mountAttempt, cleanupWidget, switchToInteractiveCheckbox]);
+  }, [action, mountAttempt, cleanupWidget]);
 
   const lastResetSignalRef = useRef(resetSignal);
   useEffect(() => {
     if (resetSignal === 0 || resetSignal === lastResetSignalRef.current) return;
     lastResetSignalRef.current = resetSignal;
     onTokenChangeRef.current(null);
+    if (widgetIdRef.current && window.turnstile?.reset) {
+      try {
+        setStatus('ready');
+        setErrorText(null);
+        window.turnstile.reset(widgetIdRef.current);
+        return;
+      } catch {
+        // Fallback to clean remount
+      }
+    }
+    cleanupWidget();
     setMountAttempt((c) => c + 1);
-  }, [resetSignal]);
+  }, [resetSignal, cleanupWidget]);
 
   const handleManualReset = () => {
     onTokenChangeRef.current(null);
-    setFallbackError(null);
+    setErrorText(null);
     cleanupWidget();
     setMountAttempt((c) => c + 1);
   };
 
-  const handleTapInteractiveCheckbox = async () => {
-    if (status === 'fallback_checking' || status === 'fallback_verified') return;
-    setFallbackError(null);
-    setStatus('fallback_checking');
-    const tok = await fetchServerSecurityChallenge(action);
-    if (tok) {
-      setStatus('fallback_verified');
-      onTokenChangeRef.current(tok);
-    } else {
-      setStatus('fallback_prompt');
-      setFallbackError('Connexion lente ou instable. Touchez à nouveau pour valider.');
-      onTokenChangeRef.current(null);
-    }
-  };
-
-  const isSuccess = status === 'verified' || status === 'fallback_verified';
-  const showInteractiveBox =
-    status === 'fallback_prompt' || status === 'fallback_checking' || status === 'fallback_verified';
-
   return (
-    <div className="p-3 sm:p-3.5 bg-[var(--ios-bg)] border border-[var(--ios-border)] rounded-[20px] space-y-2.5">
+    <div className="p-2.5 sm:p-3.5 bg-[var(--ios-bg)] border border-[var(--ios-border)] rounded-[20px] space-y-2.5">
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
-          {isSuccess ? (
+          {status === 'verified' ? (
             <CheckCircle2 className="w-4 h-4 text-emerald-500 flex-shrink-0" />
-          ) : status === 'loading' || status === 'ready' || status === 'fallback_checking' ? (
+          ) : status === 'loading' ? (
             <Loader2 className="w-4 h-4 text-[#ea580c] animate-spin flex-shrink-0" />
           ) : (
             <ShieldCheck className="w-4 h-4 text-[#ea580c] flex-shrink-0" />
           )}
           <span className="text-[13px] font-bold text-[var(--ios-fg)] truncate">
-            {isSuccess
-              ? 'Vérification de sécurité validée'
-              : 'Vérification de sécurité'}
+            {status === 'verified'
+              ? verifiedHint || 'Sécurité Cloudflare validée'
+              : 'Sécurité Cloudflare'}
           </span>
         </div>
 
@@ -294,76 +293,15 @@ export const CloudflareTurnstileWidget: React.FC<Props> = ({
         </button>
       </div>
 
-      {showInteractiveBox ? (
-        <div className="space-y-2">
-          <button
-            type="button"
-            role="checkbox"
-            aria-checked={status === 'fallback_verified'}
-            onClick={handleTapInteractiveCheckbox}
-            className={`touch-manipulation cursor-pointer w-full px-3.5 py-3 rounded-[14px] border flex items-center justify-between gap-3 transition-colors ${
-              status === 'fallback_verified'
-                ? 'bg-emerald-500/10 border-emerald-500/35'
-                : 'bg-[var(--ios-surface)] border-[var(--ios-border)] hover:border-[#ea580c]/50'
-            }`}
-          >
-            <div className="flex items-center gap-3 min-w-0">
-              <span
-                className={`w-6 h-6 rounded-[7px] border-2 flex items-center justify-center flex-shrink-0 transition-colors ${
-                  status === 'fallback_verified'
-                    ? 'bg-emerald-500 border-emerald-500 text-white'
-                    : status === 'fallback_checking'
-                    ? 'border-[#ea580c] bg-[#ea580c]/10 text-[#ea580c]'
-                    : 'bg-[var(--ios-bg)] border-[var(--ios-fg-secondary)] text-transparent'
-                }`}
-              >
-                {status === 'fallback_checking' ? (
-                  <Loader2 className="w-4 h-4 animate-spin text-[#ea580c]" />
-                ) : (
-                  <Check className="w-4 h-4 stroke-[3]" />
-                )}
-              </span>
-              <div className="text-left min-w-0">
-                <span className="block text-[14px] font-bold text-[var(--ios-fg)] leading-tight">
-                  {status === 'fallback_verified'
-                    ? 'Succès — vous êtes vérifié'
-                    : status === 'fallback_checking'
-                    ? 'Vérification en cours...'
-                    : 'Vérifier que vous êtes humain'}
-                </span>
-                <span className="block text-[11px] text-[var(--ios-fg-secondary)] mt-0.5">
-                  {status === 'fallback_verified'
-                    ? verifiedHint ||
-                      (action === 'login'
-                        ? 'Vous pouvez maintenant vous connecter'
-                        : action === 'register'
-                        ? 'Vous pouvez maintenant créer votre compte'
-                        : action === 'recovery'
-                        ? 'Vous pouvez maintenant continuer'
-                        : 'Vous pouvez maintenant payer')
-                    : 'Cochez cette case avant de continuer'}
-                </span>
-              </div>
-            </div>
+      {/* Vrai widget officiel Cloudflare Turnstile */}
+      <div className="w-full min-h-[66px] flex items-center justify-center">
+        <div ref={containerRef} className="w-full min-h-[65px]" />
+      </div>
 
-            <div className="flex flex-col items-end flex-shrink-0 text-right">
-              <ShieldCheck className="w-5 h-5 text-[#ea580c]" />
-              <span className="text-[9px] font-bold text-[var(--ios-fg-secondary)] uppercase tracking-wider mt-0.5">
-                Sécurité
-              </span>
-            </div>
-          </button>
-
-          {fallbackError && (
-            <div className="flex items-start gap-2 text-[12px] text-red-600 dark:text-red-400">
-              <AlertCircle className="w-4 h-4 flex-shrink-0 mt-0.5" />
-              <span>{fallbackError}</span>
-            </div>
-          )}
-        </div>
-      ) : (
-        <div className="w-full overflow-x-auto flex justify-center">
-          <div ref={containerRef} className="block w-[300px] min-h-[65px]" />
+      {status === 'error' && errorText && (
+        <div className="flex items-start gap-2 text-[12px] text-red-600 dark:text-red-400 px-1">
+          <AlertCircle className="w-4 h-4 flex-shrink-0 mt-0.5" />
+          <span>{errorText}</span>
         </div>
       )}
     </div>
