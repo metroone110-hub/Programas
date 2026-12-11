@@ -36,8 +36,7 @@ import {
 import { QueueLocationState } from '../hooks/useQueueLocation';
 import { triggerHaptic } from '../utils/haptics';
 import { motion } from 'framer-motion';
-import { AnimatedNumber, Reveal, SwapPresence, TabPill, spring } from '../motion/kit';
-import { AnimatedTitle } from './AnimatedTitle';
+import { AnimatedNumber, SwapPresence, TabPill, spring } from '../motion/kit';
 import { CampusRadarCanvas } from './CampusRadarCanvas';
 
 interface Props {
@@ -491,87 +490,16 @@ export const RadarView: React.FC<Props> = ({
     []
   );
 
+  const hasLiveLocation = Boolean(userCoords && sharingActive);
+
   return (
     <section className="space-y-4 select-none">
-      {/* Header épuré */}
-      <div className="flex flex-wrap items-end justify-between gap-3 px-0.5">
-        <div>
-          <div className="flex items-center gap-2 mb-1">
-            <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-emerald-500/15 text-emerald-500 border border-emerald-500/30">
-              Ouvert
-            </span>
-            <span
-              className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-extrabold border ${crowdStyle.badgeClass}`}
-            >
-              {crowdStyle.label}
-            </span>
-          </div>
-          <AnimatedTitle text="Radar 65 m" className="ios-large-title" />
-          <p className="text-[14px] text-[var(--ios-fg-secondary)] mt-0.5">
-            {selectedCanteen.name}
-          </p>
-        </div>
-
-        <select
-          aria-label="Choisir le Resto U"
-          value={selectedCanteen.id}
-          onChange={(e) => {
-            const found = canteens.find((c) => c.id === e.target.value);
-            if (found) {
-              triggerHaptic('light');
-              onSelectCanteen(found);
-            }
-          }}
-          className="min-h-[40px] px-3 rounded-[14px] bg-[var(--ios-surface)] border border-[var(--ios-border)] text-[13px] font-bold text-[var(--ios-fg)] focus:outline-none focus:border-[#ea580c]"
-        >
-          {canteens.map((c) => (
-            <option key={c.id} value={c.id} className="text-[#1d1d1f] bg-white">
-              {c.name}
-            </option>
-          ))}
-        </select>
-      </div>
-
-      {/* 3 KPIs concis */}
-      <div className="grid grid-cols-3 gap-2.5">
-        <div className="ios-card p-3.5">
-          <div className="flex items-center gap-1.5 text-[11.5px] font-bold text-[var(--ios-fg-secondary)]">
-            <Users className="w-3.5 h-3.5 text-[#ea580c]" />
-            <span>En file</span>
-          </div>
-          <p className="text-[24px] font-black leading-none mt-1.5 tabular-nums">
-            {snapshot ? <AnimatedNumber value={snapshot.activeCount} /> : '—'}
-          </p>
-        </div>
-
-        <div className="ios-card p-3.5">
-          <div className="flex items-center gap-1.5 text-[11.5px] font-bold text-[var(--ios-fg-secondary)]">
-            <Timer className="w-3.5 h-3.5 text-[#ea580c]" />
-            <span>Attente</span>
-          </div>
-          <p className="text-[24px] font-black leading-none mt-1.5 tabular-nums">
-            {snapshot
-              ? snapshot.activeCount === 0
-                ? '0 min'
-                : `~${snapshot.estimatedWaitMinutes} m`
-              : '—'}
-          </p>
-        </div>
-
-        <div className="ios-card p-3.5">
-          <div className="flex items-center gap-1.5 text-[11.5px] font-bold text-[var(--ios-fg-secondary)]">
-            <Radio className="w-3.5 h-3.5 text-[#ea580c]" />
-            <span>Passage</span>
-          </div>
-          <p className="text-[24px] font-black leading-none mt-1.5 tabular-nums">
-            {snapshot && snapshot.scansPerMinute > 0 ? `${snapshot.scansPerMinute}/m` : 'Calme'}
-          </p>
-        </div>
-      </div>
-
-      {/* Carte Google Maps 65m */}
-      <div className="ios-card overflow-hidden relative" data-ptr-ignore="true">
-        <div className="w-full h-[330px] sm:h-[410px] relative bg-[var(--ios-bg)]">
+      {/* Carte Radar plein écran (bord à bord sur mobile) */}
+      <div
+        className="-mx-4 -mt-5 sm:mx-0 sm:mt-0 overflow-hidden relative sm:rounded-[28px] border-b sm:border border-[var(--ios-border)] bg-[var(--ios-bg)] shadow-sm"
+        data-ptr-ignore="true"
+      >
+        <div className="w-full h-[calc(100dvh-138px-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px))] min-h-[540px] sm:h-[78dvh] sm:min-h-[620px] sm:max-h-[820px] relative bg-[var(--ios-bg)]">
           {!mapsApiKey || mapsLoadError ? (
             <CampusRadarCanvas
               canteen={selectedCanteen}
@@ -601,7 +529,7 @@ export const RadarView: React.FC<Props> = ({
                 disableDefaultUI={false}
                 streetViewControl={false}
                 mapTypeControl={false}
-                fullscreenControl={true}
+                fullscreenControl={false}
                 internalUsageAttributionIds={ATTRIBUTION_IDS}
                 className="w-full h-full"
               >
@@ -651,67 +579,192 @@ export const RadarView: React.FC<Props> = ({
             </APIProvider>
           )}
 
-          <div className="absolute top-3 left-3 right-14 flex flex-wrap items-center gap-2 pointer-events-none">
-            <button
-              type="button"
-              onClick={() => {
-                triggerHaptic('light');
-                setRecenterNonce((n) => n + 1);
-              }}
-              className="pointer-events-auto ios-btn-spring px-3 py-2 rounded-full bg-white/95 dark:bg-[#1c1c1e]/95 text-[var(--ios-fg)] border border-[var(--ios-border)] shadow-md text-[12px] font-bold flex items-center gap-1.5"
-            >
-              <Crosshair className="w-3.5 h-3.5 text-[#ea580c]" />
-              <span>Zone 65 m</span>
-            </button>
+          {/* Haut-gauche : Sélecteur Resto U + état Radar */}
+          <div className="absolute top-3 left-3 max-w-[calc(100%-76px)] pointer-events-auto z-10">
+            <div className="rounded-[18px] bg-white/92 dark:bg-[#1c1c1e]/92 backdrop-blur-md border border-black/10 dark:border-white/15 shadow-lg px-3 py-2">
+              <select
+                aria-label="Choisir le Resto U"
+                value={selectedCanteen.id}
+                onChange={(e) => {
+                  const found = canteens.find((c) => c.id === e.target.value);
+                  if (found) {
+                    triggerHaptic('light');
+                    onSelectCanteen(found);
+                  }
+                }}
+                className="w-full max-w-[230px] sm:max-w-[280px] bg-transparent text-[13.5px] font-extrabold text-[var(--ios-fg)] focus:outline-none truncate cursor-pointer"
+              >
+                {canteens.map((c) => (
+                  <option key={c.id} value={c.id} className="text-[#1d1d1f] bg-white">
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+              <div className="mt-0.5 flex items-center gap-1.5 text-[11px] font-bold text-[var(--ios-fg-secondary)] whitespace-nowrap">
+                <span className="text-emerald-600 dark:text-emerald-400">Ouvert</span>
+                <span aria-hidden="true">·</span>
+                <span
+                  className={
+                    snapshot?.crowdLevel === 'eleve'
+                      ? 'text-red-500'
+                      : snapshot?.crowdLevel === 'moyen'
+                        ? 'text-amber-500'
+                        : 'text-emerald-600 dark:text-emerald-400'
+                  }
+                >
+                  {crowdStyle.label}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>65 m</span>
+              </div>
+            </div>
+          </div>
 
-            {userCoords && sharingActive && (
+          {/* Haut-droite : Barre verticale de contrôles carte */}
+          <div className="absolute top-3 right-3 pointer-events-auto z-10">
+            <div className="rounded-[18px] overflow-hidden bg-white/92 dark:bg-[#1c1c1e]/92 backdrop-blur-md border border-black/10 dark:border-white/15 shadow-lg divide-y divide-black/10 dark:divide-white/12 flex flex-col">
               <button
                 type="button"
                 onClick={() => {
                   triggerHaptic('light');
-                  setFocusUserNonce((n) => n + 1);
+                  setRecenterNonce((n) => n + 1);
                 }}
-                className="pointer-events-auto ios-btn-spring px-3 py-2 rounded-full bg-white/95 dark:bg-[#1c1c1e]/95 text-[var(--ios-fg)] border border-[var(--ios-border)] shadow-md text-[12px] font-bold flex items-center gap-1.5"
+                aria-label="Centrer sur la zone 65 m"
+                title="Centrer sur la zone 65 m"
+                className="ios-btn-spring w-11 h-11 flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10 transition-colors"
               >
-                <LocateFixed className="w-3.5 h-3.5 text-sky-500" />
-                <span>Moi</span>
+                <Crosshair className="w-5 h-5 text-[#ea580c]" />
               </button>
-            )}
 
-            <button
-              type="button"
-              onClick={() => {
-                triggerHaptic('light');
-                setMapTypeId((prev) => (prev === 'hybrid' ? 'roadmap' : 'hybrid'));
-              }}
-              aria-label="Basculer entre vue Plan et vue Satellite"
-              className="pointer-events-auto ios-btn-spring px-3 py-2 rounded-full bg-white/95 dark:bg-[#1c1c1e]/95 text-[var(--ios-fg)] border border-[var(--ios-border)] shadow-md text-[12px] font-bold flex items-center gap-1.5"
-            >
-              <Layers className="w-3.5 h-3.5 text-[#ea580c]" />
-              <span>{mapTypeId === 'hybrid' ? 'Plan' : 'Satellite'}</span>
-            </button>
-          </div>
-        </div>
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic('light');
+                  setMapTypeId((prev) => (prev === 'hybrid' ? 'roadmap' : 'hybrid'));
+                }}
+                aria-label="Basculer entre vue Plan et vue Satellite"
+                title={mapTypeId === 'hybrid' ? 'Passer en vue Plan' : 'Passer en vue Satellite'}
+                className="ios-btn-spring w-11 h-11 flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10 transition-colors"
+              >
+                <Layers className="w-5 h-5 text-[var(--ios-fg)]" />
+              </button>
 
-        {snapshot && snapshot.activeCount === 0 && (
-          <div className="px-4 py-2.5 bg-emerald-500/10 border-t border-emerald-500/20 text-[12.5px] font-semibold text-[var(--ios-fg)] flex items-center gap-2">
-            <span className="w-2 h-2 rounded-full bg-emerald-500 flex-shrink-0" />
-            <span>Personne dans le cercle de 65 m pour l’instant.</span>
-          </div>
-        )}
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic('light');
+                  if (hasLiveLocation) {
+                    setFocusUserNonce((n) => n + 1);
+                  } else {
+                    openConsentModal();
+                  }
+                }}
+                aria-label={hasLiveLocation ? 'Recentrer sur ma position' : 'Partager ma position'}
+                title={hasLiveLocation ? 'Ma position' : 'Activer ma position'}
+                className="ios-btn-spring w-11 h-11 flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10 transition-colors"
+              >
+                <LocateFixed
+                  className={`w-5 h-5 ${hasLiveLocation ? 'text-sky-500' : 'text-[var(--ios-fg)]'}`}
+                />
+              </button>
 
-        <div className="px-4 py-2.5 border-t border-[var(--ios-border)] flex items-center justify-between gap-2 text-[12px] text-[var(--ios-fg-secondary)] font-semibold">
-          <div className="flex items-center gap-3.5">
-            <span className="inline-flex items-center gap-1.5">
-              <span className="w-2.5 h-2.5 rounded-full bg-[#ea580c] inline-block" />
-              En file (65 m)
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span className="w-2.5 h-2.5 rounded-full bg-sky-500 inline-block" />
-              Vous
-            </span>
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic('light');
+                  if (!hasLiveLocation) {
+                    setSubTab('itineraire');
+                    openConsentModal();
+                  } else {
+                    setRouteEnabled((prev) => !prev);
+                  }
+                }}
+                aria-label={routeEnabled ? 'Masquer le trajet à pied' : 'Voir le trajet à pied'}
+                title={routeEnabled ? 'Masquer le trajet' : 'Trajet à pied'}
+                className={`ios-btn-spring w-11 h-11 flex items-center justify-center transition-colors ${
+                  routeEnabled
+                    ? 'bg-[#ea580c] text-white'
+                    : 'hover:bg-black/5 dark:hover:bg-white/10 text-[var(--ios-fg)]'
+                }`}
+              >
+                <Footprints className="w-5 h-5" />
+              </button>
+            </div>
           </div>
-          <span>Rayon : 65 m</span>
+
+          {/* Bas de carte : Bandeau flottant KPIs + légende */}
+          <div className="absolute bottom-3 left-3 right-3 pointer-events-auto z-10">
+            <div className="rounded-[20px] bg-white/92 dark:bg-[#1c1c1e]/92 backdrop-blur-md border border-black/10 dark:border-white/15 shadow-xl px-3.5 py-2.5">
+              <div className="w-9 h-1 rounded-full bg-black/15 dark:bg-white/25 mx-auto mb-2" aria-hidden="true" />
+
+              <div className="grid grid-cols-3 divide-x divide-black/10 dark:divide-white/12 text-center">
+                <div className="px-1">
+                  <div className="flex items-center justify-center gap-1 text-[11px] font-bold text-[var(--ios-fg-secondary)]">
+                    <Users className="w-3 h-3 text-[#ea580c]" />
+                    <span>En file</span>
+                  </div>
+                  <p className="text-[18px] font-black leading-tight mt-0.5 tabular-nums">
+                    {snapshot ? <AnimatedNumber value={snapshot.activeCount} /> : '—'}
+                  </p>
+                </div>
+
+                <div className="px-1">
+                  <div className="flex items-center justify-center gap-1 text-[11px] font-bold text-[var(--ios-fg-secondary)]">
+                    <Timer className="w-3 h-3 text-[#ea580c]" />
+                    <span>Attente</span>
+                  </div>
+                  <p className="text-[18px] font-black leading-tight mt-0.5 tabular-nums">
+                    {snapshot
+                      ? snapshot.activeCount === 0
+                        ? '0 min'
+                        : `~${snapshot.estimatedWaitMinutes} m`
+                      : '—'}
+                  </p>
+                </div>
+
+                <div className="px-1">
+                  <div className="flex items-center justify-center gap-1 text-[11px] font-bold text-[var(--ios-fg-secondary)]">
+                    <Radio className="w-3 h-3 text-[#ea580c]" />
+                    <span>Passage</span>
+                  </div>
+                  <p className="text-[18px] font-black leading-tight mt-0.5 tabular-nums">
+                    {snapshot && snapshot.scansPerMinute > 0 ? `${snapshot.scansPerMinute}/m` : 'Calme'}
+                  </p>
+                </div>
+              </div>
+
+              {routeEnabled && routeInfo && (
+                <div className="mt-2 pt-2 border-t border-black/10 dark:border-white/12 flex items-center justify-between gap-2 text-[11.5px] font-bold">
+                  {routeInfo.error ? (
+                    <span className="text-amber-500 truncate">{routeInfo.error}</span>
+                  ) : (
+                    <>
+                      <span className="text-[var(--ios-fg-secondary)]">Trajet à pied</span>
+                      <span className="text-[#ea580c] tabular-nums">
+                        {routeInfo.distanceText} · {routeInfo.durationText}
+                      </span>
+                    </>
+                  )}
+                </div>
+              )}
+
+              <div className="mt-2 pt-1.5 border-t border-black/8 dark:border-white/10 flex items-center justify-between gap-2 text-[11px] text-[var(--ios-fg-secondary)] font-semibold">
+                <div className="flex items-center gap-3">
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-2 h-2 rounded-full bg-[#ea580c] inline-block" />
+                    En file (65 m)
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-2 h-2 rounded-full bg-sky-500 inline-block" />
+                    Vous
+                  </span>
+                </div>
+                <span className="truncate">
+                  {snapshot && snapshot.activeCount === 0 ? 'Aucune attente · 65 m' : 'Rayon : 65 m'}
+                </span>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
 
